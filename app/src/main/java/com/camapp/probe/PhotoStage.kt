@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
 import androidx.compose.ui.geometry.lerp
@@ -63,6 +64,12 @@ private const val CLOSER = 2.5f
 /** Any closer shows only the pixels of the preview. */
 private const val CLOSEST = 8f
 
+/** Where [photo] lies in [area] when it is as large as possible with all of it visible. */
+internal fun fittedRect(photo: Size, area: Size): Rect {
+    val size = photo * ContentScale.Fit.computeScaleFactor(photo, area)
+    return Rect(area.center - size.center, size)
+}
+
 /**
  * How close the screen looks at a photo. It keeps its place when the photo is developed again, so the
  * same detail can be compared. Positions are in pixels of the stage that the photo is fitted to.
@@ -77,6 +84,11 @@ internal class Zoom(private val scope: CoroutineScope) {
         private set
     val zoomed by derivedStateOf { scale > 1f }
 
+    /** The point of the photo in the middle of the stage, from 0 to 1 across and down. */
+    val focus: Offset
+        get() = if (!zoomed) Offset(.5f, .5f)
+        else Offset(.5f - offset.x / (fitted.width * scale), .5f - offset.y / (fitted.height * scale))
+
     private var stage = Size.Zero
     private var fitted = Size.Zero
     private var glide: Job? = null
@@ -84,7 +96,7 @@ internal class Zoom(private val scope: CoroutineScope) {
     /** Call when the [stage] changes size, as it does when controls open. */
     fun fit(photo: Size, stage: Size) {
         this.stage = stage
-        fitted = photo * ContentScale.Fit.computeScaleFactor(photo, stage)
+        fitted = fittedRect(photo, stage).size
         offset = within(offset, scale)
     }
 
@@ -212,6 +224,8 @@ internal fun PhotoCaption(
             CompareChip(
                 compared != null,
                 enabled = compare != null && (compared != null || frame.recipe.film),
+                label = "Compare",
+                description = "Compare with Neutral",
                 compare = { compare?.invoke() },
             )
         }
@@ -240,12 +254,18 @@ internal fun PhotoCaption(
 }
 
 @Composable
-private fun CompareChip(comparing: Boolean, enabled: Boolean, compare: () -> Unit) {
+internal fun CompareChip(
+    comparing: Boolean,
+    enabled: Boolean,
+    label: String,
+    description: String,
+    compare: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     FilterChip(
         selected = comparing,
         onClick = compare,
-        label = { Text("Compare", Modifier.semantics { contentDescription = "Compare with Neutral" }) },
+        label = { Text(label, Modifier.semantics { contentDescription = description }) },
         enabled = enabled,
         colors = FilterChipDefaults.filterChipColors(
             labelColor = colors.onSurface,

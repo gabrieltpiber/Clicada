@@ -1,6 +1,7 @@
 package com.camapp.probe
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -14,6 +15,7 @@ import com.camapp.probe.queue.FrameQueue
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.Look
+import com.camapp.probe.render.Region
 import com.camapp.probe.resources.AndroidPhone
 import com.camapp.probe.resources.Phone
 import com.camapp.probe.resources.ResourceState
@@ -83,7 +85,8 @@ private class PhotoGone : IOException()
  * The [queue] develops the roll while no photo is open and the [phone] allows it. [render] turns an
  * original into a JPEG on a background thread, and calls its last parameter often, as that throws to
  * stop it. [openExport] opens the file that an original is copied to, and must empty it. [publish]
- * adds a JPEG to Gallery under the name it is given.
+ * adds a JPEG to Gallery under the name it is given. [renderPart] is like [render], but makes the
+ * pixels of a part of the photo for the [inspector].
  */
 internal class DarkroomModel(
     app: Application,
@@ -95,6 +98,7 @@ internal class DarkroomModel(
     private val openExport: (Uri) -> OutputStream? = { app.contentResolver.openOutputStream(it, "wt") },
     private val publish: (String, ByteArray) -> Unit = { name, jpeg -> app.contentResolver.publishJpeg(name, jpeg) },
     intake: Intake = Intake.of(queue),
+    renderPart: (File, Recipe, Region, checkActive: () -> Unit) -> Bitmap = ::renderRegion,
 ) : AndroidViewModel(app) {
     /** The one that Android calls. It looks for exactly these parameters, so a default won't do. */
     constructor(app: Application, saved: SavedStateHandle) :
@@ -151,6 +155,9 @@ internal class DarkroomModel(
         render = { file, recipe -> withContext(renders) { render(file, recipe) { ensureActive() } } },
         onTrouble = { if (statuses[null] !is Task) statuses += null to Notice(it, failed = true) },
     )
+
+    /** Looks closer at the open photo. Start with [inspect]. */
+    val inspector = GrainInspector(saved, viewModelScope, renders, desk, renderPart) { frame }
 
     /** The roll, newest first, or null until it has been read. */
     val queueFrames: StateFlow<List<QueueFrame>?> get() = desk.frames
@@ -279,7 +286,11 @@ internal class DarkroomModel(
     private fun start(negative: Negative, recipe: Recipe) {
         desk.setEditing(true)
         val open = frame?.takeIf { it.negative == negative }
-        if (open == null) forgetFrame()
+        if (open == null) {
+            // After process death, the microscope goes back to its place in the photo that was open.
+            if (saved.get<String>(OPEN_FRAME) != negative.file.name) inspector.close()
+            forgetFrame()
+        }
         // During a comparison, the last scan of the film rather than the Neutral on screen.
         val finished = film?.finished ?: open?.finished
         if (open == null || open.recipe != recipe) {
@@ -355,9 +366,27 @@ internal class DarkroomModel(
             show(back.negative, back.recipe, back.finished)
         } else {
             val open = frame?.takeIf { it.recipe.film } ?: return
+            inspector.close() // It has a comparison of its own.
             film = open
             show(open.negative, Recipe(Look.Neutral), open.finished)
         }
+    }
+
+    /**
+     * Looks closer at the photo on screen, or goes back to the whole frame. See [GrainInspector.open]. A
+     * comparison of the whole frame ends, as the microscope looks at the film.
+     */
+    fun inspect(mode: InspectionMode, fx: Float = .5f, fy: Float = .5f) {
+        // Ending the comparison can leave no scan, if the film was never finished. This one is as large.
+        val scan = frame?.shown
+        if (comparing && mode != InspectionMode.Frame) compare()
+        inspector.open(mode, scan, fx, fy)
+    }
+
+    /** Changes what is on screen, and lets the [inspector] catch up. */
+    private fun place(next: Frame) {
+        frame = next
+        inspector.update()
     }
 
     /** Puts [recipe] on screen, from a scan that is still around, here or in the queue, or else from a new render. */
@@ -369,7 +398,7 @@ internal class DarkroomModel(
             finish(negative, ready)
             return
         }
-        frame = Frame(negative, recipe, Scan.Developing, finished)
+        place(Frame(negative, recipe, Scan.Developing, finished))
         development = viewModelScope.launch {
             val scan = try {
                 withContext(renders) {
@@ -391,14 +420,14 @@ internal class DarkroomModel(
             if (scan is Scan.Ready) {
                 finish(negative, scan)
             } else {
-                frame = Frame(negative, recipe, scan, finished)
+                place(Frame(negative, recipe, scan, finished))
             }
         }
     }
 
     /** Shows [scan]. Unless it is only for comparison, the photo opens with its recipe from now on. */
     private fun finish(negative: Negative, scan: Scan.Ready) {
-        frame = Frame(negative, scan.recipe, scan, scan)
+        place(Frame(negative, scan.recipe, scan, scan))
         if (!scan.recipe.film) neutral = scan
         if (!comparing) remember(negative, scan.recipe)
     }
@@ -431,6 +460,7 @@ internal class DarkroomModel(
         dismissNotice()
         for (key in listOf(OPEN_FRAME, OPEN_RECIPE)) saved.remove<Any>(key)
         frame = null
+        inspector.close()
         forgetFrame()
         updateEditing()
     }
