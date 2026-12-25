@@ -12,6 +12,7 @@ import com.camapp.probe.render.Look
 import com.camapp.probe.resources.COOLING_MS
 import com.camapp.probe.resources.Heat
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -51,6 +52,70 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         assertEquals(0, renders.get()) // The app isn't on screen.
         show()
         awaitStage(1, Stage.Ready)
+    }
+
+    @Test fun newPhotosStartWithTheChosenLook() {
+        assertEquals(Look.Daylight, onMain { model.newPhotoLook })
+        onMain { model.chooseNewPhotoLook(Look.Silver) }
+        capture("CAM_1_1.dng")
+        assertEquals(Recipe(Look.Silver).format(), awaitStage(1, Stage.Waiting).recipe)
+
+        onMain { model.chooseNewPhotoLook(Look.Neutral) }
+        val source = File(folder.root, "picked").apply { writeBytes(ChartDng.encode(orientation = 1)) }
+        onMain {
+            model.importDng(Uri.fromFile(source))
+            model.chooseNewPhotoLook(Look.Midnight) // Too late for the one that is being copied.
+        }
+        assertEquals(Recipe(Look.Neutral).format(), awaitStage(2, Stage.Waiting).recipe)
+        assertEquals(Recipe(Look.Silver).format(), onMain { frame(1)?.recipe })
+    }
+
+    @Test fun aCaptureStartsWithTheLookItWasTakenWith() {
+        onMain { model.chooseNewPhotoLook(Look.Silver) }
+        capture("CAM_1_1.dng", Look.Ochre) // It took a while to write.
+        assertEquals(Recipe(Look.Ochre).format(), awaitStage(1, Stage.Waiting).recipe)
+    }
+
+    @Test fun photosFromBeforeKeepTheirRecipesToTheLetter() {
+        capture("CAM_1_1.dng")
+        awaitStage(1, Stage.Waiting)
+        val written = "look=Tungsten\ngrain=false\nstops=0.5\nkelvin=3200\nglow=1.0\nlift=0.0"
+        runBlocking { queue.develop(1, written) }
+        onMain { model.chooseNewPhotoLook(Look.Silver) }
+        closeDarkrooms()
+
+        startQueue()
+        model = darkroom()
+        assertEquals(Look.Silver, onMain { model.newPhotoLook })
+        assertEquals(written, awaitStage(1, Stage.Waiting).recipe)
+    }
+
+    /** All darkrooms share that queue, and it insists on the default recipe that it was made with. */
+    @Test fun theQueueOfTheAppAcceptsADarkroomWithAnotherLook() {
+        closeDarkrooms()
+        startQueueOfTheApp()
+        model = darkroom()
+        await { model.queueFrames.value }
+        capture("CAM_1_1.dng")
+        awaitStage(1, Stage.Waiting)
+        onMain { model.chooseNewPhotoLook(Look.Silver) }
+        closeDarkrooms()
+
+        val before = queue
+        startQueueOfTheApp()
+        assertSame(before, queue)
+        model = darkroom()
+        assertEquals(Look.Silver, onMain { model.newPhotoLook })
+        capture("CAM_2_1.dng")
+        assertEquals(Recipe(Look.Silver).format(), awaitStage(2, Stage.Waiting).recipe)
+        assertEquals(Recipe(Look.Daylight).format(), onMain { frame(1)?.recipe })
+    }
+
+    @Test fun newPhotosCannotStartWithALookThatIsNoLongerOffered() {
+        onMain {
+            assertThrows(IllegalArgumentException::class.java) { model.chooseNewPhotoLook(Look.BlackSun) }
+            assertEquals(Look.Daylight, model.newPhotoLook)
+        }
     }
 
     @Test fun aPauseHoldsTheQueueUntilItIsResumed() {

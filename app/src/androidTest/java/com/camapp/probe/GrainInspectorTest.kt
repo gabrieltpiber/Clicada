@@ -58,7 +58,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
                 put(Tag.DEFAULT_CROP_SIZE, longs(ChartDng.CROP_WIDTH * 51, 12))
             }
             val file = File(originals, "CAM_${orientation}_1.dng").apply { writeBytes(dng) }
-            model.registerCapture(file)
+            model.registerCapture(file, Look.Daylight)
             openPhoto(awaitStage(index + 1L, Stage.Waiting))
             onMain {
                 model.inspect(InspectionMode.Grain)
@@ -73,7 +73,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             )
             assertEquals("Simulated grain", before.label)
             val (grainy, smooth) = listOf(true, false).map {
-                NeutralRenderer.renderRegion(file, Look.Tungsten, grain = it, region = before.region)
+                NeutralRenderer.renderRegion(file, Look.Daylight, grain = it, region = before.region)
             }
             assertTrue(grainy.sameAs(before.image.asAndroidBitmap()))
             assertFalse("There is no grain", smooth.sameAs(grainy))
@@ -128,7 +128,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             assertEquals("Simulated grain", inspector.view?.label)
         }
         val film = awaitField()
-        assertEquals(Recipe(Look.Tungsten, grain = true), film.recipe)
+        assertEquals(Recipe(Look.Daylight, grain = true), film.recipe)
         onMain {
             inspector.compare()
             assertEquals("Neutral render", inspector.view?.label)
@@ -169,7 +169,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             assertEquals(Outcome.Waiting, inspector.view?.outcome)
         }
         val film = awaitField()
-        assertEquals(Recipe(Look.Tungsten, grain = true) to last.region, film.recipe to film.region)
+        assertEquals(Recipe(Look.Daylight, grain = true) to last.region, film.recipe to film.region)
         assertEquals(5, parts.size)
     }
 
@@ -194,7 +194,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             assertSame(scan, model.frame?.scan)
         }
         val field = awaitField()
-        assertEquals(Recipe(Look.Tungsten, grain = true), field.recipe)
+        assertEquals(Recipe(Look.Daylight, grain = true), field.recipe)
         // Nothing was asked of Neutral on the way.
         assertEquals(listOf(Part(field.recipe, field.region)), parts)
     }
@@ -216,7 +216,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             assertNull(inspector.view)
         }
         val field = awaitField()
-        assertEquals(Recipe(Look.Tungsten, grain = true), field.recipe)
+        assertEquals(Recipe(Look.Daylight, grain = true), field.recipe)
         assertEquals(listOf(Part(field.recipe, field.region)), parts)
     }
 
@@ -242,10 +242,10 @@ internal class GrainInspectorTest : QueuedDarkroom() {
     @Test fun anotherRecipeShowsTheSamePlace() {
         openLargePhoto()
         onMain { model.inspect(InspectionMode.Grain, .2f, .8f) }
-        val tungsten = awaitField()
+        val daylight = awaitField()
         onMain { model.choose(Look.Silver) }
         val silver = awaitField()
-        assertEquals(Recipe(Look.Silver, grain = true) to tungsten.region, silver.recipe to silver.region)
+        assertEquals(Recipe(Look.Silver, grain = true) to daylight.region, silver.recipe to silver.region)
         // The photo itself still has none.
         assertEquals(Recipe(Look.Silver), onMain { model.frame?.recipe })
 
