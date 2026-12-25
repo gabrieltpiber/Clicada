@@ -42,7 +42,7 @@ pub struct LayerExposure {
     /// From balanced camera colour to layers, row by row.
     to_layers: [f32; 9],
     /// How bright balanced light counts as where every channel has clipped. That is just enough to
-    /// clip them all, unless the exposure is made [`as_bright_as`](Self::as_bright_as) another.
+    /// clip them all, unless the exposure was [matched to](Self::matched_to) another.
     blown: f32,
 }
 
@@ -94,7 +94,7 @@ impl LayerExposure {
     /// expose the photo differently too, as another channel answers the most strongly.
     ///
     /// Light that clips every channel is as bright and as neutral in both as well.
-    pub fn as_bright_as(self, other: &Self) -> Self {
+    pub fn matched_to(self, other: &Self) -> Self {
         // The balance of a channel is the inverse of how strongly it answers that grey.
         let green = |exposure: &Self| -> f32 {
             let grey = (0..3).map(|at| exposure.balance[at] / other.balance[at]);
@@ -427,7 +427,7 @@ pub mod tests {
                 let other = LayerExposure::new(&camera, kelvin, 0.0, 0.0).unwrap();
                 let mut layers = [0.0; 3];
                 let grey = grey.map(|channel| vec![channel]);
-                other.as_bright_as(&own).row(&grey, &mut layers, &mut [0.0]);
+                other.matched_to(&own).row(&grey, &mut layers, &mut [0.0]);
                 let [red, green, blue] = layers;
                 assert!((green - 1.0).abs() < 1e-3, "{green} at {kelvin} K");
                 let warmth = red / blue;
@@ -452,7 +452,7 @@ pub mod tests {
                 let expected = blown(own());
                 for kelvin in [2000, 2600, 3200, 4000, 5500, 7500] {
                     let other = LayerExposure::new(&camera, kelvin, 0.0, 0.0).unwrap();
-                    let layers = blown(other.as_bright_as(&own()));
+                    let layers = blown(other.matched_to(&own()));
                     for (layer, expected) in layers.iter().zip(expected) {
                         let share = layer / expected;
                         assert!((share - 1.0).abs() < 1e-3, "{share} at {kelvin} K");
@@ -468,7 +468,7 @@ pub mod tests {
             let mut blind = exposure();
             blind.to_layers[3..6].copy_from_slice(&green);
             let to_layers = blind.to_layers;
-            let matched = blind.as_bright_as(&exposure());
+            let matched = blind.matched_to(&exposure());
             assert_eq!(matched.to_layers, to_layers);
             assert_eq!(matched.blown, exposure().blown);
         }
