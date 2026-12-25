@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Size
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
@@ -14,6 +15,7 @@ import com.camapp.probe.queue.OldRecipes
 import com.camapp.probe.queue.QueueDatabase
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
+import com.camapp.probe.render.Region
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
@@ -51,6 +53,9 @@ internal abstract class QueuedDarkroom {
 
     /** The original whose renders don't end until this changes. */
     @Volatile protected var stuck: File? = null
+
+    /** How large the next photos come out. */
+    @Volatile protected var scanSize = Size(120, 80)
 
     /** What the next renders throw instead of returning a photo. */
     @Volatile protected var failure: Throwable? = null
@@ -94,9 +99,12 @@ internal abstract class QueuedDarkroom {
     protected fun darkroom(
         saved: SavedStateHandle = SavedStateHandle(),
         publish: (String, ByteArray) -> Unit = { name, jpeg -> app.contentResolver.publishJpeg(name, jpeg) },
+        develop: (File, Recipe, () -> Unit) -> ByteArray = ::render,
+        developPart: (File, Recipe, Region, () -> Unit) -> Bitmap = ::renderRegion,
         openExport: (Uri) -> OutputStream? = { app.contentResolver.openOutputStream(it, "wt") },
     ): DarkroomModel = onMain {
-        DarkroomModel(app, saved, queue, phone, ::render, openExport, publish, intake).also { darkrooms += it }
+        DarkroomModel(app, saved, queue, phone, develop, openExport, publish, intake, developPart)
+            .also { darkrooms += it }
     }
 
     /** Closes them as Android does, and waits for what they were doing, as the database may be closed next. */
@@ -118,7 +126,7 @@ internal abstract class QueuedDarkroom {
             SystemClock.sleep(10)
         }
         failure?.let { throw it }
-        val bitmap = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(scanSize.width, scanSize.height, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(0xFF000000.toInt() or (recipe.look.ordinal * 40))
         return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }.toByteArray()
     }
