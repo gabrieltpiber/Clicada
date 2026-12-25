@@ -3,6 +3,7 @@
 mod demosaic;
 pub mod dng;
 mod error;
+pub mod grain;
 pub mod neutral;
 mod upright;
 

@@ -10,9 +10,13 @@ publish = false
 [workspace]
 members = ["android"]
 
-# The mutation tests develop thousands of damaged files.
+# The tests develop thousands of damaged files and millions of crystals.
 [profile.test]
 opt-level = 3
+
+# The grain benchmark only. Std cannot read processor time, which is the honest figure on a busy machine.
+[dev-dependencies]
+cpu-time = "1.0.0"
 
 # The Android side turns panics into exceptions.
 [profile.release]
