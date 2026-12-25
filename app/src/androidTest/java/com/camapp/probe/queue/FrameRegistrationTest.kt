@@ -1,0 +1,148 @@
+package com.camapp.probe.queue
+
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+private const val WARM = "1 warm"
+private const val COOL = "1 cool"
+
+/** How an original gets its frame and keeps it, and how a frame gets rid of a damaged scan. */
+class FrameRegistrationTest {
+    private lateinit var originals: File
+    private lateinit var database: QueueDatabase
+    private lateinit var queue: FrameQueue
+
+    /** What an older version has left behind, by the name of the original. */
+    private val old = object : OldRecipes {
+        val recipes = mutableMapOf<String, String>()
+        override fun find(original: File) = recipes[original.name]
+        override fun clear() = recipes.clear()
+    }
+
+    @get:Rule val folder = TemporaryFolder()
+
+    @Before fun openAnEmptyQueue() {
+        originals = folder.newFolder()
+        database = QueueDatabase.open(InstrumentationRegistry.getInstrumentation().targetContext, folder.newFolder())
+        restart()
+    }
+
+    @After fun closeDatabase() = database.close()
+
+    @Test fun registeringAgainChangesNothing() = test {
+        val original = original("CAM_1_1.dng")
+        assertEquals(WARM, queue.ensureRegistered(original)?.recipe)
+        queue.develop(1, COOL)
+        queue.developNext { photo() }
+        val before = queue.find(original)
+        assertEquals(COOL to Stage.Ready, before?.recipe to before?.stage)
+        assertEquals(before, queue.ensureRegistered(original))
+        assertEquals(listOf(before), queue.frames.first())
+    }
+
+    @Test fun aDeletedOriginalDoesNotComeBack() = test {
+        val original = original("CAM_1_1.dng")
+        queue.ensureRegistered(original)
+        queue.delete(1)
+        assertNull(queue.ensureRegistered(original))
+        assertEquals(emptyList<QueueFrame>(), queue.frames.first())
+    }
+
+    @Test fun aFrameThatIsBeingDeletedIsOutOfReach() = test {
+        val original = original("CAM_1_1.dng")
+        queue.ensureRegistered(original)
+        // Keeps the row, as the deletion can't be completed.
+        database.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER broken BEFORE DELETE ON frames BEGIN SELECT RAISE(ABORT, 'Broken'); END",
+        )
+        assertTrue(runCatching { queue.delete(1) }.exceptionOrNull() is IOException)
+        assertTrue(database.queue().all().single().deleting)
+
+        original("CAM_1_1.dng")
+        // Every call tries to complete the deletion first, and takes the file along.
+        assertNull(queue.find(original))
+        assertNull(queue.withFrame<Unit>(1) { throw AssertionError("Used a frame that is being deleted") })
+        original("CAM_1_1.dng")
+        assertNull(queue.ensureRegistered(original))
+        assertEquals(1, database.queue().all().size)
+    }
+
+    @Test fun aDeletionWaitsForAFrameWithoutItsOriginal() = test {
+        val original = original("CAM_1_1.dng")
+        queue.ensureRegistered(original)
+        queue.developNext { photo() }
+        assertTrue(original.delete())
+        restart()
+        assertTrue(queue.find(original)!!.originalMissing)
+
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val save = async {
+            queue.withFrame(1) {
+                started.complete(Unit)
+                finish.await()
+                it.number
+            }
+        }
+        started.await()
+        val deletion = async { queue.delete(1) }
+        assertNotNull(queue.find(original))
+        assertFalse(deletion.isCompleted)
+        finish.complete(Unit)
+        assertEquals(1L, save.await())
+        deletion.await()
+        assertNull(queue.find(original))
+    }
+
+    @Test fun developsADamagedScanAgain() = test {
+        val original = original("CAM_1_1.dng")
+        queue.ensureRegistered(original)
+        queue.developNext { photo() }
+        val damaged = queue.find(original)!!.scan!!
+        queue.invalidateScan(1, damaged)
+        assertEquals(Stage.Waiting to null, queue.find(original)!!.run { stage to scan })
+        assertFalse(damaged.jpeg.exists())
+        assertEquals(DevelopmentOutcome.Developed, queue.developNext { photo() })
+
+        // By now it is another one, which stays.
+        val repaired = queue.find(original)
+        queue.invalidateScan(1, damaged)
+        assertEquals(repaired, queue.find(original))
+        assertTrue(repaired!!.scan!!.jpeg.exists())
+    }
+
+    @Test fun takesOverAnOldRecipeOnlyWithANewFrame() = test {
+        val first = original("CAM_1_1.dng")
+        old.recipes[first.name] = COOL
+        old.recipes["CAM_0_1.dng"] = COOL
+        assertEquals(COOL, queue.find(first)?.recipe)
+        assertEquals(emptyMap<String, String>(), old.recipes)
+
+        queue.develop(1, WARM)
+        old.recipes[first.name] = COOL // As if it couldn't be removed.
+        restart()
+        assertEquals(WARM, queue.find(first)?.recipe)
+        assertEquals(emptyMap<String, String>(), old.recipes)
+    }
+
+    private fun restart() {
+        queue = FrameQueue(database, originals, WARM, old)
+    }
+
+    private fun original(name: String) = File(originals, name).apply { writeText("The negative $name") }
+
+    private fun test(body: suspend CoroutineScope.() -> Unit) = runBlocking { withTimeout(30_000) { body() } }
+}

@@ -81,12 +81,21 @@ internal data class CachedScan(
     val thumbnail: File,
 )
 
+/** The recipes that the app kept beside its originals before there was a queue. */
+internal interface OldRecipes {
+    fun find(original: File): String?
+
+    /** Forgets all of them. Doesn't fail, as one that stays behind does no harm. */
+    fun clear()
+}
+
 /**
  * The strip of frames, and the queue that develops them one at a time. Both outlive the process.
  *
  * Whatever is used first also recovers from how the last process ended: it numbers originals that
  * have no frame yet, finishes deletions and sends an interrupted render back to the queue. Only
- * [delete] ever removes an original.
+ * [delete] ever removes an original. The recipe of a frame is kept here and nowhere else. Those in
+ * [oldRecipes] only count for an original that recovery finds without a frame, and are cleared then.
  *
  * Calls can come from any thread. A change that has begun is completed even if its caller is
  * cancelled. When the phone's storage is full or broken, any call can throw and [frames] can fail.
@@ -97,6 +106,7 @@ internal class FrameQueue(
     database: QueueDatabase,
     private val originals: File,
     private val defaultRecipe: String,
+    private val oldRecipes: OldRecipes? = null,
     private val freeBytes: () -> Long = { originals.usableSpace },
 ) {
     private val dao = database.queue()
@@ -118,7 +128,7 @@ internal class FrameQueue(
     /** The frames being read, each as it was when its reader got it. Changes only under [changes]. */
     private val readers = MutableStateFlow(emptyMap<Any, FrameRow>())
 
-    /** Replaced scans that go away with their last reader. */
+    /** Replaced or damaged scans that go away with their last reader. */
     private val retired = mutableSetOf<String>()
 
     /** The strip, newest first. */
@@ -136,22 +146,24 @@ internal class FrameQueue(
     }
 
     /**
-     * Gives a committed original the next number and a place at the end of the queue. The photo is
-     * safe once this returns. If the app dies before that, the next launch does it with the default
-     * recipe. Registering the same file again only changes its recipe.
+     * Gives a committed original the next number and a place at the end of the queue, unless it has
+     * them already. So this can be repeated: a frame keeps its recipe, and one whose original was
+     * missing goes on. If the app dies before this returns, the next launch does it.
+     *
+     * Returns null if the file is gone or its frame is being deleted.
      */
-    suspend fun register(original: File, recipe: String = defaultRecipe): QueueFrame = exclusively {
-        check(original.isFile && original.parentFile == originals) { "${original.name} isn't a private original." }
-        val known = dao.findFile(original.name)
-        if (known == null) {
-            admit(listOf(original), recipe)
-        } else {
-            val present = known.copy(missing = false)
-            if (known.missing) dao.update(present)
-            request(present, recipe)
+    suspend fun ensureRegistered(original: File): QueueFrame? = exclusively {
+        check(original.parentFile == originals) { "${original.name} isn't a private original." }
+        if (original.isFile) {
+            val known = dao.findFile(original.name)
+            if (known?.missing == true) dao.update(known.copy(missing = false))
+            if (!dao.hasFile(original.name)) admit(listOf(original))
         }
-        describe(checkNotNull(dao.findFile(original.name)))
+        dao.findFile(original.name)?.let(::describe)
     }
+
+    /** The frame of [original] as it is now, or null if there is none or it is being deleted. */
+    suspend fun find(original: File): QueueFrame? = exclusively { dao.findFile(original.name)?.let(::describe) }
 
     /**
      * Sends a frame to the end of the queue, to change its recipe or to retry it after a failure. The
@@ -165,22 +177,40 @@ internal class FrameQueue(
     }
 
     /**
-     * Lends the original to [read], which can take its time: until it returns, [delete] waits. Returns
-     * null without calling it if the frame or its original is gone. Don't delete the frame in [read].
+     * Keeps a frame while [use] works with what it has already read of it: until that returns,
+     * [delete] waits. Returns null without calling it if the frame is gone or being deleted. Don't
+     * delete the frame in [use].
      */
+    suspend fun <T : Any> withFrame(number: Long, use: suspend (QueueFrame) -> T?): T? = reading(number, use)
+
+    /** Like [withFrame], but lends the original to [read]. Also returns null if that is missing. */
     suspend fun <T : Any> withOriginal(number: Long, read: suspend (File) -> T): T? =
         reading(number) { frame -> if (frame.originalMissing) null else read(frame.original) }
 
     /**
-     * Like [withOriginal], but for the last finished scan. Its files stay until [read] returns, even if
+     * Like [withFrame], but for the last finished scan. Its files stay until [read] returns, even if
      * a newer scan replaces it. Check its recipe if that matters.
      */
-    suspend fun <T : Any> withScan(number: Long, read: suspend (CachedScan) -> T): T? =
+    suspend fun <T : Any> withScan(number: Long, read: suspend (CachedScan) -> T?): T? =
         reading(number) { frame -> frame.scan?.let { read(it) } }
 
     /**
-     * Deletes the original and the scan for good, so ask the user first. Waits for [withOriginal] and
-     * [withScan] to finish with the frame, and changes nothing if it is cancelled before that.
+     * Gives up a scan that turned out to be [damaged], so that its frame is developed again. Changes
+     * nothing if the frame has another scan by now.
+     */
+    suspend fun invalidateScan(number: Long, damaged: CachedScan) = exclusively {
+        val row = dao.find(number)
+        val scan = row?.scan
+        if (scan != null && describe(row).scan == damaged) {
+            dao.update(row.copy(scan = null, stage = if (row.stage == Stage.Ready) Stage.Waiting else row.stage))
+            retired += scan.id
+            removeRetired()
+        }
+    }
+
+    /**
+     * Deletes the original and the scan for good, so ask the user first. Waits for [withFrame] and
+     * its kin to finish with the frame, and changes nothing if it is cancelled before that.
      *
      * Throws an IOException if the original can't be deleted. The frame has left the strip even then,
      * and later calls to the queue, or the next launch, try to complete it.
@@ -326,7 +356,7 @@ internal class FrameQueue(
         retired -= unused
     }
 
-    private suspend fun admit(files: List<File>, recipe: String) {
+    private suspend fun admit(files: List<File>) {
         originals.syncDirectory() // Or a power cut could take back the rename of a file that has a frame.
         val tail = dao.tail()
         dao.insert(files.mapIndexed { index, file ->
@@ -334,7 +364,7 @@ internal class FrameQueue(
                 file = file.name,
                 modified = file.lastModified(),
                 size = file.length(),
-                recipe = recipe,
+                recipe = oldRecipes?.find(file) ?: defaultRecipe,
                 position = tail + index,
             )
         })
@@ -386,8 +416,9 @@ internal class FrameQueue(
         val known = (deleting + rows).mapTo(mutableSetOf()) { it.file }
         val unregistered = files.filter { it.name !in known }
         if (unregistered.isNotEmpty()) {
-            admit(unregistered.sortedWith(compareBy({ it.lastModified() }, { it.name })), defaultRecipe)
+            admit(unregistered.sortedWith(compareBy({ it.lastModified() }, { it.name })))
         }
+        oldRecipes?.clear() // By now the frames have them. The rest are of photos that were deleted.
         scans.sweep(keep = current.mapNotNullTo(mutableSetOf()) { it.scan?.id })
     }
 
@@ -468,13 +499,13 @@ internal class FrameQueue(
 
         /**
          * The only queue of this app, however many screens or view models ask for it. All of them have
-         * to give the same [defaultRecipe].
+         * to give the same [defaultRecipe]. Only the [oldRecipes] of the first call are used.
          */
-        fun of(context: Context, defaultRecipe: String): FrameQueue = synchronized(queues) {
+        fun of(context: Context, defaultRecipe: String, oldRecipes: OldRecipes? = null): FrameQueue = synchronized(queues) {
             val app = context.applicationContext // The queue outlives any screen.
             val originals = app.noBackupFilesDir
             val queue = queues.getOrPut(originals) {
-                FrameQueue(QueueDatabase.open(app, originals), originals, defaultRecipe)
+                FrameQueue(QueueDatabase.open(app, originals), originals, defaultRecipe, oldRecipes)
             }
             require(queue.defaultRecipe == defaultRecipe) { "The queue already has another default recipe." }
             queue

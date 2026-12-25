@@ -1,50 +1,42 @@
 package com.camapp.probe
 
 import android.app.Application
-import android.graphics.Bitmap
-import android.graphics.ImageDecoder
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.camapp.probe.Negatives.Negative
+import com.camapp.probe.queue.FrameQueue
+import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.Look
-import com.camapp.probe.render.NeutralRenderer
+import com.camapp.probe.resources.AndroidPhone
+import com.camapp.probe.resources.Phone
+import com.camapp.probe.resources.ResourceState
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
-import java.nio.ByteBuffer
-import kotlin.math.roundToInt
 
 private const val OPEN_FRAME = "open"
 private const val OPEN_RECIPE = "recipe"
-private const val PREVIEW_EDGE = 2048f
-internal const val JPEG_QUALITY = 95
 
 // Shared by the whole process, because a copy or the current step of a render can outlive the screen
-// that started it. The next one has to wait for it.
+// that started it. The next one has to wait for it, whether it is for the editor or for the queue.
 private val renders = Dispatchers.IO.limitedParallelism(1)
 private val imports = Dispatchers.IO.limitedParallelism(1)
-
-// In order, so that a photo reopened right after an edit is read only once that edit is written.
-private val bookkeeping = Dispatchers.IO.limitedParallelism(1)
 
 internal sealed interface Scan {
     data object Developing : Scan
@@ -76,38 +68,46 @@ internal enum class Task(override val text: String) : Status {
     Import("Copying and checking the file…"),
     SaveJpeg("Saving JPEG…"),
     ExportOriginal("Copying the original…"),
+    Delete("Deleting the photo…"),
 }
 
 internal class Notice(override val text: String, val failed: Boolean = false) : Status
 
+/** There is nothing to copy, and no point in trying again. */
+private class PhotoGone : IOException()
+
 /**
  * The darkroom's state. It survives rotation, and reopens the same frame with the same recipe after
  * process death. Other than that, a photo opens as it last came out, but without its grain.
- * [openExport] opens the file that an original is copied to, and must empty it.
+ *
+ * The [queue] develops the roll while no photo is open and the [phone] allows it. [render] turns an
+ * original into a JPEG on a background thread, and calls its last parameter often, as that throws to
+ * stop it. [openExport] opens the file that an original is copied to, and must empty it. [publish]
+ * adds a JPEG to Gallery under the name it is given.
  */
 internal class DarkroomModel(
     app: Application,
     private val saved: SavedStateHandle,
-    private val openExport: (Uri) -> OutputStream?,
+    queue: FrameQueue,
+    phone: Phone = AndroidPhone(app),
+    private val render: (File, Recipe, checkActive: () -> Unit) -> ByteArray = ::renderJpeg,
+    // Truncate, or replacing a longer file would leave its tail behind the DNG.
+    private val openExport: (Uri) -> OutputStream? = { app.contentResolver.openOutputStream(it, "wt") },
+    private val publish: (String, ByteArray) -> Unit = { name, jpeg -> app.contentResolver.publishJpeg(name, jpeg) },
+    intake: Intake = Intake.of(queue),
 ) : AndroidViewModel(app) {
     /** The one that Android calls. It looks for exactly these parameters, so a default won't do. */
-    constructor(app: Application, saved: SavedStateHandle) : this(
-        app,
-        saved,
-        // Truncate, or replacing a longer file would leave its tail behind the DNG.
-        openExport = { app.contentResolver.openOutputStream(it, "wt") },
-    )
+    constructor(app: Application, saved: SavedStateHandle) :
+        this(app, saved, FrameQueue.of(app, Recipe().format(), Recipes(File(app.noBackupFilesDir, "recipes"))))
 
     val negatives = Negatives(app.noBackupFilesDir)
-    private val recipes = Recipes(File(app.noBackupFilesDir, "recipes"))
     private val resolver = app.contentResolver
     private var opening: Job? = null
     private var development: Job? = null
-    private val listing = Mutex()
 
-    /** Null until the first listing. */
-    var roll by mutableStateOf<List<Negative>?>(null)
-        private set
+    /** Whether an open photo is being deleted. Until that is done, the queue mustn't start on it. */
+    private var deletingOpen = false
+
     var frame by mutableStateOf<Frame?>(null)
         private set
 
@@ -121,7 +121,7 @@ internal class DarkroomModel(
     /** The neutral scan of the open negative, once there is one. With it, comparing again is instant. */
     private var neutral: Scan.Ready? = null
 
-    /** The last recipe of the open negative that was sent to the disk, which never has grain. */
+    /** The last recipe of the open negative that was sent to the queue, which never has grain. */
     private var remembered: Recipe? = null
 
     /**
@@ -143,31 +143,121 @@ internal class DarkroomModel(
     /** Whether the open screen is copying or saving. Development carries on independently. */
     val busy: Boolean get() = status is Task
 
+    private val desk = QueueDesk(
+        queue,
+        intake,
+        phone,
+        viewModelScope,
+        render = { file, recipe -> withContext(renders) { render(file, recipe) { ensureActive() } } },
+        onTrouble = { if (statuses[null] !is Task) statuses += null to Notice(it, failed = true) },
+    )
+
+    /** The roll, newest first, or null until it has been read. */
+    val queueFrames: StateFlow<List<QueueFrame>?> get() = desk.frames
+
+    /** Whether the user has paused the queue. Heat and memory are in [resources]. */
+    val queuePaused: StateFlow<Boolean> get() = desk.paused
+    val resources: StateFlow<ResourceState> get() = desk.resources
+    val queueProblem: StateFlow<QueueProblem?> get() = desk.problem
+
+    /** Originals that are safe, but that storage has kept off the roll so far. */
+    val waitingToJoin: StateFlow<Set<File>> get() = desk.waitingToJoin
+
     init {
         saved.get<String>(OPEN_FRAME)?.let { name ->
-            load(saved.get<String>(OPEN_RECIPE)?.let { Recipe.parse(it) }) { negatives.find(name) }
+            val last = saved.get<String>(OPEN_RECIPE)?.let { Recipe.parse(it) }
+            load {
+                val negative = withContext(Dispatchers.IO) { negatives.find(name) }
+                if (negative != null) negative to (last ?: lastRecipe(negative))
+                else leftover(File(app.noBackupFilesDir, name))
+            }
         }
     }
 
-    /** Lists one at a time, so an older listing can't replace one that already has a new photo. */
-    suspend fun refresh() = listing.withLock {
-        roll = withContext(Dispatchers.IO) { negatives.list() }
+    override fun onCleared() = desk.close()
+
+    /** Whether the app is on screen. Nothing develops while it isn't. */
+    fun setVisible(visible: Boolean) = desk.setVisible(visible)
+
+    fun onMemoryPressure() = desk.checkResources()
+
+    fun pauseQueue() = desk.setPaused(true)
+
+    fun resumeQueue() = desk.setPaused(false)
+
+    /** Carries on after a [queueProblem]. */
+    fun retryQueue() = desk.retry()
+
+    fun retryFrame(number: Long) = desk.retryFrame(number)
+
+    /** Puts a finished original on the roll. Can be called from any thread, even once this is cleared. */
+    fun registerCapture(file: File) = desk.enlistLater(file)
+
+    /** Opens a frame of the roll. Without its original, only the scan that the queue made is left. */
+    fun open(entry: QueueFrame) = develop(entry.negative)
+
+    /**
+     * Deletes a photo for good, and closes it first. Waits for what is still copying or saving it. Does
+     * nothing while the roll is busy.
+     */
+    fun deleteFrame(number: Long) {
+        if (statuses[null] is Task) return
+        val negative = queueFrames.value?.find { it.number == number }?.negative
+        // One that is still opening may be the same.
+        if (frame == null || frame?.negative == negative) {
+            deletingOpen = frame != null || opening?.isActive == true
+            closeFrame()
+        }
+        val rendering = development.takeIf { frame == null }
+        perform(
+            origin = null,
+            Task.Delete,
+            failure = { "Photo ${frameLabel(number)} couldn't be deleted completely. CamApp will try again." },
+        ) {
+            try {
+                rendering?.cancelAndJoin() // It may still be reading the original.
+                desk.delete(number)
+            } finally {
+                deletingOpen = false
+                updateEditing()
+            }
+            if (negative != null) statuses -= negative
+            "Photo ${frameLabel(number)} deleted."
+        }
     }
 
     /** Opens a frame with the last recipe that worked for it. The [frame] changes once that is read. */
     fun develop(negative: Negative) {
-        if (frame?.negative == negative) cancelOpening() else load { negative }
+        if (frame?.negative == negative) cancelOpening() else load { negative to lastRecipe(negative) }
     }
 
-    /** Opens what [find] returns, with [recipe] or else its last one. Reads the disk off this thread. */
-    private fun load(recipe: Recipe? = null, find: () -> Negative?) {
+    private suspend fun lastRecipe(negative: Negative) = desk.recipeOf(negative.file) ?: Recipe()
+
+    /** What to open once [original] is missing: the scan that the queue has made of it, if any. */
+    private suspend fun leftover(original: File): Pair<Negative, Recipe>? {
+        val entry = desk.find(original) ?: return null
+        val recipe = entry.scan?.let { Recipe.parse(it.recipe) } ?: return null
+        return entry.negative to recipe
+    }
+
+    /** Opens what [find] returns, if anything. */
+    private fun load(find: suspend () -> Pair<Negative, Recipe>?) {
         cancelOpening()
+        desk.setEditing(true)
         opening = viewModelScope.launch {
-            val (negative, chosen) = withContext(bookkeeping) {
-                find()?.let { it to (recipe ?: recipes.find(it) ?: Recipe()) }
-            } ?: return@launch
-            start(negative, chosen)
+            val found = find()
+            if (found != null) {
+                start(found.first, found.second)
+            } else {
+                opening = null
+                updateEditing()
+            }
         }
+    }
+
+    /** Lets the queue carry on, unless a photo is open or about to be. */
+    private fun updateEditing() {
+        desk.setEditing(frame != null || opening?.isActive == true || deletingOpen)
     }
 
     private fun cancelOpening() {
@@ -187,6 +277,7 @@ internal class DarkroomModel(
 
     /** The work of [develop]. The [opening] job ends with it, so this must not cancel that. */
     private fun start(negative: Negative, recipe: Recipe) {
+        desk.setEditing(true)
         val open = frame?.takeIf { it.negative == negative }
         if (open == null) forgetFrame()
         // During a comparison, the last scan of the film rather than the Neutral on screen.
@@ -269,7 +360,7 @@ internal class DarkroomModel(
         }
     }
 
-    /** Puts [recipe] on screen, from a scan that is still around or else from a new render. */
+    /** Puts [recipe] on screen, from a scan that is still around, here or in the queue, or else from a new render. */
     private fun show(negative: Negative, recipe: Recipe, finished: Scan.Ready?) {
         development?.cancel()
         dismissNotice()
@@ -281,7 +372,13 @@ internal class DarkroomModel(
         frame = Frame(negative, recipe, Scan.Developing, finished)
         development = viewModelScope.launch {
             val scan = try {
-                withContext(renders) { renderScan(negative.file, recipe) }
+                withContext(renders) {
+                    desk.cachedScan(negative.file, recipe) ?: run {
+                        val jpeg = render(negative.file, recipe) { ensureActive() }
+                        ensureActive()
+                        decodeScan(recipe, jpeg)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -307,22 +404,23 @@ internal class DarkroomModel(
     }
 
     /**
-     * Saves [recipe] unless that was already done. Closing the photo or the darkroom right away doesn't
-     * stop this.
+     * Has the queue keep [recipe] and develop the photo with it, unless that was already done. Closing
+     * the photo or the darkroom right away doesn't stop this.
      */
     private fun remember(negative: Negative, recipe: Recipe) {
         val persisted = recipe.copy(grain = false)
         if (persisted == remembered && unremembered == null) return
         remembered = persisted
         viewModelScope.launch {
-            val failure = try {
-                withContext(NonCancellable + bookkeeping) { recipes.save(negative, persisted) }
-                null
-            } catch (_: IOException) {
-                Notice("CamApp couldn't remember the look of this photo. Check free storage.", failed = true)
+            withContext(NonCancellable) {
+                val failure = if (desk.setRecipe(negative.file, persisted)) {
+                    null
+                } else {
+                    Notice("CamApp couldn't remember the look of this photo. Check free storage.", failed = true)
+                }
+                // By now another photo may be open, or a newer recipe on its way to the queue.
+                if (frame?.negative == negative && remembered == persisted) unremembered = failure
             }
-            // By now another photo may be open, or a newer recipe on its way to the disk.
-            if (frame?.negative == negative && remembered == persisted) unremembered = failure
         }
     }
 
@@ -334,6 +432,7 @@ internal class DarkroomModel(
         for (key in listOf(OPEN_FRAME, OPEN_RECIPE)) saved.remove<Any>(key)
         frame = null
         forgetFrame()
+        updateEditing()
     }
 
     /** Drops what is only true of the negative that was open until now. */
@@ -354,21 +453,25 @@ internal class DarkroomModel(
         Task.Import,
         failure = { "Not imported. ${refusal(it)}" },
     ) {
-        withContext(imports) {
-            checkNotNull(resolver.openInputStream(source)).use { negatives.admit(it) }
+        // Not to be cancelled in between, or the original would be there without a place on the roll.
+        val enlisted = withContext(NonCancellable + imports) {
+            desk.enlist(checkNotNull(resolver.openInputStream(source)).use { negatives.admit(it) })
         }
-        refresh()
-        "Imported. Open it to see the photo."
+        if (enlisted) "Imported. Open it to see the photo."
+        else "Imported. The original is safe." // What keeps it off the roll is up to waitingToJoin.
     }
 
     /** Saves the very JPEG that [scan] previews, whatever the frame has moved on to since. */
     fun saveJpeg(negative: Negative, scan: Scan.Ready) = perform(
         origin = negative,
         Task.SaveJpeg,
-        failure = { "The ${scan.recipe.label} JPEG of ${negative.label} wasn't saved. Check free storage and try again." },
+        failure = {
+            if (it is PhotoGone) "This photo has been deleted."
+            else "The ${scan.recipe.label} JPEG of ${negative.label} wasn't saved. Check free storage and try again."
+        },
     ) {
         withContext(Dispatchers.IO) {
-            resolver.publishJpeg(jpegName(negative, scan.recipe), scan.jpeg)
+            desk.holding(negative.file) { publish(jpegName(negative, scan.recipe), scan.jpeg) } ?: throw PhotoGone()
         }
         "${scan.recipe.label} JPEG of ${negative.label} saved to the $GALLERY_FOLDER album in Gallery."
     }
@@ -376,12 +479,17 @@ internal class DarkroomModel(
     fun exportOriginal(negative: Negative, target: Uri) = perform(
         origin = negative,
         Task.ExportOriginal,
-        failure = { "The copy of ${negative.label} failed and may be incomplete. The original is still here." },
+        failure = {
+            if (it is PhotoGone) "Original unavailable. It is no longer on this phone."
+            else "The copy of ${negative.label} failed and may be incomplete. The original is still here."
+        },
     ) {
         withContext(Dispatchers.IO) {
-            checkNotNull(openExport(target)).use { output ->
-                negative.file.inputStream().use { it.copyTo(output) }
-            }
+            desk.withOriginal(negative.file) { original ->
+                checkNotNull(openExport(target)).use { output ->
+                    original.inputStream().use { it.copyTo(output) }
+                }
+            } ?: throw PhotoGone()
         }
         "Original of ${negative.label} exported."
     }
@@ -408,7 +516,8 @@ internal class DarkroomModel(
             } catch (e: Exception) {
                 Notice(failure(e), failed = true)
             }
-            statuses += origin to notice
+            // Without its task, the photo has been deleted in the meantime, and nobody would see this.
+            if (statuses[origin] == task) statuses += origin to notice
         }
     }
 }
@@ -423,31 +532,3 @@ internal fun jpegName(negative: Negative, recipe: Recipe): String {
 /** The DNG reader words its IllegalArgumentExceptions for people. Other messages are for developers. */
 private fun refusal(error: Exception) =
     (error as? IllegalArgumentException)?.message ?: "The file couldn't be read."
-
-/**
- * Renders to the JPEG that Gallery would get and previews that same JPEG. The full-size bitmap
- * never leaves this function, so nothing on screen can leak it or draw it after it is recycled.
- * Cancelling the scope stops it at the next band or step.
- */
-private fun CoroutineScope.renderScan(file: File, recipe: Recipe): Scan.Ready {
-    val bitmap = NeutralRenderer.render(file, recipe.look, recipe.grain, recipe.adjustments) { ensureActive() }
-    val width = bitmap.width
-    val height = bitmap.height
-    val compressed = ByteArrayOutputStream()
-    try {
-        ensureActive()
-        check(bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, compressed)) { "JPEG encoding failed." }
-    } finally {
-        bitmap.recycle() // Before the JPEG is copied out, so memory never holds all three.
-    }
-    ensureActive()
-    val jpeg = compressed.toByteArray()
-    val shrink = minOf(1f, PREVIEW_EDGE / maxOf(width, height))
-    val preview = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(jpeg))) { decoder, _, _ ->
-        decoder.setTargetSize(
-            (width * shrink).roundToInt().coerceAtLeast(1),
-            (height * shrink).roundToInt().coerceAtLeast(1),
-        )
-    }
-    return Scan.Ready(recipe, preview.asImageBitmap(), width, height, jpeg)
-}

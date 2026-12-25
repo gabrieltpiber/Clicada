@@ -12,6 +12,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.test.platform.app.InstrumentationRegistry
+import com.camapp.probe.queue.FrameQueue
+import com.camapp.probe.queue.QueueDatabase
 import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.ChartDng
 import com.camapp.probe.render.Look
@@ -20,9 +22,13 @@ import com.camapp.probe.render.Tag
 import com.camapp.probe.render.longs
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -32,13 +38,18 @@ import org.junit.rules.TemporaryFolder
 
 private const val TIMEOUT_MILLIS = 15_000L
 
-/** Takes synthetic DNGs through a darkroom of their own. The app's real originals are out of reach. */
+/**
+ * Takes synthetic DNGs through a darkroom of their own. The app's real originals are out of reach. The
+ * darkroom never becomes visible, so its queue develops nothing. DarkroomQueueTest covers that.
+ */
 class DarkroomModelTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val saved = SavedStateHandle()
     private lateinit var originals: File
     private lateinit var source: File
     private lateinit var app: Application
+    private lateinit var database: QueueDatabase
+    private lateinit var queue: FrameQueue
     private lateinit var model: DarkroomModel
     private val darkrooms = mutableListOf<DarkroomModel>()
 
@@ -59,6 +70,9 @@ class DarkroomModelTest {
         originals = folder.newFolder()
         source = File(folder.root, "picked file without a useful name")
         app = IsolatedApp(instrumentation.targetContext.applicationContext, originals)
+        // Elsewhere, so that the originals have their directory to themselves.
+        database = QueueDatabase.open(instrumentation.targetContext, folder.newFolder())
+        queue = FrameQueue(database, originals, Recipe().format())
         model = darkroom()
     }
 
@@ -68,6 +82,8 @@ class DarkroomModelTest {
      */
     @After fun cleanUp() {
         onMain { darkrooms.forEach { it.viewModelScope.cancel() } }
+        runBlocking { darkrooms.forEach { it.viewModelScope.coroutineContext.job.join() } }
+        database.close()
         for (negative in Negatives(originals).list()) {
             val names = Look.entries.flatMap { look ->
                 listOf(Recipe.of(look, false), Recipe.of(look, true), Recipe.of(look, false, tuned))
@@ -220,7 +236,7 @@ class DarkroomModelTest {
     @Test fun leavingBeforeARestoredPhotoOpensForgetsIt() {
         openNegative()
         onMain {
-            val restored = DarkroomModel(app, saved).also { darkrooms += it }
+            val restored = newDarkroom().also { darkrooms += it }
             restored.closeFrame()
         }
         val next = darkroom()
@@ -431,18 +447,20 @@ class DarkroomModelTest {
     }
 
     @Test fun saysWhenARecipeCannotBeRemembered() {
-        File(originals, "recipes").writeText("in the way")
         openNegative()
         awaitScan(Recipe())
+        breakRecipes()
+        onMain { model.choose(Look.Silver) }
+        awaitScan(Recipe(Look.Silver))
         val notice = await { model.unremembered }
         assertTrue(notice.text, notice.failed)
     }
 
     @Test fun aRunningExportDoesNotHideThatARecipeCannotBeRemembered() {
-        File(originals, "recipes").writeText("in the way")
+        breakRecipes()
         val released = CountDownLatch(1)
         model = darkroom {
-            DarkroomModel(app, saved) { target ->
+            newDarkroom { target ->
                 check(released.await(2 * TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) { "Never released." }
                 app.contentResolver.openOutputStream(target, "wt")
             }
@@ -450,7 +468,7 @@ class DarkroomModelTest {
         val negative = importNegative(ChartDng.encode(orientation = 1))
         try {
             onMain {
-                model.develop(negative, Recipe())
+                model.develop(negative, Recipe(Look.Silver))
                 model.exportOriginal(negative, Uri.fromFile(folder.newFile()))
             }
             val notice = await { model.unremembered }
@@ -464,21 +482,24 @@ class DarkroomModelTest {
     }
 
     @Test fun aRecipeThatIsRememberedAfterAllClearsTheFailure() {
-        val obstacle = File(originals, "recipes").apply { writeText("in the way") }
+        breakRecipes()
         openNegative()
-        awaitScan(Recipe())
-        await { model.unremembered }
-
-        assertTrue(obstacle.delete())
         onMain { model.choose(Look.Silver) }
         awaitScan(Recipe(Look.Silver))
+        await { model.unremembered }
+
+        repairRecipes()
+        onMain { model.choose(Look.Midnight) }
+        awaitScan(Recipe(Look.Midnight))
         await { (model.unremembered == null).takeIf { it } }
+        assertEquals(Recipe(Look.Midnight).format(), queuedRecipe())
     }
 
     @Test fun aFailureToRememberDoesNotOutliveItsFrame() {
-        val obstacle = File(originals, "recipes").apply { writeText("in the way") }
+        breakRecipes()
         val negative = openNegative()
-        awaitScan(Recipe())
+        onMain { model.choose(Look.Silver) }
+        awaitScan(Recipe(Look.Silver))
         await { model.unremembered }
         onMain { model.compare() }
         awaitScan(Recipe(Look.Neutral))
@@ -491,7 +512,7 @@ class DarkroomModelTest {
         instrumentation.waitForIdleSync()
         assertNull(onMain { model.unremembered ?: model.status })
 
-        assertTrue(obstacle.delete())
+        repairRecipes()
         onMain { model.develop(negative) }
         awaitScan(Recipe())
         assertNull(onMain { model.unremembered ?: model.status })
@@ -499,9 +520,10 @@ class DarkroomModelTest {
 
     @Test fun aComparisonDoesNotSaveTheRecipeAgain() {
         openNegative()
-        val film = awaitScan(Recipe())
-        val recipe = await { File(originals, "recipes").listFiles { file -> file.extension == "recipe" }?.singleOrNull() }
-        assertTrue(recipe.delete())
+        onMain { model.choose(Look.Silver) }
+        val film = awaitScan(Recipe(Look.Silver))
+        await { (queuedRecipe() == film.recipe.format()).takeIf { it } }
+        requeue(Recipe(Look.Midnight)) // Behind the back of the darkroom, so that another save would show.
         onMain { model.compare() }
         awaitScan(Recipe(Look.Neutral))
         onMain {
@@ -509,11 +531,11 @@ class DarkroomModelTest {
             assertSame(film, model.frame?.scan)
         }
         SystemClock.sleep(300) // Long enough to write it, if it was going to be.
-        assertFalse(recipe.exists())
+        assertEquals(Recipe(Look.Midnight).format(), queuedRecipe())
 
-        onMain { model.choose(Look.Silver) }
-        awaitScan(Recipe(Look.Silver))
-        await { recipe.exists().takeIf { it } }
+        onMain { model.choose(Look.Tungsten) }
+        awaitScan(Recipe())
+        await { (queuedRecipe() == Recipe().format()).takeIf { it } }
     }
 
     /** The chart is far smaller than grain needs. */
@@ -623,15 +645,15 @@ class DarkroomModelTest {
 
     @Test fun grainAloneDoesNotSaveTheRecipeAgain() {
         val negative = importSliver()
-        onMain { model.develop(negative, Recipe()) }
-        awaitScan(Recipe())
-        val recipes = File(originals, "recipes")
-        val recipe = await { recipes.listFiles { file -> file.extension == "recipe" }?.singleOrNull() }
-        assertTrue(recipe.delete())
+        val silver = Recipe(Look.Silver)
+        onMain { model.develop(negative, silver) }
+        awaitScan(silver)
+        await { (queuedRecipe() == silver.format()).takeIf { it } }
+        requeue(Recipe(Look.Midnight))
         onMain { model.setGrain(true) }
-        awaitScan(Recipe(grain = true))
+        awaitScan(silver.copy(grain = true))
         SystemClock.sleep(300) // Long enough to write it, if it was going to be.
-        assertFalse(recipe.exists())
+        assertEquals(Recipe(Look.Midnight).format(), queuedRecipe())
     }
 
     @Test fun explainsWhyAFileWasRefused() {
@@ -663,7 +685,7 @@ class DarkroomModelTest {
             model.develop(negative, Recipe())
             assertNull(model.status)
         }
-        await { model.roll?.takeIf { it.size == 2 } }
+        await { model.queueFrames.value?.takeIf { it.size == 2 } }
         assertNull(onMain { model.status })
 
         onMain { model.closeFrame() }
@@ -683,7 +705,7 @@ class DarkroomModelTest {
         // The first export waits until the test releases it, or fails if that takes too long.
         val released = CountDownLatch(1)
         model = darkroom {
-            DarkroomModel(app, saved) { target ->
+            newDarkroom { target ->
                 if (target == Uri.fromFile(firstCopy)) {
                     check(released.await(2 * TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) { "Never released." }
                 }
@@ -749,13 +771,18 @@ class DarkroomModelTest {
         assertNull(onMain { model.frame })
     }
 
+    private fun newDarkroom(
+        saved: SavedStateHandle = this.saved,
+        openExport: (Uri) -> OutputStream? = { app.contentResolver.openOutputStream(it, "wt") },
+    ) = DarkroomModel(app, saved, queue, FakePhone(), openExport = openExport)
+
     /** Opens a darkroom that is closed again after the test. */
-    private fun darkroom(open: () -> DarkroomModel = { DarkroomModel(app, saved) }): DarkroomModel =
+    private fun darkroom(open: () -> DarkroomModel = { newDarkroom() }): DarkroomModel =
         onMain { open().also { darkrooms += it } }
 
     /** Opens the darkroom as after a swipe from recents, when Android has nothing saved either. */
     private fun restart() {
-        model = darkroom { DarkroomModel(app, SavedStateHandle()) }
+        model = darkroom { newDarkroom(SavedStateHandle()) }
     }
 
     private fun openNegative(): Negatives.Negative {
@@ -763,6 +790,20 @@ class DarkroomModelTest {
         onMain { model.develop(negative) }
         await { model.frame?.takeIf { it.negative == negative } }
         return negative
+    }
+
+    /** From now on, no frame of the queue can change. New ones can still join. */
+    private fun breakRecipes() = database.openHelper.writableDatabase.execSQL(
+        "CREATE TRIGGER broken BEFORE UPDATE ON frames BEGIN SELECT RAISE(ABORT, 'Broken'); END",
+    )
+
+    private fun repairRecipes() = database.openHelper.writableDatabase.execSQL("DROP TRIGGER broken")
+
+    /** What the only frame is to be developed with, as the queue has stored it. */
+    private fun queuedRecipe(): String = runBlocking { queue.frames.first().single().recipe }
+
+    private fun requeue(recipe: Recipe) = runBlocking {
+        queue.develop(queue.frames.first().single().number, recipe.format())
     }
 
     private fun awaitScan(recipe: Recipe): Scan.Ready {
