@@ -52,13 +52,19 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
     // Then the scan that the queue has made is all that is left.
     val missing = entry?.originalMissing == true
     var opened by rememberSaveable { mutableStateOf<Parameter?>(null) }
+    val title = listOfNotNull(entry?.label, negative.label).joinToString("   ·   ")
+    val inspection = model.inspector.view
+    if (inspection != null) {
+        Microscope(model, inspection, title)
+        return
+    }
     // While the photo is Neutral for comparison, the controls stay with the film that they change.
     val recipe = model.compared ?: frame.recipe
     // Only film can be adjusted. The panel comes back with the next one.
     val parameter = opened.takeIf { recipe.film }
     // Goes before the darkroom's own handler, which closes the photo.
     BackHandler(enabled = parameter != null) { opened = null }
-    Workbench(listOfNotNull(entry?.label, negative.label).joinToString("   ·   "), model::closeFrame,
+    Workbench(title, model::closeFrame,
         content = { modifier ->
             Box(modifier.background(Color.Black), Alignment.Center) {
                 ScanView(frame, missing, zoom) { model.develop(negative, it) }
@@ -66,6 +72,10 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
         },
         caption = { PhotoCaption(frame, model.compared, if (missing) null else model::compare, zoom) },
         controls = {
+            // Stays enabled where a closer look isn't possible, as choosing one explains why.
+            ModeBar(InspectionMode.Frame, enabled = frame.shown != null) {
+                model.inspect(it, zoom.focus.x, zoom.focus.y)
+            }
             if (!missing) DevelopControls(model, recipe, parameter) { opened = it }
             model.unremembered?.let { StatusText(it.text, it.failed, MaterialTheme.typography.bodySmall) }
             StatusLine(
