@@ -5,7 +5,7 @@ mod color;
 use std::result;
 
 use crate::demosaic::{Colors, Demosaic};
-use crate::dng::{Dng, Source};
+use crate::dng::{Area, Dng, Source};
 use crate::error::{Error, Result, zeroed};
 use crate::upright::Upright;
 pub use crate::upright::{Band, Pixel};
@@ -38,20 +38,34 @@ impl<S: Source> Neutral<S> {
     /// further rows are developed.
     pub fn develop<E: From<Error>>(
         &mut self,
+        place: impl FnMut(Band) -> result::Result<(), E>,
+    ) -> result::Result<(), E> {
+        let (width, height) = self.size();
+        self.develop_region(Area { left: 0, top: 0, width, height }, place)
+    }
+
+    /// [Develops](Self::develop) no more than a region of the upright scan, with the same pixels. The
+    /// bands lie in the region. Refuses one that is empty or leaves the scan.
+    pub fn develop_region<E: From<Error>>(
+        &mut self,
+        region: Area,
         mut place: impl FnMut(Band) -> result::Result<(), E>,
     ) -> result::Result<(), E> {
         let Self { dng, color, upright } = self;
-        let crop = dng.crop;
+        let Area { left, top, width, height } = upright.sensor_area(region)?;
+        let (left, top) = (dng.crop.left + left, dng.crop.top + top);
+        let upright = Upright::new(dng.orientation, width, height);
+        // Sees the whole mosaic, so it only mirrors samples where that ends.
         let mut demosaic = Demosaic::new(dng.width, dng.height, dng.pattern)?;
-        let mut colors: Colors = [zeroed(crop.width)?, zeroed(crop.width)?, zeroed(crop.width)?];
-        let mut line = zeroed(crop.width)?;
-        let mut band = zeroed(crop.width * BAND_ROWS.min(crop.height))?;
-        for first in (0..crop.height).step_by(BAND_ROWS) {
-            let rows = BAND_ROWS.min(crop.height - first);
-            let pixels = &mut band[..crop.width * rows];
+        let mut colors: Colors = [zeroed(width)?, zeroed(width)?, zeroed(width)?];
+        let mut line = zeroed(width)?;
+        let mut band = zeroed(width * BAND_ROWS.min(height))?;
+        for first in (0..height).step_by(BAND_ROWS) {
+            let rows = BAND_ROWS.min(height - first);
+            let pixels = &mut band[..width * rows];
             for row in 0..rows {
-                let y = crop.top + first + row;
-                demosaic.row(y, crop.left, &mut colors, |y, row| {
+                let y = top + first + row;
+                demosaic.row(y, left, &mut colors, |y, row| {
                     dng.read_row(y, row)?;
                     row.iter_mut().for_each(|light| *light = light.max(0.0));
                     Ok(())

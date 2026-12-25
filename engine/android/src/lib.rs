@@ -14,6 +14,7 @@ use std::fs::File;
 use std::mem::ManuallyDrop;
 use std::os::fd::FromRawFd;
 
+use camapp_engine::dng::Area;
 use camapp_engine::neutral::Neutral;
 use jni_sys::{JNI_FALSE, JNIEnv, jboolean, jfloat, jint, jlong, jobject};
 
@@ -53,9 +54,12 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_measu
     })
 }
 
-/// Develops a DNG into a new ARGB_8888 bitmap of its measured size. Everything from `look` to `grain`
-/// must be as it was measured. If film is to have `grain`, `seed` decides where its crystals lie. The
-/// neutral scan ignores all of these but `look`.
+/// Develops a region of the upright scan into a new ARGB_8888 bitmap of the region's size. `left` to
+/// `height` are those of Region.kt, and can take in the whole measured size. Any region has the pixels
+/// and crystals that the whole scan has there. Refuses one that is empty or leaves the scan.
+///
+/// Everything from `look` to `grain` must be as it was measured. If film is to have `grain`, `seed`
+/// decides where its crystals lie. The neutral scan ignores all of these but `look`.
 ///
 /// Runs `check_active`, a Runnable, before placing each band of a neutral scan. Film runs it before
 /// each band and row that it reads, and among the crystals. Whatever that throws ends the
@@ -63,9 +67,9 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_measu
 ///
 /// # Safety
 ///
-/// Only for the Java runtime to call, as `NeutralRenderer.develop`.
+/// Only for the Java runtime to call, as `NeutralRenderer.developRegion`.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_develop(
+pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_developRegion(
     env: *mut JNIEnv,
     _: jobject,
     dng: jint,
@@ -77,6 +81,10 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
     lift: jfloat,
     grain: jboolean,
     seed: jlong,
+    left: jint,
+    top: jint,
+    width: jint,
+    height: jint,
     check_active: jobject,
 ) {
     // SAFETY: the runtime passes the environment of the thread that is calling.
@@ -86,25 +94,30 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
         let dng = unsafe { borrow(dng) }?;
         // SAFETY: Kotlin declares a Runnable.
         let check_active = unsafe { java.runnable(check_active) }?;
+        let region = region([left, top, width, height])?;
+        // SAFETY: Kotlin declares a Bitmap, and shares it with nobody until this returns.
+        let mut bitmap = unsafe { Bitmap::new(&java, bitmap, (region.width, region.height)) }?;
         match film::recipe(look, stops, kelvin, glow, lift)? {
-            None => {
-                let mut neutral = Neutral::open(&*dng)?;
-                // SAFETY: Kotlin declares a Bitmap, and shares it with nobody until this returns.
-                let mut bitmap = unsafe { Bitmap::new(&java, bitmap, neutral.size()) }?;
-                neutral.develop(|band| {
-                    check_active.run()?;
-                    bitmap.place(&band)
-                })
-            }
+            None => Neutral::open(&*dng)?.develop_region(region, |band| {
+                check_active.run()?;
+                bitmap.place(&band)
+            }),
             Some(recipe) => {
                 let film = film::open(&dng, &recipe)?;
-                // SAFETY: as above.
-                let mut bitmap = unsafe { Bitmap::new(&java, bitmap, film::size(&film)) }?;
                 let seed = (grain != JNI_FALSE).then_some(seed as u64);
-                film::develop(film, seed, &check_active, &mut bitmap)
+                film::develop(film, region, seed, &check_active, &mut bitmap)
             }
         }
     });
+}
+
+/// The region with these numbers, which Java has no unsigned type for.
+fn region(numbers: [jint; 4]) -> Result<Area, Failure> {
+    if numbers.iter().any(|&number| number < 0) {
+        return Err(Failure::Misused(c"The region has a negative number."));
+    }
+    let [left, top, width, height] = numbers.map(|number| number as usize);
+    Ok(Area { left, top, width, height })
 }
 
 /// The file behind a descriptor that stays Kotlin's to close.

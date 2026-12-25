@@ -2,6 +2,7 @@
 
 use std::fs::File;
 
+use camapp_engine::dng::Area;
 use camapp_engine::film::{Average, Cut, Develop, Film, Look, Print};
 use camapp_engine::grain::Developer;
 use camapp_engine::stock::N500T;
@@ -71,30 +72,34 @@ pub fn size(film: &Film<&File>) -> (usize, usize) {
     film.size(film.frame())
 }
 
-/// Develops the whole frame into `bitmap`, which has its [`size`]. With a seed for its crystals the
-/// film has real grain. Without one, every pixel gets the average of the crystals it could have had.
+/// Develops a `region` of the upright scan into `bitmap`, which has its size. With a seed for its
+/// crystals the film has real grain. Without one, every pixel gets the average of the crystals it
+/// could have had.
 pub fn develop(
     film: Film<&File>,
+    region: Area,
     seed: Option<u64>,
     check_active: &Runnable,
     bitmap: &mut Bitmap,
 ) -> Result<(), Failure> {
+    let area = film.sensor_area(region)?;
     match seed {
         Some(seed) => {
             let grain = film.grain(&N500T, seed)?;
-            develop_with(film, &mut Developer::new(&grain, THREADS)?, check_active, bitmap)
+            develop_with(film, area, &mut Developer::new(&grain, THREADS)?, check_active, bitmap)
         }
-        None => develop_with(film, &mut Average::new(&N500T)?, check_active, bitmap),
+        None => develop_with(film, area, &mut Average::new(&N500T)?, check_active, bitmap),
     }
 }
 
 fn develop_with(
     mut film: Film<&File>,
+    area: Area,
     developer: &mut impl Develop,
     check_active: &Runnable,
     bitmap: &mut Bitmap,
 ) -> Result<(), Failure> {
-    let cut = Cut { area: film.frame(), band_rows: BAND_ROWS, threads: THREADS };
+    let cut = Cut { area, band_rows: BAND_ROWS, threads: THREADS };
     let print = Print::new(&N500T)?;
     // Both run on this thread, the only one that may call Java.
     film.develop(&cut, developer, &print, || check_active.run(), |band| bitmap.place(&band))?;
