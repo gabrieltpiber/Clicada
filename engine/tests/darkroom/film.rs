@@ -168,7 +168,7 @@ impl Develop for Watched<'_, '_> {
     }
 }
 
-/// Develops what `cut` asks for and insists that the bands tile it.
+/// Develops what `cut` asks for and insists that the bands tile it, and are as many as it says.
 pub fn scan(
     film: &mut Film<&[u8]>,
     cut: &Cut,
@@ -176,11 +176,14 @@ pub fn scan(
     print: &Print,
 ) -> Result<(Scan, LampRecord)> {
     let mut scan = Scan::empty(film.size(cut.area));
+    let mut bands = 0;
     let place = |band: camapp_engine::film::Band| -> Tried {
+        bands += 1;
         scan.place(&band);
         Ok(())
     };
     let lamps = film.develop(cut, developer, print, || Ok(()), place)?;
+    assert_eq!(bands, cut.bands(), "{cut:?}");
     assert!(scan.pixels.iter().all(|pixel| pixel[3] == 255), "bands leave a gap");
     Ok((scan, lamps))
 }
@@ -366,8 +369,9 @@ fn develops_the_same_grain_however_the_frame_is_cut() {
         }
     }
 
-    // Stopped among the crystals, before the first layer or later on. How often the calling thread
-    // asks varies with the blocks the others take, but it does so before each of the three layers.
+    // Stopped among the crystals, before the first block or later on. How often the calling thread
+    // asks varies with the blocks the others take, but it does so before the crystals of each of the
+    // two bands and after every block of its own, of which it gets some out of nine in a band.
     let cut = Cut { area: corner, band_rows: 64, threads: 2 };
     for most in 0..3 {
         let inside = Cell::new(false);

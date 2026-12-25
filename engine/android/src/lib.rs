@@ -61,9 +61,13 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_measu
 /// Everything from `look` to `grain` must be as it was measured. If film is to have `grain`, `seed`
 /// decides where its crystals lie. The neutral scan ignores all of these but `look`.
 ///
+/// Film is developed on `threads` threads, from 1 to 8, which changes no pixel. The neutral scan only
+/// takes the calling one, but still refuses any other number.
+///
 /// Runs `check_active`, a Runnable, before placing each band of a neutral scan. Film runs it before
-/// each band and row that it reads, and among the crystals. Whatever that throws ends the
-/// development and reaches the caller.
+/// each band and row that it reads, and among the crystals. After placing each band, tells
+/// `progress`, a RenderProgress, how many are done and how many there are. Both run on the calling
+/// thread. Whatever they throw ends the development and reaches the caller.
 ///
 /// # Safety
 ///
@@ -85,7 +89,9 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
     top: jint,
     width: jint,
     height: jint,
+    threads: jint,
     check_active: jobject,
+    progress: jobject,
 ) {
     // SAFETY: the runtime passes the environment of the thread that is calling.
     let java = unsafe { Java::new(env) };
@@ -94,18 +100,25 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
         let dng = unsafe { borrow(dng) }?;
         // SAFETY: Kotlin declares a Runnable.
         let check_active = unsafe { java.runnable(check_active) }?;
+        // SAFETY: Kotlin declares a RenderProgress.
+        let progress = unsafe { java.progress(progress) }?;
+        let threads = film::threads(threads)?;
         let region = region([left, top, width, height])?;
         // SAFETY: Kotlin declares a Bitmap, and shares it with nobody until this returns.
         let mut bitmap = unsafe { Bitmap::new(&java, bitmap, (region.width, region.height)) }?;
         match film::recipe(look, stops, kelvin, glow, lift)? {
-            None => Neutral::open(&*dng)?.develop_region(region, |band| {
-                check_active.run()?;
-                bitmap.place(&band)
-            }),
+            None => {
+                let mut neutral = Neutral::open(&*dng)?;
+                let mut place = bitmap.place_each(neutral.bands(region)?, &progress);
+                neutral.develop_region(region, |band| {
+                    check_active.run()?;
+                    place(band)
+                })
+            }
             Some(recipe) => {
                 let film = film::open(&dng, &recipe)?;
                 let seed = (grain != JNI_FALSE).then_some(seed as u64);
-                film::develop(film, region, seed, &check_active, &mut bitmap)
+                film::develop(film, region, seed, threads, &check_active, &progress, &mut bitmap)
             }
         }
     });

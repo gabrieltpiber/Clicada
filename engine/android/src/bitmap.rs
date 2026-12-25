@@ -6,7 +6,7 @@ use std::{ptr, slice};
 use camapp_engine::neutral::Band;
 use jni_sys::{JNIEnv, jobject};
 
-use crate::java::{Failure, Java};
+use crate::java::{Failure, Java, Progress};
 
 const RGBA_8888: i32 = 1;
 const PIXEL_BYTES: usize = 4;
@@ -76,9 +76,24 @@ impl<'a> Bitmap<'a> {
         Ok(Self { java, object, stride, length })
     }
 
+    /// [Places](Self::place) one band after the other, and reports after each how many of the `total`
+    /// are done.
+    pub fn place_each(
+        &mut self,
+        total: usize,
+        progress: &Progress,
+    ) -> impl FnMut(Band) -> Result<(), Failure> {
+        let mut done = 0;
+        move |band: Band| {
+            self.place(&band)?;
+            done += 1;
+            progress.report(done, total)
+        }
+    }
+
     /// Copies a finished band to its place. The bitmap is only locked meanwhile, so no Java code
     /// ever runs while it is.
-    pub fn place(&mut self, band: &Band) -> Result<(), Failure> {
+    fn place(&mut self, band: &Band) -> Result<(), Failure> {
         let (java, stride) = (self.java, self.stride);
         let mut locked = Locked::new(self)?;
         let pixels = locked.pixels();

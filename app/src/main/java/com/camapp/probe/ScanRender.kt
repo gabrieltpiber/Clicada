@@ -20,7 +20,7 @@ internal const val JPEG_QUALITY = 95
  * band or step, and can throw to abandon the render.
  */
 internal fun renderJpeg(file: File, recipe: Recipe, checkActive: () -> Unit): ByteArray {
-    val bitmap = NeutralRenderer.render(file, recipe.look, recipe.grain, recipe.adjustments, checkActive)
+    val bitmap = NeutralRenderer.render(file, recipe.look, recipe.grain, recipe.adjustments, checkActive = checkActive)
     val compressed = ByteArrayOutputStream()
     try {
         checkActive()
@@ -34,7 +34,7 @@ internal fun renderJpeg(file: File, recipe: Recipe, checkActive: () -> Unit): By
 
 /** Renders only a [region] of the scan that [renderJpeg] makes, before any compression. */
 internal fun renderRegion(file: File, recipe: Recipe, region: Region, checkActive: () -> Unit): Bitmap =
-    NeutralRenderer.renderRegion(file, recipe.look, recipe.grain, recipe.adjustments, region, checkActive)
+    NeutralRenderer.renderRegion(file, recipe.look, recipe.grain, recipe.adjustments, region, checkActive = checkActive)
 
 /** Previews the very [jpeg] that Gallery would get. */
 internal fun decodeScan(recipe: Recipe, jpeg: ByteArray): Scan.Ready {

@@ -117,6 +117,19 @@ pub struct Cut {
     pub threads: usize,
 }
 
+impl Cut {
+    /// How many bands [`Film::develop`] hands over, unless it is stopped. They are cut from the rows of
+    /// the sensor, so a scan that stands upright on its side has them from left to right.
+    ///
+    /// # Panics
+    ///
+    /// If there are no rows in a band.
+    pub fn bands(&self) -> usize {
+        assert!(self.band_rows > 0, "a band needs at least one row");
+        self.area.height.div_ceil(self.band_rows)
+    }
+}
+
 /// A DNG that is known to develop on film.
 pub struct Film<S> {
     dng: Dng<S>,
