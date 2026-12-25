@@ -146,7 +146,8 @@ private fun FrameActions(model: DarkroomModel, frame: Frame, missing: Boolean) {
             modifier,
             enabled = ready != null && !model.busy,
             contentPadding = tightPadding,
-        ) { Text("Save JPEG") }
+            // Still works once saved, as that brings back a copy that was deleted in Gallery.
+        ) { Text(if (ready?.saved == true) "Saved" else "Save JPEG") }
     }
     val exportOriginal: @Composable (Modifier) -> Unit = { modifier ->
         OutlinedButton(
