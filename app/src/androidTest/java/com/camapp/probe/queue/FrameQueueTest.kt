@@ -56,7 +56,7 @@ class FrameQueueTest {
             setLastModified(modified)
         }
 
-        suspend fun register(name: String) = queue.register(original(name))
+        suspend fun register(name: String) = checkNotNull(queue.ensureRegistered(original(name)))
 
         suspend fun strip() = queue.frames.first()
 
@@ -128,8 +128,8 @@ class FrameQueueTest {
 
         // The same can happen while a new photo is waiting to be registered.
         val found = File(next.originals, original.name)
-        assertEquals(2L, next.queue.register(found, COOL).number)
-        assertEquals(2L, next.queue.register(found, COOL).number)
+        next.queue.develop(2, COOL)
+        repeat(2) { assertEquals(2L, next.queue.ensureRegistered(found)?.number) }
         assertEquals(listOf(COOL, WARM), next.strip().map { it.recipe })
     }
 
@@ -580,7 +580,7 @@ class FrameQueueTest {
         for (name in names) {
             val file = File(without.originals, name)
             File(app.originals, name).copyTo(file)
-            val frame = without.queue.register(file, COOL)
+            val frame = checkNotNull(without.queue.ensureRegistered(file))
             assertEquals(Stage.Waiting to false, frame.stage to frame.originalMissing)
         }
     }
@@ -685,7 +685,7 @@ class FrameQueueTest {
     private fun test(body: suspend CoroutineScope.() -> Unit) = runBlocking { withTimeout(TIMEOUT_MILLIS) { body() } }
 }
 
-private fun photo(width: Int = 120, height: Int = 80): ByteArray {
+internal fun photo(width: Int = 120, height: Int = 80): ByteArray {
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
     return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }.toByteArray()
 }

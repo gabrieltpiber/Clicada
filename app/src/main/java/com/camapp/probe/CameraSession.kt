@@ -12,6 +12,7 @@ import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
 import android.view.Surface
+import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
@@ -35,6 +36,8 @@ internal class CameraSession(
     private val negatives: Negatives,
     private val status: (CameraStatus) -> Unit,
     private val message: (String) -> Unit,
+    /** Gets each finished DNG, on a background thread and even if the session has closed by then. */
+    private val saved: (File) -> Unit,
 ) : AutoCloseable {
     private val executor = Executor { cameraQueue.post(it) }
     private val preview = Surface(texture.apply {
@@ -242,7 +245,7 @@ internal class CameraSession(
         status(CameraStatus.Writing)
         writer.execute {
             val outcome = runCatching {
-                image.use { negatives.save(profile, result, it, rotation) }
+                image.use { negatives.save(profile, result, it, rotation) }.also(saved)
             }
             cameraQueue.post {
                 writing = false

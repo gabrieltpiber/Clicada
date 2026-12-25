@@ -1,8 +1,6 @@
 package com.camapp.probe
 
-import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
-import android.os.PowerManager.OnThermalStatusChangedListener
 import android.os.PowerManager.THERMAL_STATUS_NONE
 import android.os.PowerManager.THERMAL_STATUS_SEVERE
 import androidx.test.platform.app.InstrumentationRegistry
@@ -10,7 +8,6 @@ import com.camapp.probe.queue.FrameQueue
 import com.camapp.probe.queue.QueueDatabase
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.resources.COOLING_MS
-import com.camapp.probe.resources.Phone
 import com.camapp.probe.resources.ResourceGate
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -352,7 +349,7 @@ class DevelopmentWorkerTest {
 
     private suspend fun register(number: Int) {
         val original = File(originals, "CAM_${number}_1.dng").apply { writeText("A negative") }
-        assertEquals(number.toLong(), queue.register(original).number)
+        assertEquals(number.toLong(), queue.ensureRegistered(original)?.number)
     }
 
     private suspend fun finish() = results.send(Result.success(photo()))
@@ -419,27 +416,6 @@ class DevelopmentWorkerTest {
             body()
             coroutineContext.cancelChildren()
         }
-    }
-
-    /** Has no clock of its own. The gate samples it only when a test says so. */
-    private class FakePhone : Phone {
-        override var thermalStatus = THERMAL_STATUS_NONE
-        override var lowMemory = false
-            get() {
-                onMemoryCheck()
-                return field
-            }
-        override var uptime = 0L
-
-        /** Runs before each answer, in the middle of whatever the gate was asked. */
-        var onMemoryCheck: () -> Unit = {}
-
-        override fun watchHeat(listener: OnThermalStatusChangedListener) = Unit
-        override fun unwatchHeat(listener: OnThermalStatusChangedListener) = Unit
-        override fun watchMemory(callbacks: ComponentCallbacks2) = Unit
-        override fun unwatchMemory(callbacks: ComponentCallbacks2) = Unit
-        override fun postDelayed(task: Runnable, delay: Long) = Unit
-        override fun cancel(task: Runnable) = Unit
     }
 }
 
