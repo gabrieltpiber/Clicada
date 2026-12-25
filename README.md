@@ -18,18 +18,24 @@ Imagine a portrait outside a late-night diner. The light through the window warm
 
 The debug build has a RAW camera and a first darkroom. The camera shows a preview and a sensor report, and saves each shot as a private DNG original.
 
-Open **Darkroom** to see those originals. It works without camera permission, and you can import a DNG stored on the phone. Open a photo and it develops as tungsten film. Pick another look if you like, then save the one you see as a full-size JPEG to the CamApp album in Gallery. You can also export the untouched DNG. Originals are deleted when you uninstall CamApp, so export the ones you want to keep.
+Open **Darkroom** to see those originals. It works without camera permission, and you can import a DNG stored on the phone. Open a photo and it develops as tungsten film, or as it last came out if you have opened it before. Pick another look if you like, then save it as a full-size JPEG to the CamApp album in Gallery. You can also export the untouched DNG, which keeps its metadata and any location in it. Originals are deleted when you uninstall CamApp, so export the ones you want to keep.
 
-There are four looks:
+There are six looks:
 
 | Look | What you get |
 | --- | --- |
 | **Tungsten** | Our night film, with warm light and red halos around lamps |
+| **Night City** | Film with indigo shadows, amber lamps and a wide glow |
+| **Daylight** | Film for the day, with natural colours and hardly any glow |
 | **Midnight** | Film with a cool blue glow |
 | **Silver** | Black and white film |
 | **Neutral** | A plain render without film |
 
-The film looks are smooth at first. Turn on **Crystal grain** to develop the photo crystal by crystal. It can take minutes, and there is no estimate of how long is left. Change the look, turn grain off or close the photo to stop it. The last finished photo stays on screen meanwhile, labelled with its look. A saved JPEG has its look in the file name, such as `_Tungsten` or `_Tungsten_Grain`.
+**Adjust** changes a film’s exposure, colour balance, glow and shadows. The photo develops again when you let go of the slider. Your adjustments stay when you switch films, but Neutral drops them.
+
+**Compare** shows the same photo in Neutral until you tap it again. Pinch or double-tap to zoom in. The photo keeps its place while you compare, and **Fit** shows all of it again.
+
+The film looks are smooth at first. Turn on **Crystal grain** to develop the photo crystal by crystal. It can take minutes, and there is no estimate of how long is left. Change the look, turn grain off or close the photo to stop it. The last finished photo stays on screen meanwhile, and the line below it says so. A saved JPEG has its look in the file name, such as `_Tungsten` or `_Tungsten_Grain_Adjusted`.
 
 The darkroom has limits for now:
 
@@ -38,9 +44,10 @@ The darkroom has limits for now:
 - It applies black and white levels, gain maps, white balance and baseline exposure. It leaves out other corrections the DNG marks as optional. Camera2 marks lens distortion and hot pixels that way, so both can show. It also ignores profile looks, such as tone curves and hue tables. If the DNG requires a correction CamApp doesn’t have, it turns the file down.
 - The film looks also need the DNG’s colour matrix. If a photo can’t go on film, you can still develop it as Neutral.
 - Grain needs at least 1000 pixels on the long side. The app offers to develop smaller photos without it.
-- It imports one file and develops one photo at a time. Closing a photo discards its render, so reopening it develops it again, as Tungsten without grain. If Android restarts the app while a photo is open, its look and grain come back and it develops again.
+- It imports one file and develops one photo at a time. Closing a photo discards its render, so reopening it develops it again, with its last look and adjustments but without grain. If Android restarts the app while a photo is open, its grain comes back too.
 - Development isn’t a background service. Android can stop it if you leave CamApp.
-- You can’t zoom into a photo or delete one inside the app.
+- Zooming enlarges a preview of up to 2048 pixels on the long side. The saved JPEG has the full detail.
+- You can’t delete a photo inside the app.
 
 The queue and the grain viewer are still ahead.
 

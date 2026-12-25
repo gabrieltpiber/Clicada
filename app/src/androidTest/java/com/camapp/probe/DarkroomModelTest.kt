@@ -8,9 +8,11 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.MediaStore.Images.Media
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.test.platform.app.InstrumentationRegistry
+import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.ChartDng
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.NeutralRenderer
@@ -42,6 +44,8 @@ class DarkroomModelTest {
 
     @get:Rule val folder = TemporaryFolder()
 
+    private val tuned = Adjustments(stops = 1f, kelvin = 5000, glow = .5f, lift = -.5f)
+
     /** The app, except that private originals live in [originals]. */
     private class IsolatedApp(base: Context, private val originals: File) : Application() {
         init {
@@ -65,10 +69,10 @@ class DarkroomModelTest {
     @After fun cleanUp() {
         onMain { darkrooms.forEach { it.viewModelScope.cancel() } }
         for (negative in Negatives(originals).list()) {
-            for (look in Look.entries) for (grain in listOf(false, true)) {
-                val name = jpegName(negative, Recipe.of(look, grain))
-                app.contentResolver.delete(photos, "${Media.DISPLAY_NAME} = ?", arrayOf(name))
-            }
+            val names = Look.entries.flatMap { look ->
+                listOf(Recipe.of(look, false), Recipe.of(look, true), Recipe.of(look, false, tuned))
+            }.map { jpegName(negative, it) }
+            for (name in names) app.contentResolver.delete(photos, "${Media.DISPLAY_NAME} = ?", arrayOf(name))
         }
     }
 
@@ -96,14 +100,14 @@ class DarkroomModelTest {
     }
 
     @Test fun reopensTheFrameAfterProcessDeath() {
-        val negative = importNegative(ChartDng.encode(orientation = 1))
-        onMain { model.develop(negative) }
+        val negative = openNegative()
 
         val restored = darkroom()
-        assertEquals(negative, onMain { restored.frame?.negative })
+        assertEquals(negative, await { restored.frame?.negative })
 
         onMain { model.closeFrame() }
         val empty = darkroom()
+        SystemClock.sleep(300) // Long enough to find a frame, if any was still saved.
         assertNull(onMain { empty.frame })
     }
 
@@ -112,7 +116,7 @@ class DarkroomModelTest {
         for (look in Look.entries) {
             onMain { model.choose(look) }
             val scan = awaitScan(Recipe(look))
-            assertArrayEquals("$look", render(negative, look), scan.jpeg)
+            assertArrayEquals("$look", render(negative, Recipe(look)), scan.jpeg)
         }
     }
 
@@ -134,7 +138,7 @@ class DarkroomModelTest {
             model.frame?.scan as? Scan.Ready
         }
         assertEquals(Recipe(Look.Silver), scan.recipe)
-        assertArrayEquals(render(negative, Look.Silver), scan.jpeg)
+        assertArrayEquals(render(negative, Recipe(Look.Silver)), scan.jpeg)
     }
 
     @Test fun goingBackToTheFinishedLookDropsTheOneInProgress() {
@@ -154,47 +158,362 @@ class DarkroomModelTest {
         }
     }
 
-    @Test fun restoresTheRecipeOfTheOpenFrameOnly() {
-        val negative = openNegative()
-        onMain { model.choose(Look.Silver) }
-        val smooth = darkroom()
-        assertEquals(Recipe(Look.Silver), onMain { smooth.frame?.recipe })
-        onMain { model.setGrain(true) }
-        val grainy = darkroom()
-        assertEquals(Recipe(Look.Silver, grain = true), onMain { grainy.frame?.recipe })
-
+    @Test fun processDeathKeepsEvenWhatHasNotComeOutYet() {
+        openNegative()
         onMain {
+            model.choose(Look.Silver)
+            model.adjust(tuned)
+            model.setGrain(true)
+        }
+
+        val restored = darkroom()
+        assertEquals(Recipe(Look.Silver, grain = true, tuned), await { restored.frame?.recipe })
+    }
+
+    @Test fun aPhotoReopensAsItLastCameOut() {
+        val negative = openNegative()
+        onMain {
+            model.choose(Look.Silver)
+            model.adjust(tuned)
+        }
+        val silver = awaitScan(Recipe(Look.Silver, adjustments = tuned))
+        assertArrayEquals(render(negative, silver.recipe), silver.jpeg)
+        // One recipe that fails, as the chart is too small for grain, and one that never finishes.
+        onMain { model.setGrain(true) }
+        await { model.frame?.scan as? Scan.Failed }
+        onMain {
+            model.choose(Look.Midnight)
             model.closeFrame()
             model.develop(negative)
-            assertEquals(Recipe(Look.Tungsten, grain = false), model.frame?.recipe)
         }
+        assertArrayEquals(silver.jpeg, awaitScan(silver.recipe).jpeg)
+
+        restart()
+        onMain { model.develop(negative) }
+        awaitScan(silver.recipe)
     }
 
-    /** The app never saves this, but a crash here would come back each time the app is reopened. */
-    @Test fun restoresANeutralFrameThatWasSavedWithGrain() {
-        val negative = openNegative()
+    @Test fun eachPhotoHasItsOwnRecipe() {
+        val first = openNegative()
+        onMain { model.choose(Look.Silver) }
+        awaitScan(Recipe(Look.Silver))
+        onMain { model.closeFrame() }
+
+        openNegative()
+        awaitScan(Recipe())
+        onMain { model.closeFrame() }
+
+        onMain { model.develop(first) }
+        awaitScan(Recipe(Look.Silver))
+    }
+
+    @Test fun closingBeforeAPhotoOpensKeepsItClosed() {
+        val negative = importNegative(ChartDng.encode(orientation = 1))
         onMain {
-            model.choose(Look.Neutral)
-            saved[OPEN_GRAIN] = true
+            model.develop(negative)
+            model.closeFrame()
         }
-        model = darkroom()
-        assertEquals(negative, onMain { model.frame?.negative })
-        awaitScan(Recipe(Look.Neutral))
-        assertEquals(false, onMain { saved.get<Boolean>(OPEN_GRAIN) })
+        SystemClock.sleep(300)
+        assertNull(onMain { model.frame })
     }
 
-    @Test fun grainStaysOnBetweenFilmsButNotThroughNeutral() {
+    @Test fun leavingBeforeARestoredPhotoOpensForgetsIt() {
+        openNegative()
+        onMain {
+            val restored = DarkroomModel(app, saved).also { darkrooms += it }
+            restored.closeFrame()
+        }
+        val next = darkroom()
+        SystemClock.sleep(300)
+        assertTrue(onMain { darkrooms.takeLast(2).all { it.frame == null } })
+        assertNull(onMain { next.status })
+    }
+
+    @Test fun grainAndAdjustmentsStayBetweenFilmsButNotThroughNeutral() {
         openNegative()
         onMain {
             model.setGrain(true)
+            model.adjust(tuned)
             model.choose(Look.Midnight)
+            assertEquals(Recipe(Look.Midnight, grain = true, tuned), model.frame?.recipe)
+            model.resetAdjustments()
             assertEquals(Recipe(Look.Midnight, grain = true), model.frame?.recipe)
+
+            model.adjust(tuned)
             model.choose(Look.Neutral)
             model.setGrain(true)
+            model.adjust(tuned)
             assertEquals(Recipe(Look.Neutral), model.frame?.recipe)
             model.choose(Look.Midnight)
             assertEquals(Recipe(Look.Midnight), model.frame?.recipe)
         }
+    }
+
+    @Test fun comparesTheFilmWithNeutralAndGoesBackToTheSameScan() {
+        val negative = openNegative()
+        onMain { model.adjust(tuned) }
+        val film = awaitScan(Recipe(adjustments = tuned))
+        onMain {
+            model.compare()
+            assertTrue(model.comparing)
+            assertEquals(film.recipe, model.compared) // What the controls keep showing.
+            // Until Neutral is ready, what is on screen still says that it is the film.
+            assertEquals(Recipe(Look.Neutral), model.frame?.recipe)
+            assertSame(film, model.frame?.finished)
+        }
+        val neutral = awaitScan(Recipe(Look.Neutral))
+        assertArrayEquals(render(negative, Recipe(Look.Neutral)), neutral.jpeg)
+        onMain {
+            model.compare()
+            assertFalse(model.comparing)
+            assertNull(model.compared)
+            assertSame(film, model.frame?.scan)
+            model.compare() // The second time, Neutral is already there.
+            assertSame(neutral, model.frame?.scan)
+        }
+
+        // Neither Android nor the photo remembers a comparison.
+        val restored = darkroom()
+        assertEquals(film.recipe, await { restored.frame?.recipe })
+        assertFalse(onMain { restored.comparing })
+        restart()
+        onMain { model.develop(negative) }
+        awaitScan(film.recipe)
+    }
+
+    @Test fun comparingAnUnfinishedFilmStartsItOver() {
+        openNegative()
+        awaitScan(Recipe())
+        onMain {
+            model.choose(Look.Silver)
+            model.compare()
+        }
+        awaitScan(Recipe(Look.Neutral))
+        onMain {
+            model.compare()
+            assertEquals(Scan.Developing, model.frame?.scan)
+        }
+        awaitScan(Recipe(Look.Silver))
+    }
+
+    @Test fun aChangeDuringAComparisonAppliesToTheFilm() {
+        openNegative()
+        onMain {
+            model.adjust(tuned)
+            model.compare()
+            model.choose(Look.Silver)
+            assertFalse(model.comparing)
+            assertEquals(Recipe(Look.Silver, adjustments = tuned), model.frame?.recipe)
+
+            model.compare()
+            model.resetAdjustments()
+            assertFalse(model.comparing)
+            assertEquals(Recipe(Look.Silver), model.frame?.recipe)
+        }
+    }
+
+    @Test fun choosingNeutralDuringAComparisonKeepsIt() {
+        val negative = openNegative()
+        awaitScan(Recipe())
+        onMain { model.compare() }
+        val neutral = awaitScan(Recipe(Look.Neutral))
+        onMain {
+            model.choose(Look.Neutral)
+            assertFalse(model.comparing)
+            assertSame(neutral, model.frame?.scan)
+            model.compare() // There is no film to compare with any more.
+            assertFalse(model.comparing)
+
+            model.closeFrame()
+            model.develop(negative)
+        }
+        awaitScan(Recipe(Look.Neutral))
+    }
+
+    @Test fun choosingNeutralDuringAComparisonDoesNotStartItOver() {
+        val negative = openNegative()
+        onMain {
+            model.compare()
+            val developing = model.frame
+            assertEquals(Scan.Developing, developing?.scan)
+            model.choose(Look.Neutral)
+            assertFalse(model.comparing)
+            assertSame(developing, model.frame)
+        }
+        awaitScan(Recipe(Look.Neutral))
+
+        // It is no longer a comparison, so both Android and the photo remember it.
+        val restored = darkroom()
+        assertEquals(Recipe(Look.Neutral), await { restored.frame?.recipe })
+        restart()
+        onMain { model.develop(negative) }
+        awaitScan(Recipe(Look.Neutral))
+
+        onMain {
+            model.choose(Look.Silver)
+            model.compare() // Neutral is already there.
+            val ready = model.frame
+            assertTrue(ready?.scan is Scan.Ready)
+            model.choose(Look.Neutral)
+            assertFalse(model.comparing)
+            assertSame(ready, model.frame)
+        }
+    }
+
+    @Test fun choosingNeutralAfterItFailedInAComparisonTriesItAgain() {
+        val negative = openNegative()
+        awaitScan(Recipe())
+        val dng = negative.file.readBytes()
+        assertTrue(negative.file.delete())
+        onMain { model.compare() }
+        await { model.frame?.scan as? Scan.Failed }
+
+        negative.file.writeBytes(dng)
+        onMain {
+            model.choose(Look.Neutral)
+            assertFalse(model.comparing)
+        }
+        awaitScan(Recipe(Look.Neutral))
+    }
+
+    @Test fun aChangeDuringAComparisonDoesNotRenderTheOldFilmAgain() {
+        val negative = openNegative()
+        val unfinished = Recipe(Look.Midnight)
+        val changes = mapOf<Recipe, () -> Unit>(
+            Recipe(Look.Silver) to { model.choose(Look.Silver) },
+            unfinished.copy(grain = true) to { model.setGrain(true) },
+            unfinished.copy(adjustments = tuned) to { model.adjust(tuned) },
+        )
+        for ((changed, change) in changes) onMain {
+            model.develop(negative, unfinished)
+            model.compare()
+            // Every render first puts its recipe in the frame, even one that is dropped right away.
+            val recipes = mutableSetOf<Recipe?>()
+            Snapshot.observe(writeObserver = { recipes += model.frame?.recipe }) { change() }
+            assertEquals(setOf(Recipe(Look.Neutral), changed), recipes)
+            assertEquals(Scan.Developing, model.frame?.scan)
+            assertFalse(model.comparing)
+        }
+    }
+
+    @Test fun turningFailedGrainOffDuringAComparisonBringsBackTheSmoothScan() {
+        openNegative()
+        val smooth = awaitScan(Recipe())
+        onMain { model.setGrain(true) } // The chart is too small for it.
+        await { model.frame?.scan as? Scan.Failed }
+        onMain { model.compare() }
+        awaitScan(Recipe(Look.Neutral))
+        onMain {
+            model.setGrain(false)
+            assertFalse(model.comparing)
+            assertSame(smooth, model.frame?.scan)
+        }
+    }
+
+    @Test fun aFailedComparisonCanBeTriedAgainAndLeft() {
+        val negative = openNegative()
+        val film = awaitScan(Recipe())
+        val dng = negative.file.readBytes()
+        assertTrue(negative.file.delete())
+        onMain { model.compare() }
+        await { model.frame?.scan as? Scan.Failed }
+
+        negative.file.writeBytes(dng)
+        onMain {
+            model.develop(negative, model.frame!!.recipe)
+            assertTrue(model.comparing)
+        }
+        awaitScan(Recipe(Look.Neutral))
+        onMain {
+            model.compare()
+            assertSame(film, model.frame?.scan)
+        }
+    }
+
+    @Test fun saysWhenARecipeCannotBeRemembered() {
+        File(originals, "recipes").writeText("in the way")
+        openNegative()
+        awaitScan(Recipe())
+        val notice = await { model.unremembered }
+        assertTrue(notice.text, notice.failed)
+    }
+
+    @Test fun aRunningExportDoesNotHideThatARecipeCannotBeRemembered() {
+        File(originals, "recipes").writeText("in the way")
+        val released = CountDownLatch(1)
+        model = darkroom {
+            DarkroomModel(app, saved) { target ->
+                check(released.await(2 * TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) { "Never released." }
+                app.contentResolver.openOutputStream(target, "wt")
+            }
+        }
+        val negative = importNegative(ChartDng.encode(orientation = 1))
+        try {
+            onMain {
+                model.develop(negative, Recipe())
+                model.exportOriginal(negative, Uri.fromFile(folder.newFile()))
+            }
+            val notice = await { model.unremembered }
+            assertTrue(onMain { model.busy })
+            released.countDown()
+            assertSucceeded()
+            assertSame(notice, onMain { model.unremembered })
+        } finally {
+            released.countDown()
+        }
+    }
+
+    @Test fun aRecipeThatIsRememberedAfterAllClearsTheFailure() {
+        val obstacle = File(originals, "recipes").apply { writeText("in the way") }
+        openNegative()
+        awaitScan(Recipe())
+        await { model.unremembered }
+
+        assertTrue(obstacle.delete())
+        onMain { model.choose(Look.Silver) }
+        awaitScan(Recipe(Look.Silver))
+        await { (model.unremembered == null).takeIf { it } }
+    }
+
+    @Test fun aFailureToRememberDoesNotOutliveItsFrame() {
+        val obstacle = File(originals, "recipes").apply { writeText("in the way") }
+        val negative = openNegative()
+        awaitScan(Recipe())
+        await { model.unremembered }
+        onMain { model.compare() }
+        awaitScan(Recipe(Look.Neutral))
+        onMain {
+            model.choose(Look.Neutral) // Already there, so this only has to be remembered.
+            SystemClock.sleep(300) // Long enough to fail, with the result waiting for this thread.
+            model.closeFrame()
+            assertNull(model.unremembered)
+        }
+        instrumentation.waitForIdleSync()
+        assertNull(onMain { model.unremembered ?: model.status })
+
+        assertTrue(obstacle.delete())
+        onMain { model.develop(negative) }
+        awaitScan(Recipe())
+        assertNull(onMain { model.unremembered ?: model.status })
+    }
+
+    @Test fun aComparisonDoesNotSaveTheRecipeAgain() {
+        openNegative()
+        val film = awaitScan(Recipe())
+        val recipe = await { File(originals, "recipes").listFiles { file -> file.extension == "recipe" }?.singleOrNull() }
+        assertTrue(recipe.delete())
+        onMain { model.compare() }
+        awaitScan(Recipe(Look.Neutral))
+        onMain {
+            model.compare()
+            assertSame(film, model.frame?.scan)
+        }
+        SystemClock.sleep(300) // Long enough to write it, if it was going to be.
+        assertFalse(recipe.exists())
+
+        onMain { model.choose(Look.Silver) }
+        awaitScan(Recipe(Look.Silver))
+        await { recipe.exists().takeIf { it } }
     }
 
     /** The chart is far smaller than grain needs. */
@@ -270,24 +589,49 @@ class DarkroomModelTest {
         assertArrayEquals(silver.jpeg, publishedJpeg("${name}_Silver.jpg"))
     }
 
-    /** On a sliver of film, as long as a whole frame but only four pixels high to be quick. */
+    @Test fun aJpegOfAnAdjustedFilmSaysSo() {
+        val negative = openNegative()
+        onMain { model.adjust(tuned) }
+        val scan = awaitScan(Recipe(adjustments = tuned))
+        onMain { model.saveJpeg(negative, scan) }
+        val notice = await { model.status as? Notice }
+        assertFalse(notice.text, notice.failed)
+        assertTrue(notice.text, notice.text.startsWith("Tungsten with adjustments JPEG"))
+        assertArrayEquals(scan.jpeg, publishedJpeg("${negative.file.nameWithoutExtension}_Tungsten_Adjusted.jpg"))
+    }
+
     @Test fun aGrainyJpegSaysThatItHasGrain() {
-        val across = 51
-        val negative = importNegative(
-            ChartDng.encode(orientation = 1, across = across) {
-                put(Tag.DEFAULT_CROP_SIZE, longs(ChartDng.CROP_WIDTH * across, 4))
-            },
-        )
+        val negative = importSliver()
         val recipe = Recipe(Look.Tungsten, grain = true)
         onMain { model.develop(negative, recipe) }
         val scan = awaitScan(recipe)
-        assertArrayEquals(render(negative, Look.Tungsten, grain = true), scan.jpeg)
+        assertArrayEquals(render(negative, recipe), scan.jpeg)
 
         onMain { model.saveJpeg(negative, scan) }
         val notice = await { model.status as? Notice }
         assertFalse(notice.text, notice.failed)
         assertTrue(notice.text, notice.text.startsWith("Tungsten with grain JPEG"))
         assertArrayEquals(scan.jpeg, publishedJpeg("${negative.file.nameWithoutExtension}_Tungsten_Grain.jpg"))
+
+        // It took a while to make, so it doesn't start again just because the photo is opened.
+        onMain {
+            model.closeFrame()
+            model.develop(negative)
+        }
+        awaitScan(Recipe(Look.Tungsten))
+    }
+
+    @Test fun grainAloneDoesNotSaveTheRecipeAgain() {
+        val negative = importSliver()
+        onMain { model.develop(negative, Recipe()) }
+        awaitScan(Recipe())
+        val recipes = File(originals, "recipes")
+        val recipe = await { recipes.listFiles { file -> file.extension == "recipe" }?.singleOrNull() }
+        assertTrue(recipe.delete())
+        onMain { model.setGrain(true) }
+        awaitScan(Recipe(grain = true))
+        SystemClock.sleep(300) // Long enough to write it, if it was going to be.
+        assertFalse(recipe.exists())
     }
 
     @Test fun explainsWhyAFileWasRefused() {
@@ -316,7 +660,7 @@ class DarkroomModelTest {
         onMain {
             model.importDng(Uri.fromFile(source))
             assertTrue(model.busy)
-            model.develop(negative)
+            model.develop(negative, Recipe())
             assertNull(model.status)
         }
         await { model.roll?.takeIf { it.size == 2 } }
@@ -327,7 +671,7 @@ class DarkroomModelTest {
 
         // Once seen, it doesn't come back.
         onMain {
-            model.develop(negative)
+            model.develop(negative, Recipe())
             model.closeFrame()
             assertNull(model.status)
         }
@@ -350,11 +694,11 @@ class DarkroomModelTest {
         val second = importNegative(ChartDng.encode(orientation = 6))
         try {
             onMain {
-                model.develop(first)
+                model.develop(first, Recipe())
                 model.exportOriginal(first, Uri.fromFile(firstCopy))
                 model.closeFrame()
                 assertNull(model.status)
-                model.develop(second)
+                model.develop(second, Recipe())
                 assertFalse(model.busy)
             }
             // The other frame isn't held up, and hears only about its own export.
@@ -371,11 +715,11 @@ class DarkroomModelTest {
         } finally {
             released.countDown()
         }
-        onMain { model.develop(first) }
+        onMain { model.develop(first, Recipe()) }
         assertSucceeded()
         assertArrayEquals(first.file.readBytes(), firstCopy.readBytes())
         onMain {
-            model.develop(second)
+            model.develop(second, Recipe())
             assertNull(model.status)
         }
     }
@@ -384,11 +728,11 @@ class DarkroomModelTest {
         importNegative(ChartDng.encode(orientation = 1))
         onMain {
             assertTrue(model.status is Notice)
-            model.dismissNotice()
+            model.closeFrame()
             assertNull(model.status)
 
             model.importDng(Uri.fromFile(source))
-            model.dismissNotice()
+            model.closeFrame()
             assertTrue(model.busy)
         }
         assertSucceeded()
@@ -397,7 +741,7 @@ class DarkroomModelTest {
     @Test fun aRenderThatFailsAfterItsFrameClosedDoesNotReopenIt() {
         val broken = File(originals, "broken.dng").apply { writeText("This is not a negative.") }
         onMain {
-            model.develop(model.negatives.find(broken.name)!!)
+            model.develop(model.negatives.find(broken.name)!!, Recipe())
             SystemClock.sleep(300) // Long enough to fail, with the result waiting for this thread.
             model.closeFrame()
         }
@@ -409,9 +753,15 @@ class DarkroomModelTest {
     private fun darkroom(open: () -> DarkroomModel = { DarkroomModel(app, saved) }): DarkroomModel =
         onMain { open().also { darkrooms += it } }
 
+    /** Opens the darkroom as after a swipe from recents, when Android has nothing saved either. */
+    private fun restart() {
+        model = darkroom { DarkroomModel(app, SavedStateHandle()) }
+    }
+
     private fun openNegative(): Negatives.Negative {
         val negative = importNegative(ChartDng.encode(orientation = 1))
         onMain { model.develop(negative) }
+        await { model.frame?.takeIf { it.negative == negative } }
         return negative
     }
 
@@ -423,10 +773,21 @@ class DarkroomModelTest {
     }
 
     /** The JPEG the darkroom should make of [negative]. The engine always draws the same pixels. */
-    private fun render(negative: Negatives.Negative, look: Look, grain: Boolean = false): ByteArray {
+    private fun render(negative: Negatives.Negative, recipe: Recipe): ByteArray {
         val jpeg = ByteArrayOutputStream()
-        NeutralRenderer.render(negative.file, look, grain).compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpeg)
+        NeutralRenderer.render(negative.file, recipe.look, recipe.grain, recipe.adjustments)
+            .compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpeg)
         return jpeg.toByteArray()
+    }
+
+    /** A sliver of film, as long as a whole frame but only four pixels high, so that its grain is quick. */
+    private fun importSliver(): Negatives.Negative {
+        val across = 51
+        return importNegative(
+            ChartDng.encode(orientation = 1, across = across) {
+                put(Tag.DEFAULT_CROP_SIZE, longs(ChartDng.CROP_WIDTH * across, 4))
+            },
+        )
     }
 
     private fun importNegative(dng: ByteArray): Negatives.Negative {

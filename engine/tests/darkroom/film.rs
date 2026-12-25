@@ -19,8 +19,11 @@ type Tried = result::Result<(), Error>;
 /// Published CIE 1931 x and y of black bodies.
 pub const TUNGSTEN_LIGHT: (f64, [f64; 2]) = (3200.0, [0.4234, 0.3990]);
 pub const DAYLIGHT_5500: (f64, [f64; 2]) = (5500.0, [0.3325, 0.3411]);
+/// Close to the white LEDs of a street.
+pub const LED_4000: (f64, [f64; 2]) = (4000.0, [0.3805, 0.3768]);
 
-pub const LOOKS: [Look; 3] = [Look::Tungsten, Look::Midnight, Look::Silver];
+/// The balance, glow and lift of a look as it is.
+pub const USUAL: (u32, f32, f32) = (0, 1.0, 0.0);
 
 /// A negative of `width` x `height` under a known light. Values are bright when they are 65535.
 pub fn negative((width, height): (usize, usize), (kelvin, light): (f64, [f64; 2])) -> TestDng {
@@ -167,9 +170,19 @@ pub fn whole(film: &Film<&[u8]>) -> Cut {
     Cut { area: film.frame(), band_rows: 32, threads: 1 }
 }
 
-/// The codes of the red, green and blue layer over a whole frame.
+/// Develops a whole frame without grain. The stock and the print are the same for every look.
+pub fn print(mut film: Film<&[u8]>) -> Scan {
+    let cut = whole(&film);
+    let mut average = Average::new(&N500T).unwrap();
+    scan(&mut film, &cut, &mut average, &Print::new(&N500T).unwrap()).unwrap().0
+}
+
 fn latent(file: &[u8], stops: f32, look: Look) -> [Vec<u16>; 3] {
-    let mut film = Film::open_with_look(file, stops, look).unwrap();
+    codes(Film::open_with_look(file, stops, look).unwrap())
+}
+
+/// The codes of the red, green and blue layer over a whole frame.
+pub fn codes(mut film: Film<&[u8]>) -> [Vec<u16>; 3] {
     let mut recorder = Recorder::default();
     let cut = whole(&film);
     scan(&mut film, &cut, &mut recorder, &Print::new(&N500T).unwrap()).unwrap();
@@ -178,7 +191,12 @@ fn latent(file: &[u8], stops: f32, look: Look) -> [Vec<u16>; 3] {
 
 /// How many stops the layers of evenly lit film are from grey.
 pub fn stops(file: &[u8], look: Look) -> [f64; 3] {
-    latent(file, 0.0, look).map(|codes| {
+    even_stops(latent(file, 0.0, look))
+}
+
+/// The same from the codes of its layers.
+pub fn even_stops(layers: [Vec<u16>; 3]) -> [f64; 3] {
+    layers.map(|codes| {
         let [least, most] = [codes.iter().min().unwrap(), codes.iter().max().unwrap()];
         assert!(most - least <= 1, "an even picture ranges from {least} to {most}");
         f64::from(*most) / 2048.0 - 16.0
@@ -248,18 +266,21 @@ fn counts_exposure_in_stops() {
 #[test]
 fn develops_the_same_pixels_however_the_frame_is_cut() {
     let print = Print::new(&N500T).unwrap();
-    for (size, orientation, look) in [
-        ((151, 97), 6, Look::Tungsten),
-        ((1203, 211), 1, Look::Tungsten),
-        ((151, 97), 6, Look::Midnight),
-        ((151, 97), 1, Look::Silver),
+    for (size, orientation, look, (kelvin, glow, lift)) in [
+        ((151, 97), 6, Look::Tungsten, USUAL),
+        ((1203, 211), 1, Look::Tungsten, USUAL),
+        ((151, 97), 6, Look::Midnight, USUAL),
+        ((151, 97), 1, Look::Silver, USUAL),
+        ((1203, 211), 1, Look::NightCity, USUAL),
+        ((151, 97), 6, Look::NightCity, (2600, 2.0, 1.5)),
+        ((151, 97), 6, Look::Daylight, (7500, 0.0, -2.0)),
     ] {
         let mut dng = negative(size, TUNGSTEN_LIGHT);
         dng.shot.insert(tag::ORIENTATION, shorts(&[orientation]));
         dng.mosaic.insert(tag::DEFAULT_CROP_ORIGIN, longs(&[3, 5]));
         dng.mosaic.insert(tag::DEFAULT_CROP_SIZE, longs(&[size.0 as u32 - 8, size.1 as u32 - 9]));
         let file = dng.encode(noise);
-        let mut film = Film::open_with_look(&file[..], 0.5, look).unwrap();
+        let mut film = Film::open_adjusted(&file[..], 0.5, look, kelvin, glow, lift).unwrap();
         let frame = film.frame();
         for margin in [0, 1, 7] {
             let mut developer = Neighbours { margin, frame };
@@ -611,15 +632,15 @@ fn records_what_it_made_up_about_lamps() {
 fn never_panics_on_damaged_or_extreme_files() {
     let print = Print::new(&N500T).unwrap();
     let mut average = Average::new(&N500T).unwrap();
-    let mut outcome = |file: &[u8], stops: f32, look: Look| -> Result<()> {
-        let mut film = Film::open_with_look(file, stops, look)?;
+    let mut outcome = |file: &[u8], stops, look, (kelvin, glow, lift)| -> Result<()> {
+        let mut film = Film::open_adjusted(file, stops, look, kelvin, glow, lift)?;
         let cut = whole(&film);
         scan(&mut film, &cut, &mut average, &print).map(|_| ())
     };
     let mut developed = 0;
     let files = cases::named().into_iter().map(|(_, file)| file);
     for file in files.chain(cases::damaged().flatten()) {
-        match outcome(&file, 0.0, Look::Tungsten) {
+        match outcome(&file, 0.0, Look::Tungsten, USUAL) {
             Ok(()) => developed += 1,
             Err(Error::Refused(_)) => {}
             Err(error) => panic!("unexpected {error:?}"),
@@ -653,6 +674,8 @@ fn never_panics_on_damaged_or_extreme_files() {
             dng.shot.insert(tag::AS_SHOT_NEUTRAL, rationals(&[[1, 4_000_000_000], [1, 1], [1, 1]]));
         }),
     ];
+    // The ends of what a photographer can adjust take turns with a look as it is.
+    let mut adjustments = [USUAL, (2000, 0.0, -2.0), (7500, 2.0, 2.0)].into_iter().cycle();
     for (name, edit) in extremes {
         for list in [None, Some([f32::MAX; 4]), Some([0.0, f32::MAX, 0.0, 1.0]), Some([0.0; 4])] {
             let mut dng = negative((30, 20), TUNGSTEN_LIGHT);
@@ -662,9 +685,10 @@ fn never_panics_on_damaged_or_extreme_files() {
             edit(&mut dng);
             for (stops, sample) in [(-8.0, 0), (0.0, 30_000), (8.0, u16::MAX)] {
                 for file in [dng.encode(|_, _| sample), dng.encode(noise)] {
-                    for look in LOOKS {
-                        outcome(&file, stops, look)
-                            .unwrap_or_else(|e| panic!("{name} in {look:?}: {e}"));
+                    for look in Look::ALL {
+                        let adjusted = adjustments.next().unwrap();
+                        outcome(&file, stops, look, adjusted)
+                            .unwrap_or_else(|e| panic!("{name} in {look:?} at {adjusted:?}: {e}"));
                     }
                 }
             }

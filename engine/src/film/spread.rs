@@ -1,5 +1,5 @@
 //! Everything that carries light from one place on the film to another: clipped lamps, scatter in the
-//! emulsion and halation. It works on linear light, over a window of rows that moves down the
+//! emulsion, halation and mist. It works on linear light, over a window of rows that moves down the
 //! frame.
 
 use std::ops::Range;
@@ -9,6 +9,7 @@ use super::exposure::limit_purity;
 use super::halation::{Glow, Halation};
 use super::lamps::{LampRecord, Lamps};
 use super::latent;
+use super::look::Treatment;
 use super::rows::{Ring, mirror, mirrored};
 use super::scatter::{MAX_REACH, Scatter};
 use crate::dng::Area;
@@ -23,23 +24,38 @@ pub struct Optics {
     /// Micrometres of film that a pixel covers.
     pitch: f64,
     scatter: Scatter,
-    halation: Halation,
+    /// The glows, in the order in which light takes them up.
+    halations: Vec<Halation>,
+    /// The [least light](Treatment::least_glowing) that glows.
+    least_glowing: f32,
 }
 
 impl Optics {
-    /// `glow` says how halation divides between the layers.
-    pub fn new(width: usize, height: usize, glow: [f64; 3]) -> Result<Self> {
+    /// Every glow is `strength` times that of the look's halo. At 0 there is none, and no work for
+    /// it.
+    pub fn new(width: usize, height: usize, look: &Treatment, strength: f64) -> Result<Self> {
         let pitch = f64::from(FILM_LENGTH) / width.max(height) as f64;
-        let halation = Halation::new(width, height, pitch, glow)?;
-        Ok(Self { width, height, pitch, scatter: Scatter::new(pitch), halation })
+        let halos = look.halos.iter().filter(|_| strength > 0.0);
+        let halations = halos
+            .map(|halo| Halation::new(width, height, pitch, halo, strength))
+            .collect::<Result<_>>()?;
+        let scatter = Scatter::new(pitch);
+        Ok(Self { width, height, pitch, scatter, halations, least_glowing: look.least_glowing() })
     }
 
     /// The rows of light that `rows` of the frame need.
     fn sources(&self, rows: &Range<usize>) -> Range<usize> {
         let reach = self.scatter.reach as isize;
         let near = rows.start as isize - reach..rows.end as isize + reach;
-        let (near, far) = (mirrored(near, self.height), self.halation.sources(rows));
-        near.start.min(far.start)..near.end.max(far.end)
+        let far = self.halations.iter().map(|halation| halation.sources(rows));
+        far.fold(mirrored(near, self.height), |all, far| {
+            all.start.min(far.start)..all.end.max(far.end)
+        })
+    }
+
+    /// The most rows that a glow reaches on either side.
+    fn reach(&self) -> usize {
+        self.halations.iter().map(Halation::reach).max().unwrap_or(0)
     }
 
     /// The rows whose clipped pixels decide how brightly the lamps in `rows` shine.
@@ -59,7 +75,8 @@ pub struct Scratch {
 
 impl Scratch {
     pub fn new(optics: &Optics) -> Result<Self> {
-        let row = (optics.width + 2 * MAX_REACH).max(optics.halation.columns());
+        let cells = optics.halations.iter().map(Halation::columns);
+        let row = cells.fold(optics.width + 2 * MAX_REACH, usize::max);
         Ok(Self { row: zeroed(row)?, light: zeroed(optics.width)? })
     }
 }
@@ -72,7 +89,8 @@ pub struct Spread<'a> {
     /// Light before it spreads, one layer after another in each row.
     light: Ring<f32>,
     lamps: Lamps,
-    glow: Glow,
+    /// One for each of the optics' halations.
+    glows: Vec<Glow>,
     /// The next rows to read, and to complete with the light of lamps.
     unread: usize,
     unlit: usize,
@@ -85,12 +103,13 @@ impl<'a> Spread<'a> {
         let sources = optics.sources(rows);
         // A step's rows and those that scatter into them, then the rows below whose glow reaches
         // them, and then the surroundings of the lamps in those.
-        let below = optics.halation.reach() + Lamps::reach(optics.pitch);
-        let held = step + 2 * optics.scatter.reach + below;
+        let ahead = optics.reach();
+        let held = step + 2 * optics.scatter.reach + ahead + Lamps::reach(optics.pitch);
+        let glows = optics.halations.iter().map(|halation| Glow::new(halation, rows, step, ahead));
         Ok(Self {
             light: Ring::new(optics.width * 3, held.min(optics.height))?,
             lamps: Lamps::new(optics.width, optics.height, optics.pitch)?,
-            glow: Glow::new(&optics.halation, rows, step)?,
+            glows: glows.collect::<Result<_>>()?,
             unread: optics.surroundings(&sources).start,
             unlit: sources.start,
             record: LampRecord { clipped_pixels: 0, strongest_stops: 0.0 },
@@ -108,7 +127,7 @@ impl<'a> Spread<'a> {
         workers: &mut [Scratch],
         mut read: impl FnMut(usize, &mut [f32], &mut [f32]) -> result::Result<(), E>,
     ) -> result::Result<(), E> {
-        let Self { optics, area, light, lamps, glow, record, .. } = self;
+        let Self { optics, area, light, lamps, glows, record, .. } = self;
         while self.unlit < optics.sources(rows).end {
             let y = self.unlit;
             while self.unread < optics.surroundings(&(y..y + 1)).end {
@@ -126,10 +145,14 @@ impl<'a> Spread<'a> {
                 }
             });
             limit_purity(row);
-            glow.add(&optics.halation, y, row);
+            for (halation, glow) in optics.halations.iter().zip(&mut *glows) {
+                glow.add(halation, y, row, optics.least_glowing);
+            }
             self.unlit += 1;
         }
-        glow.spread(&optics.halation, rows, workers, |scratch| &mut scratch.row);
+        for (halation, glow) in optics.halations.iter().zip(glows) {
+            glow.spread(halation, rows, workers, |scratch| &mut scratch.row);
+        }
         Ok(())
     }
 
@@ -145,13 +168,15 @@ impl<'a> Spread<'a> {
 
     /// That light itself, once it has spread. Noise stays negative.
     fn light(&self, layer: usize, y: usize, left: usize, scratch: &mut [f32], light: &mut [f32]) {
-        let &Self { optics: Optics { width, height, scatter, halation, .. }, .. } = self;
+        let &Self { optics: Optics { width, height, scatter, halations, .. }, .. } = self;
         let row = |away: isize| {
             let row = self.light.get(mirror(y as isize + away, *height) as isize);
             &row[layer * width..][..*width]
         };
         scatter.row(layer, row, left, scratch, light);
-        halation.mix(&self.glow, layer, y, left, scratch, light);
+        for (halation, glow) in halations.iter().zip(&self.glows) {
+            halation.mix(glow, layer, y, left, scratch, light);
+        }
     }
 
     /// What was made up about the lamps so far.
@@ -162,7 +187,8 @@ impl<'a> Spread<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::exposure::tests::exposure;
+    use super::super::exposure::LayerExposure;
+    use super::super::exposure::tests::{GREEN_FIRST, camera, exposure};
     use super::super::look::Look;
     use super::*;
     use crate::Error;
@@ -170,16 +196,18 @@ mod tests {
     /// A picture of three layers.
     type Picture = Vec<Vec<f32>>;
 
-    /// Spreads light over `rows` of a frame in steps of `step`. `source` gives the light of a pixel
-    /// in the three layers, and whether it is a lamp that clipped.
-    fn spread(
+    /// Spreads light over `rows` of a frame in steps of `step`, as in a `look` whose glow is
+    /// `strength` times as strong. `source` gives the light of a pixel in the three layers, and
+    /// whether it is a lamp that clipped.
+    fn spread_in(
+        (look, strength): (Look, f64),
         [width, height]: [usize; 2],
         rows: Range<usize>,
         step: usize,
         threads: usize,
         source: impl Fn(usize, usize) -> ([f32; 3], bool),
     ) -> (Picture, LampRecord) {
-        let optics = Optics::new(width, height, Look::Tungsten.treatment().glow).unwrap();
+        let optics = Optics::new(width, height, look.treatment(), strength).unwrap();
         let area = Area { left: 0, top: rows.start, width, height: rows.len() };
         let mut spread = Spread::new(&optics, &rows, step, area).unwrap();
         let mut workers: Vec<_> = (0..threads).map(|_| Scratch::new(&optics).unwrap()).collect();
@@ -204,6 +232,16 @@ mod tests {
             }
         }
         (picture, spread.lamps())
+    }
+
+    fn spread(
+        size: [usize; 2],
+        rows: Range<usize>,
+        step: usize,
+        threads: usize,
+        source: impl Fn(usize, usize) -> ([f32; 3], bool),
+    ) -> (Picture, LampRecord) {
+        spread_in((Look::Tungsten, 1.0), size, rows, step, threads, source)
     }
 
     fn total(layer: &[f32]) -> f64 {
@@ -310,10 +348,54 @@ mod tests {
         }
     }
 
+    /// The mist of Night City starts at the lamp itself, goes on past the ring of halation, and
+    /// ends 3 mm away. Neither gains or loses light.
+    #[test]
+    fn veils_a_point_of_light_beyond_its_ring() {
+        const SIZE: [usize; 2] = [2000, 401];
+        const POINT: [usize; 2] = [1001, 201];
+        const LIGHT: f32 = 1e6;
+        let point = |x, y| (if [x, y] == POINT { [LIGHT; 3] } else { [0.0; 3] }, false);
+        let row = |strength| {
+            let look = (Look::NightCity, strength);
+            // The rows around the lamp are enough, and take every row that glows in them.
+            let (picture, _) = spread_in(look, SIZE, 195..208, 5, 2, point);
+            // By distance in pixels of 18 um, on the lamp's own row.
+            picture
+                .into_iter()
+                .map(|layer| layer[6 * SIZE[0]..][POINT[0]..SIZE[0]].to_vec())
+                .collect::<Vec<_>>()
+        };
+        let [none, once, twice] = [0.0, 1.0, 2.0].map(row);
+        for layer in 0..3 {
+            let (none, once, twice) = (&none[layer], &once[layer], &twice[layer]);
+            assert!(none[3..].iter().all(|&light| light == 0.0), "glows without a glow");
+            assert!(once[0] < none[0] && twice[0] < once[0], "the glow came from nowhere");
+            // Closer than the ring, in it, and in the veil past its end.
+            for away in [6, 16, 40, 70, 110] {
+                let ratio = twice[away] / once[away];
+                assert!(once[away] > 0.0 && (1.7..2.01).contains(&ratio), "{ratio} at {away}");
+            }
+            // There is next to no blue in the ring.
+            assert!(once[16] > once[6] || layer == 2, "no ring in layer {layer}");
+            assert!(once[16] > once[40] && once[40] > once[70] && once[70] > once[110]);
+            assert_eq!(twice[3000 / 18 + 1..].iter().copied().fold(0.0, f32::max), 0.0);
+        }
+        // Red and amber, not white.
+        for away in [16, 70] {
+            let [red, green, blue] = [0, 1, 2].map(|layer| once[layer][away]);
+            assert!(red > green * 1.5 && green > blue * 1.5, "{red} {green} {blue} at {away}");
+        }
+    }
+
     #[test]
     fn leaves_evenly_lit_film_alone() {
-        for size in [[1, 1], [2, 3], [90, 40], [1300, 70]] {
-            let (picture, _) = spread(size, 0..size[1], 16, 1, |_, _| ([5.0, 1.0, 1.25], false));
+        for (look, size) in [Look::Tungsten, Look::NightCity]
+            .into_iter()
+            .flat_map(|look| [[1, 1], [2, 3], [90, 40], [1300, 70]].map(|size| (look, size)))
+        {
+            let even = |_, _| ([5.0, 1.0, 1.25], false);
+            let (picture, _) = spread_in((look, 2.0), size, 0..size[1], 16, 1, even);
             for (layer, expected) in picture.iter().zip([5.0, 1.0, 1.25]) {
                 for light in layer {
                     assert!((light / expected - 1.0).abs() < 1e-4, "{light} at {size:?}");
@@ -328,6 +410,48 @@ mod tests {
         let neon = |x: usize, _| ([[40.0, -9.0, -2.0], [0.0; 3]][x % 2], false);
         let (picture, _) = spread([90, 40], 0..40, 16, 1, neon);
         assert!(picture.iter().flatten().all(|&light| light > 0.0), "{picture:?}");
+    }
+
+    /// The filter of Night City takes blue away from red light. In light too dark for the limit on
+    /// purity that leaves less than none, which must not put out a blue sign nearby.
+    #[test]
+    fn takes_no_light_from_the_surroundings_of_a_dark_red() {
+        const SIZE: [usize; 2] = [1000, 40];
+        const EDGE: usize = 500;
+        let look = Look::NightCity.treatment();
+        let exposure = LayerExposure::new(&camera(GREEN_FIRST), look.kelvin, 0.0, 0.0).unwrap();
+        let mut red = [0.0; 3];
+        let sample = [vec![0.05], vec![0.0], vec![0.0]];
+        exposure.through(&look.filter).row(&sample, &mut red, &mut [0.0]);
+        assert!(red[0] < 1.0 && red[2] < -0.05, "{red:?}");
+
+        for sign in [[0.0; 3], [0.02, 0.05, 0.4]] {
+            let next_to = |light: [f32; 3]| {
+                let source = |x, _| (if x < EDGE { light } else { sign }, false);
+                spread_in((Look::NightCity, 2.0), SIZE, 0..SIZE[1], 16, 1, source).0
+            };
+            let (lit, unlit) = (next_to(red), next_to([0.0; 3]));
+            for (layer, (lit, unlit)) in lit.iter().zip(&unlit).enumerate() {
+                for (at, (lit, unlit)) in lit.iter().zip(unlit).enumerate() {
+                    // Closer than this, light also scatters inside the emulsion.
+                    if at % SIZE[0] >= EDGE + MAX_REACH {
+                        assert!(lit >= unlit, "{lit} instead of {unlit} in layer {layer} at {at}");
+                        assert!(*lit >= 0.0, "{lit} in layer {layer} at {at}");
+                    }
+                }
+            }
+            // Red does glow there.
+            assert!(lit[0][EDGE + 20] > unlit[0][EDGE + 20]);
+        }
+    }
+
+    /// Other looks take in noise under black as it is, or their glow would turn it into light.
+    #[test]
+    fn only_limits_the_glow_where_a_filter_takes_light_away() {
+        for look in Look::ALL {
+            let expected = if look == Look::NightCity { 0.0 } else { f32::NEG_INFINITY };
+            assert_eq!(look.treatment().least_glowing(), expected, "{look:?}");
+        }
     }
 
     /// A lamp is lifted as one, so it stays as neutral as it was.
@@ -350,7 +474,8 @@ mod tests {
     }
 
     /// The same bits for any part of a frame, step and number of threads. The sizes cover frames
-    /// narrower than the glow, cells of one to three pixels, and cells cut by every border.
+    /// narrower than the glow, cells of one to nine pixels, and cells cut by every border. Night City
+    /// has two glows that reach differently far, and at strength 0 there is none.
     #[test]
     fn does_not_depend_on_how_the_frame_is_divided() {
         let noise = |x: usize, y: usize| {
@@ -361,10 +486,13 @@ mod tests {
             let light = |shift: u32| ((draw >> shift) & 0xffff) as f32 / 65536.0 - 0.1;
             ([light(0), light(16), light(32)], false)
         };
-        for size @ [width, height] in
-            [[1, 1], [3, 2], [40, 61], [113, 90], [7, 700], [1001, 160], [160, 1003], [2003, 131]]
+        let sizes =
+            [[1, 1], [3, 2], [40, 61], [113, 90], [7, 700], [1001, 160], [160, 1003], [2003, 131]];
+        let looks = [(Look::Tungsten, 1.0), (Look::NightCity, 1.0), (Look::NightCity, 0.0)];
+        for (look, size @ [width, height]) in
+            looks.into_iter().flat_map(|look| sizes.map(|size| (look, size)))
         {
-            let (whole, _) = spread(size, 0..height, height, 1, noise);
+            let (whole, _) = spread_in(look, size, 0..height, height, 1, noise);
             for (from, to, step, threads) in [
                 (0, height, 1, 1),
                 (0, height, 7, 3),
@@ -373,11 +501,14 @@ mod tests {
                 (height / 3, height / 3 + 1, 1, 1),
                 (height - 1, height, 1, 2),
             ] {
-                let (part, _) = spread(size, from..to, step, threads, noise);
+                let (part, _) = spread_in(look, size, from..to, step, threads, noise);
                 for (part, whole) in part.iter().zip(&whole) {
                     let whole = &whole[from * width..to * width];
                     let same = part.iter().zip(whole).all(|(a, b)| a.to_bits() == b.to_bits());
-                    assert!(same, "rows {from} to {to} of {size:?} by {step} on {threads}");
+                    assert!(
+                        same,
+                        "rows {from} to {to} of {size:?} by {step} on {threads}, {look:?}"
+                    );
                 }
             }
         }

@@ -7,14 +7,12 @@ use crate::dng::{BLUE, CameraColor, GREEN, RED, black_body_xyz};
 use crate::error::{Result, ensure};
 use crate::math::exp;
 
-/// The light in which this film sees grey as grey. The camera's own white balance is never used.
-const BALANCE_KELVIN: f64 = 3200.0;
-
 /// From XYZ to the light in each layer, before balancing: the primaries of sRGB.
 ///
 /// Film layers do not follow XYZ, so this is a choice. These sensitivities lie far enough apart
-/// that 5500 K grey takes 1.25 stops more blue and 0.7 stops less red than green, close to the
-/// design's +1.4 and -0.7. A scan of balanced grey also needs no other matrix to look right.
+/// that 5500 K grey takes 1.25 stops more blue and 0.7 stops less red than green on film balanced
+/// for 3200 K, close to the design's +1.4 and -0.7. A scan of balanced grey also needs no other
+/// matrix to look right.
 #[rustfmt::skip]
 const XYZ_TO_LAYERS: [f64; 9] = [
      3.2404542, -1.5371385, -0.4985314,
@@ -43,23 +41,31 @@ pub struct LayerExposure {
     balance: [f32; 3],
     /// From balanced camera colour to layers, row by row.
     to_layers: [f32; 9],
-    /// Balanced light that clips every channel.
+    /// How bright balanced light counts as where every channel has clipped. That is just enough to
+    /// clip them all, unless the exposure is made [`as_bright_as`](Self::as_bright_as) another.
     blown: f32,
 }
 
 impl LayerExposure {
-    /// `baseline_exposure` is what the camera asks for and `stops` what the photographer adds.
-    pub fn new(camera: &CameraColor, baseline_exposure: f32, stops: f32) -> Result<Self> {
+    /// `kelvin` is the light in which the film sees grey as grey. The camera's own white balance is
+    /// never used. `baseline_exposure` is what the camera asks for and `stops` what the photographer
+    /// adds.
+    pub fn new(
+        camera: &CameraColor,
+        kelvin: u32,
+        baseline_exposure: f32,
+        stops: f32,
+    ) -> Result<Self> {
         ensure!(
             stops.abs() <= MAX_STOPS,
             "The film can be exposed at most {MAX_STOPS} stops more or less."
         );
-        let white = black_body_xyz(BALANCE_KELVIN);
+        let white = black_body_xyz(f64::from(kelvin));
         let response = product(&camera.from_xyz, &white);
         let strongest = response.iter().copied().fold(0.0, f64::max);
         ensure!(
             response.iter().all(|&channel| channel > strongest * MIN_RESPONSE),
-            "The DNG's colour matrices don't describe a camera that sees tungsten light."
+            "The DNG's colour matrices don't describe a camera that sees light of {kelvin} K."
         );
         // Balanced grey answers 1 in each channel, so rows that add up to 1 give it equal layers.
         let row = |layer: usize| -> Result<[f64; 3]> {
@@ -79,8 +85,31 @@ impl LayerExposure {
         Ok(Self {
             balance,
             to_layers: array::from_fn(|at| (rows[at / 3][at % 3] * exposure) as f32),
-            blown: balance.iter().copied().fold(0.0, f32::max),
+            blown: strongest_of(&balance),
         })
+    }
+
+    /// The same exposure, made as bright as `other`, which is balanced for its own light: grey in
+    /// that light exposes the green layer equally in both. Without this, a balance far from it would
+    /// expose the photo differently too, as another channel answers the most strongly.
+    ///
+    /// Light that clips every channel is as bright and as neutral in both as well.
+    pub fn as_bright_as(self, other: &Self) -> Self {
+        // The balance of a channel is the inverse of how strongly it answers that grey.
+        let green = |exposure: &Self| -> f32 {
+            let grey = (0..3).map(|at| exposure.balance[at] / other.balance[at]);
+            grey.zip(&exposure.to_layers[3..6]).map(|(light, weight)| light * weight).sum()
+        };
+        let scale = green(other) / green(&self);
+        // Matrices that no real camera has could leave the green layer without any of that grey.
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        // Rows of layers add up to the same in both before they are scaled, so what they make of
+        // blown light only stays the same if that is scaled the other way.
+        Self {
+            to_layers: self.to_layers.map(|weight| weight * scale),
+            blown: other.blown / scale,
+            ..self
+        }
     }
 
     /// The same exposure with a filter in front of the lens. Its rows say how much a layer takes of
@@ -134,7 +163,9 @@ impl LayerExposure {
     /// green. Channels that did not clip stay as they are.
     ///
     /// No channel of the result falls when any sample rises. So whatever its colour, light never
-    /// gets darker here by getting stronger.
+    /// gets darker here by getting stronger. The one exception is an exposure made as bright as
+    /// another whose blown light is weaker: a channel beyond that has to come down to it as the last
+    /// one clips, or lamps would not be white.
     fn recover(&self, light: [f32; 3], clipped: [f32; 3]) -> [f32; 3] {
         let towards = |at: usize, goal: f32| light[at] + clipped[at] * (goal - light[at]);
         // Every channel that did not clip sets a limit to how much white light there can have been.
@@ -149,8 +180,17 @@ impl LayerExposure {
         let green = green.max(towards(GREEN, black_body));
         // Lamps are at least as red as they are green.
         let red = red.max(towards(RED, green));
-        [red, green, blue]
+        let recovered = [red, green, blue];
+        if self.blown >= strongest_of(&self.balance) {
+            return recovered;
+        }
+        let all_clipped = clipped.into_iter().fold(1.0, f32::min);
+        recovered.map(|channel| channel - all_clipped * (channel - self.blown).max(0.0))
     }
+}
+
+fn strongest_of(channels: &[f32; 3]) -> f32 {
+    channels.iter().copied().fold(0.0, f32::max)
 }
 
 /// How surely a sample has clipped, from 0 to 1.
@@ -218,6 +258,9 @@ pub mod tests {
     use super::super::look::Look;
     use super::*;
 
+    /// The balance of the film in most of these tests.
+    pub const TUNGSTEN_KELVIN: u32 = 3200;
+
     /// How strongly a camera's channels answer. In tungsten light green clips first in one and red
     /// in the other. Blue is last in both.
     pub const GREEN_FIRST: [f64; 3] = [0.35, 1.0, 0.7];
@@ -251,7 +294,7 @@ pub mod tests {
     }
 
     pub fn exposure() -> LayerExposure {
-        LayerExposure::new(&camera(GREEN_FIRST), 0.0, 0.0).unwrap()
+        LayerExposure::new(&camera(GREEN_FIRST), TUNGSTEN_KELVIN, 0.0, 0.0).unwrap()
     }
 
     /// XYZ of a low-pressure sodium lamp.
@@ -260,7 +303,7 @@ pub mod tests {
     /// What `camera` makes of `light` that gives grey this strength. Strength 1 is 18% grey under
     /// 3200 K. No sensor answers light with less than nothing.
     pub fn sensed(camera: &CameraColor, light: &[f64; 3], strength: f64) -> [f32; 3] {
-        let tungsten = product(&camera.from_xyz, &black_body_xyz(BALANCE_KELVIN));
+        let tungsten = product(&camera.from_xyz, &black_body_xyz(3200.0));
         let strongest = tungsten.iter().copied().fold(0.0, f64::max);
         product(&camera.from_xyz, light)
             .map(|channel| (channel / strongest * GREY * strength).clamp(0.0, 1.0) as f32)
@@ -270,7 +313,7 @@ pub mod tests {
     /// Strength 1 is 18% grey under 3200 K.
     fn lit(kelvin: f64, strength: f64) -> [f32; 3] {
         let strongest = |light: &[f64; 3]| light.iter().copied().fold(0.0, f64::max);
-        let tungsten = product(&camera(GREEN_FIRST).from_xyz, &black_body_xyz(BALANCE_KELVIN));
+        let tungsten = product(&camera(GREEN_FIRST).from_xyz, &black_body_xyz(3200.0));
         let light = product(&camera(GREEN_FIRST).from_xyz, &black_body_xyz(kelvin));
         light.map(|channel| (channel / strongest(&tungsten) * GREY * strength) as f32)
     }
@@ -299,18 +342,20 @@ pub mod tests {
 
     #[test]
     fn counts_stops_from_the_camera_and_the_photographer() {
-        let exposure = LayerExposure::new(&camera(GREEN_FIRST), 1.5, -0.5).unwrap();
+        let exposure =
+            LayerExposure::new(&camera(GREEN_FIRST), TUNGSTEN_KELVIN, 1.5, -0.5).unwrap();
         let (layers, _) = expose(&exposure, lit(3200.0, 1.0));
         layers.iter().for_each(|layer| assert!((layer - 2.0).abs() < 2e-3, "{layer}"));
         for stops in [8.1, -9.0, f32::NAN, f32::INFINITY] {
-            assert!(LayerExposure::new(&camera(GREEN_FIRST), 0.0, stops).is_err());
+            let refused = LayerExposure::new(&camera(GREEN_FIRST), TUNGSTEN_KELVIN, 0.0, stops);
+            assert!(refused.is_err());
         }
     }
 
     #[test]
     fn exposes_tungsten_as_without_a_filter() {
         for camera in [camera(GREEN_FIRST), camera(RED_FIRST), overlapping_camera()] {
-            let exposure = LayerExposure::new(&camera, 0.5, 0.0).unwrap();
+            let exposure = LayerExposure::new(&camera, TUNGSTEN_KELVIN, 0.5, 0.0).unwrap();
             let to_layers = exposure.to_layers;
             let filtered = exposure.through(&Look::Tungsten.treatment().filter);
             assert_eq!(filtered.to_layers, to_layers);
@@ -322,7 +367,7 @@ pub mod tests {
     #[test]
     fn adds_up_every_channel_for_black_and_white() {
         for camera in [camera(GREEN_FIRST), camera(RED_FIRST), overlapping_camera()] {
-            let exposure = LayerExposure::new(&camera, 0.0, 0.0).unwrap();
+            let exposure = LayerExposure::new(&camera, TUNGSTEN_KELVIN, 0.0, 0.0).unwrap();
             let exposure = exposure.through(&Look::Silver.treatment().filter);
             let [red, green, blue] = [0, 3, 6].map(|row| &exposure.to_layers[row..row + 3]);
             assert!(red == green && green == blue, "{:?}", exposure.to_layers);
@@ -338,7 +383,7 @@ pub mod tests {
     #[test]
     fn sees_lamplight_brighter_than_equal_daylight_in_black_and_white() {
         for camera in [camera(GREEN_FIRST), camera(RED_FIRST), overlapping_camera()] {
-            let exposure = LayerExposure::new(&camera, 0.0, 0.0).unwrap();
+            let exposure = LayerExposure::new(&camera, TUNGSTEN_KELVIN, 0.0, 0.0).unwrap();
             let exposure = exposure.through(&Look::Silver.treatment().filter);
             let [lamplight, daylight] = [2400.0, 5500.0].map(|kelvin| {
                 let (layers, _) = expose(&exposure, sensed(&camera, &black_body_xyz(kelvin), 1.0));
@@ -371,12 +416,96 @@ pub mod tests {
         assert!(blown_from.is_some_and(|strength| strength > 1.0 / GREY));
     }
 
+    /// Grey in the light of the look keeps its brightness while another balance tints it.
+    #[test]
+    fn tints_grey_without_brightening_it() {
+        for camera in [camera(GREEN_FIRST), camera(RED_FIRST), overlapping_camera()] {
+            let own = LayerExposure::new(&camera, 4000, 0.0, 0.0).unwrap();
+            let grey = own.balance.map(|channel| 0.18 / channel);
+            let mut last = f32::NEG_INFINITY;
+            for kelvin in [2000, 3000, 4000, 5500, 7500] {
+                let other = LayerExposure::new(&camera, kelvin, 0.0, 0.0).unwrap();
+                let mut layers = [0.0; 3];
+                let grey = grey.map(|channel| vec![channel]);
+                other.as_bright_as(&own).row(&grey, &mut layers, &mut [0.0]);
+                let [red, green, blue] = layers;
+                assert!((green - 1.0).abs() < 1e-3, "{green} at {kelvin} K");
+                let warmth = red / blue;
+                assert!(warmth > last * 1.1, "{warmth} after {last} at {kelvin} K");
+                last = warmth;
+                if kelvin == 4000 {
+                    assert!((red - 1.0).abs().max((blue - 1.0).abs()) < 1e-3, "{red} {blue}");
+                }
+            }
+        }
+    }
+
+    /// A blown window or lamp is as white and as bright in any balance, in every look.
+    #[test]
+    fn keeps_blown_light_as_it_is_in_another_balance() {
+        for camera in [camera(GREEN_FIRST), camera(RED_FIRST), overlapping_camera()] {
+            for look in Look::ALL {
+                let look = look.treatment();
+                let own = || LayerExposure::new(&camera, look.kelvin, 0.0, 0.0).unwrap();
+                let blown =
+                    |exposure: LayerExposure| expose(&exposure.through(&look.filter), [1.0; 3]).0;
+                let expected = blown(own());
+                for kelvin in [2000, 2600, 3200, 4000, 5500, 7500] {
+                    let other = LayerExposure::new(&camera, kelvin, 0.0, 0.0).unwrap();
+                    let layers = blown(other.as_bright_as(&own()));
+                    for (layer, expected) in layers.iter().zip(expected) {
+                        let share = layer / expected;
+                        assert!((share - 1.0).abs() < 1e-3, "{share} at {kelvin} K");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_a_balance_finite_that_leaves_no_green() {
+        for green in [[0.0; 3], [-1.0, 0.0, 0.0]] {
+            let mut blind = exposure();
+            blind.to_layers[3..6].copy_from_slice(&green);
+            let to_layers = blind.to_layers;
+            let matched = blind.as_bright_as(&exposure());
+            assert_eq!(matched.to_layers, to_layers);
+            assert_eq!(matched.blown, exposure().blown);
+        }
+    }
+
+    /// The same for film balanced for any other light. Its colour decides the order in which the
+    /// channels clip.
+    #[test]
+    fn keeps_lamps_neutral_in_the_light_the_film_is_balanced_for() {
+        for (kelvin, camera) in [2000, 2700, 4000, 5500, 7500].into_iter().flat_map(|kelvin| {
+            [camera(GREEN_FIRST), camera(RED_FIRST), overlapping_camera()]
+                .map(|camera| (kelvin, camera))
+        }) {
+            let exposure = LayerExposure::new(&camera, kelvin, 0.0, 0.0).unwrap();
+            let light = black_body_xyz(f64::from(kelvin));
+            let mut last = 0.0;
+            for step in 0..1200 {
+                let raw = sensed(&camera, &light, 1.02f64.powi(step - 300));
+                let (layers, blown) = expose(&exposure, raw);
+                let green = layers[GREEN];
+                for layer in layers {
+                    let stops = (layer / green).log2().abs();
+                    assert!(stops < 0.03, "{layers:?} from {raw:?} at {kelvin} K");
+                }
+                assert!(green >= last * 0.99, "darker from {raw:?} at {kelvin} K");
+                last = green;
+                assert!(step < 1199 || blown, "{raw:?} is still not blown at {kelvin} K");
+            }
+        }
+    }
+
     /// Noise moves one sample at a time. Whatever the colour of the light, one per cent more or less
     /// in a channel may neither show as a jump nor darken any layer.
     #[test]
     fn does_not_jump_where_noise_crosses_the_limit() {
         for gains in [GREEN_FIRST, RED_FIRST] {
-            let exposure = LayerExposure::new(&camera(gains), 0.0, 0.0).unwrap();
+            let exposure = LayerExposure::new(&camera(gains), TUNGSTEN_KELVIN, 0.0, 0.0).unwrap();
             for at in 0..30 * 30 * 30 {
                 let steps = [at / 900, at / 30 % 30, at % 30];
                 let light = steps.map(|step| 0.71 + step as f32 * 0.01);
@@ -529,9 +658,9 @@ pub mod tests {
     #[test]
     fn refuses_a_camera_that_does_not_see_tungsten_light() {
         let blind = CameraColor { from_xyz: [0.0; 9], ..camera(GREEN_FIRST) };
-        assert!(LayerExposure::new(&blind, 0.0, 0.0).is_err());
+        assert!(LayerExposure::new(&blind, TUNGSTEN_KELVIN, 0.0, 0.0).is_err());
         let mut inverted = camera(GREEN_FIRST);
         inverted.from_xyz[8] = -1.0;
-        assert!(LayerExposure::new(&inverted, 0.0, 0.0).is_err());
+        assert!(LayerExposure::new(&inverted, TUNGSTEN_KELVIN, 0.0, 0.0).is_err());
     }
 }

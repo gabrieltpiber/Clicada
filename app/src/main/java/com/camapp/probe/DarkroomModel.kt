@@ -13,12 +13,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.camapp.probe.Negatives.Negative
+import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.NeutralRenderer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -26,13 +28,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
 private const val OPEN_FRAME = "open"
-private const val OPEN_LOOK = "look"
-internal const val OPEN_GRAIN = "grain"
+private const val OPEN_RECIPE = "recipe"
 private const val PREVIEW_EDGE = 2048f
 internal const val JPEG_QUALITY = 95
 
@@ -41,28 +43,8 @@ internal const val JPEG_QUALITY = 95
 private val renders = Dispatchers.IO.limitedParallelism(1)
 private val imports = Dispatchers.IO.limitedParallelism(1)
 
-/** What to make of a negative. Only film can have [grain], so use [of] where the look may not be one. */
-internal data class Recipe(val look: Look = Look.Tungsten, val grain: Boolean = false) {
-    val film get() = look.film
-    val label get() = if (grain) "${look.label} with grain" else look.label
-
-    /** What to fall back on if this one fails. It asks less of the photo and of the phone. */
-    val simpler: Recipe?
-        get() = when {
-            grain -> copy(grain = false)
-            film -> Recipe(Look.Neutral)
-            else -> null
-        }
-
-    init {
-        require(film || !grain) { "A neutral render has no grain." }
-    }
-
-    companion object {
-        /** [look], with [grain] if it can have any. */
-        fun of(look: Look, grain: Boolean) = Recipe(look, grain && look.film)
-    }
-}
+// In order, so that a photo reopened right after an edit is read only once that edit is written.
+private val bookkeeping = Dispatchers.IO.limitedParallelism(1)
 
 internal sealed interface Scan {
     data object Developing : Scan
@@ -80,7 +62,10 @@ internal sealed interface Scan {
  * An open negative and how its [recipe] is coming out. [finished] is the last scan of it that was
  * ready, which may have used another recipe.
  */
-internal class Frame(val negative: Negative, val recipe: Recipe, val scan: Scan, val finished: Scan.Ready?)
+internal class Frame(val negative: Negative, val recipe: Recipe, val scan: Scan, val finished: Scan.Ready?) {
+    /** The photo to look at, if any. After a failure there is none, as the failure takes its place. */
+    val shown: Scan.Ready? get() = finished.takeIf { scan !is Scan.Failed }
+}
 
 /** What a screen's status line reports: the task it is running, or how its last one went. */
 internal sealed interface Status {
@@ -96,7 +81,8 @@ internal enum class Task(override val text: String) : Status {
 internal class Notice(override val text: String, val failed: Boolean = false) : Status
 
 /**
- * The darkroom's state. It survives rotation, and reopens the same frame after process death.
+ * The darkroom's state. It survives rotation, and reopens the same frame with the same recipe after
+ * process death. Other than that, a photo opens as it last came out, but without its grain.
  * [openExport] opens the file that an original is copied to, and must empty it.
  */
 internal class DarkroomModel(
@@ -113,7 +99,9 @@ internal class DarkroomModel(
     )
 
     val negatives = Negatives(app.noBackupFilesDir)
+    private val recipes = Recipes(File(app.noBackupFilesDir, "recipes"))
     private val resolver = app.contentResolver
+    private var opening: Job? = null
     private var development: Job? = null
     private val listing = Mutex()
 
@@ -121,6 +109,26 @@ internal class DarkroomModel(
     var roll by mutableStateOf<List<Negative>?>(null)
         private set
     var frame by mutableStateOf<Frame?>(null)
+        private set
+
+    /** The film to go back to while the open frame shows Neutral for comparison. */
+    private var film by mutableStateOf<Frame?>(null)
+
+    /** The recipe of the film that the open frame is compared with, or null outside a comparison. */
+    val compared: Recipe? get() = film?.recipe
+    val comparing: Boolean get() = film != null
+
+    /** The neutral scan of the open negative, once there is one. With it, comparing again is instant. */
+    private var neutral: Scan.Ready? = null
+
+    /** The last recipe of the open negative that was sent to the disk, which never has grain. */
+    private var remembered: Recipe? = null
+
+    /**
+     * Says that the open photo won't reopen with its look, as long as that is so. It stands beside
+     * [status], where a running task or its result would hide it.
+     */
+    var unremembered by mutableStateOf<Notice?>(null)
         private set
 
     /**
@@ -136,7 +144,9 @@ internal class DarkroomModel(
     val busy: Boolean get() = status is Task
 
     init {
-        saved.get<String>(OPEN_FRAME)?.let { negatives.find(it) }?.let { develop(it, savedRecipe()) }
+        saved.get<String>(OPEN_FRAME)?.let { name ->
+            load(saved.get<String>(OPEN_RECIPE)?.let { Recipe.parse(it) }) { negatives.find(name) }
+        }
     }
 
     /** Lists one at a time, so an older listing can't replace one that already has a new photo. */
@@ -144,21 +154,128 @@ internal class DarkroomModel(
         roll = withContext(Dispatchers.IO) { negatives.list() }
     }
 
+    /** Opens a frame with the last recipe that worked for it. The [frame] changes once that is read. */
+    fun develop(negative: Negative) {
+        if (frame?.negative == negative) cancelOpening() else load { negative }
+    }
+
+    /** Opens what [find] returns, with [recipe] or else its last one. Reads the disk off this thread. */
+    private fun load(recipe: Recipe? = null, find: () -> Negative?) {
+        cancelOpening()
+        opening = viewModelScope.launch {
+            val (negative, chosen) = withContext(bookkeeping) {
+                find()?.let { it to (recipe ?: recipes.find(it) ?: Recipe()) }
+            } ?: return@launch
+            start(negative, chosen)
+        }
+    }
+
+    private fun cancelOpening() {
+        opening?.cancel()
+        opening = null
+    }
+
     /**
      * Opens a frame, or changes the recipe of the open one, and renders it. Whatever was still
      * rendering is dropped. Asking again for what is already there or on its way changes nothing.
+     * Another recipe ends a comparison, but trying its failed render again doesn't.
      */
-    fun develop(negative: Negative, recipe: Recipe = Recipe()) {
+    fun develop(negative: Negative, recipe: Recipe) {
+        cancelOpening()
+        start(negative, recipe)
+    }
+
+    /** The work of [develop]. The [opening] job ends with it, so this must not cancel that. */
+    private fun start(negative: Negative, recipe: Recipe) {
         val open = frame?.takeIf { it.negative == negative }
-        if (open != null && open.recipe == recipe && open.scan !is Scan.Failed) return
+        if (open == null) forgetFrame()
+        // During a comparison, the last scan of the film rather than the Neutral on screen.
+        val finished = film?.finished ?: open?.finished
+        if (open == null || open.recipe != recipe) {
+            film = null
+        } else if (open.scan !is Scan.Failed) {
+            return
+        }
+        if (!comparing) keepOpen(negative, recipe)
+        show(negative, recipe, finished)
+    }
+
+    /** Has the darkroom reopen [negative] with [recipe] after process death. */
+    private fun keepOpen(negative: Negative, recipe: Recipe) {
+        saved[OPEN_FRAME] = negative.file.name
+        saved[OPEN_RECIPE] = recipe.format()
+    }
+
+    /** Changes the look of the open frame. Grain and adjustments stay between films, but not through Neutral. */
+    fun choose(look: Look) = revise { Recipe.of(look, it.grain, it.adjustments) }
+
+    /** Turns grain on or off in the open frame. Does nothing to a neutral render. */
+    fun setGrain(on: Boolean) = revise { Recipe.of(it.look, on, it.adjustments) }
+
+    /** Changes the adjustments of the open frame. Does nothing to a neutral render. */
+    fun adjust(adjustments: Adjustments) = revise { Recipe.of(it.look, it.grain, adjustments) }
+
+    fun resetAdjustments() = adjust(Adjustments())
+
+    /**
+     * Starts from the current recipe, as the screen may not have caught up with the last change.
+     * During a comparison that is the film's, not the Neutral it is compared with. Either way the
+     * comparison ends, without rendering the film again if it is about to change.
+     */
+    private fun revise(change: (Recipe) -> Recipe) {
+        val open = frame ?: return
+        val base = film ?: open
+        val next = change(base.recipe)
+        when {
+            comparing && next == open.recipe -> keepNeutral(open)
+            comparing && next == base.recipe -> {
+                cancelOpening()
+                compare()
+            }
+            else -> develop(base.negative, next)
+        }
+    }
+
+    /**
+     * Ends a comparison on the Neutral in [open]. Its render carries on, unless it failed and has to
+     * start over.
+     */
+    private fun keepNeutral(open: Frame) {
+        cancelOpening()
+        dismissNotice()
+        film = null
+        keepOpen(open.negative, open.recipe)
+        when (open.scan) {
+            is Scan.Ready -> remember(open.negative, open.recipe)
+            is Scan.Failed -> show(open.negative, open.recipe, open.finished)
+            Scan.Developing -> Unit // Remembered once it is ready.
+        }
+    }
+
+    /**
+     * Shows the open film as Neutral, or goes back from there to the film. A finished film is back at
+     * once. An unfinished one starts over, as only one render runs at a time. A comparison is never
+     * remembered: reopening the photo or the app brings back the film.
+     */
+    fun compare() {
+        val back = film
+        if (back != null) {
+            film = null
+            show(back.negative, back.recipe, back.finished)
+        } else {
+            val open = frame?.takeIf { it.recipe.film } ?: return
+            film = open
+            show(open.negative, Recipe(Look.Neutral), open.finished)
+        }
+    }
+
+    /** Puts [recipe] on screen, from a scan that is still around or else from a new render. */
+    private fun show(negative: Negative, recipe: Recipe, finished: Scan.Ready?) {
         development?.cancel()
         dismissNotice()
-        saved[OPEN_FRAME] = negative.file.name
-        saved[OPEN_LOOK] = recipe.look.name
-        saved[OPEN_GRAIN] = recipe.grain
-        val finished = open?.finished
-        if (finished != null && finished.recipe == recipe) {
-            frame = Frame(negative, recipe, finished, finished)
+        val ready = listOfNotNull(finished, neutral).find { it.recipe == recipe }
+        if (ready != null) {
+            finish(negative, ready)
             return
         }
         frame = Frame(negative, recipe, Scan.Developing, finished)
@@ -174,35 +291,61 @@ internal class DarkroomModel(
             }
             // A render that fails after being cancelled throws its own error, not a cancellation.
             ensureActive()
-            frame = Frame(negative, recipe, scan, scan as? Scan.Ready ?: finished)
+            if (scan is Scan.Ready) {
+                finish(negative, scan)
+            } else {
+                frame = Frame(negative, recipe, scan, finished)
+            }
         }
     }
 
-    /** Changes the look of the open frame. Grain stays on between films, but not through Neutral. */
-    fun choose(look: Look) = revise { Recipe.of(look, it.grain) }
-
-    /** Turns grain on or off in the open frame. Does nothing to a neutral render. */
-    fun setGrain(on: Boolean) = revise { Recipe.of(it.look, on) }
-
-    /** Starts from the current recipe, as the screen may not have caught up with the last change. */
-    private fun revise(change: (Recipe) -> Recipe) {
-        frame?.let { develop(it.negative, change(it.recipe)) }
+    /** Shows [scan]. Unless it is only for comparison, the photo opens with its recipe from now on. */
+    private fun finish(negative: Negative, scan: Scan.Ready) {
+        frame = Frame(negative, scan.recipe, scan, scan)
+        if (!scan.recipe.film) neutral = scan
+        if (!comparing) remember(negative, scan.recipe)
     }
 
-    private fun savedRecipe(): Recipe {
-        val look = Look.entries.find { it.name == saved.get<String>(OPEN_LOOK) } ?: return Recipe()
-        return Recipe.of(look, saved.get<Boolean>(OPEN_GRAIN) == true)
+    /**
+     * Saves [recipe] unless that was already done. Closing the photo or the darkroom right away doesn't
+     * stop this.
+     */
+    private fun remember(negative: Negative, recipe: Recipe) {
+        val persisted = recipe.copy(grain = false)
+        if (persisted == remembered && unremembered == null) return
+        remembered = persisted
+        viewModelScope.launch {
+            val failure = try {
+                withContext(NonCancellable + bookkeeping) { recipes.save(negative, persisted) }
+                null
+            } catch (_: IOException) {
+                Notice("CamApp couldn't remember the look of this photo. Check free storage.", failed = true)
+            }
+            // By now another photo may be open, or a newer recipe on its way to the disk.
+            if (frame?.negative == negative && remembered == persisted) unremembered = failure
+        }
     }
 
+    /** Closes the open photo, or stops one that is about to open. */
     fun closeFrame() {
+        cancelOpening()
         development?.cancel()
         dismissNotice()
-        for (key in listOf(OPEN_FRAME, OPEN_LOOK, OPEN_GRAIN)) saved.remove<Any>(key)
+        for (key in listOf(OPEN_FRAME, OPEN_RECIPE)) saved.remove<Any>(key)
         frame = null
+        forgetFrame()
     }
 
-    /** Call when leaving the open screen. A running task stays, so its result is there on return. */
-    fun dismissNotice() {
+    /** Drops what is only true of the negative that was open until now. */
+    private fun forgetFrame() {
+        film = null
+        neutral = null
+        remembered = null
+        unremembered = null
+    }
+
+    /** A running task stays, so its result is there on return. */
+    private fun dismissNotice() {
         if (status is Notice) statuses -= frame?.negative
     }
 
@@ -273,7 +416,8 @@ internal class DarkroomModel(
 /** What Gallery calls the JPEG of [negative] made with [recipe]. */
 internal fun jpegName(negative: Negative, recipe: Recipe): String {
     val grain = if (recipe.grain) "_Grain" else ""
-    return "${negative.file.nameWithoutExtension}_${recipe.look.name}$grain.jpg"
+    val adjusted = if (recipe.adjusted) "_Adjusted" else ""
+    return "${negative.file.nameWithoutExtension}_${recipe.look.name}$grain$adjusted.jpg"
 }
 
 /** The DNG reader words its IllegalArgumentExceptions for people. Other messages are for developers. */
@@ -286,7 +430,7 @@ private fun refusal(error: Exception) =
  * Cancelling the scope stops it at the next band or step.
  */
 private fun CoroutineScope.renderScan(file: File, recipe: Recipe): Scan.Ready {
-    val bitmap = NeutralRenderer.render(file, recipe.look, recipe.grain) { ensureActive() }
+    val bitmap = NeutralRenderer.render(file, recipe.look, recipe.grain, recipe.adjustments) { ensureActive() }
     val width = bitmap.width
     val height = bitmap.height
     val compressed = ByteArrayOutputStream()
