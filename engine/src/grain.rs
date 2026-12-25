@@ -1,0 +1,311 @@
+//! The crystal grain kernel: develops a latent exposure into dye, one layer at a time.
+//!
+//! Each colour layer is a stack of 16 thin slabs strewn with crystals. A crystal's position, size
+//! and development threshold depend only on the photo's seed and where it lies on the film, so
+//! exposure decides which crystals develop but never moves one. Developed crystals leave one-bit
+//! disks of dye on 16 x 16 samples per pixel. The result is an integer for every pixel, and it is
+//! the same however the frame is cut into regions or shared between threads.
+
+mod block;
+mod film;
+mod math;
+mod philox;
+#[cfg(test)]
+mod reference;
+pub mod stock;
+mod tables;
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+
+use crate::dng::MAX_SIDE;
+use crate::error::Result;
+use block::Block;
+pub use film::Region;
+use film::{CELL, SAMPLES, Scale};
+use stock::{CrystalClass, SLABS, Stock};
+use tables::{Counts, Development, Stamps, Transmittance};
+
+/// A colour layer of the film. The discriminant is part of every crystal's identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Red = 0,
+    Green = 1,
+    Blue = 2,
+}
+
+/// The sum [`Developer::develop`] gives a pixel with no dye at all: 256 samples of 22-bit one.
+/// A pixel's density over the film base is `-log10(sum / CLEAR)`.
+pub const CLEAR: u32 = 1 << 30;
+
+/// One layer's exposure: a latent code for every pixel of a region, row by row.
+///
+/// Codes count 1/2048 stop up from 16 stops under 18% grey.
+#[derive(Clone, Copy)]
+pub struct Latent<'a> {
+    region: Region,
+    codes: &'a [u16],
+    stride: usize,
+}
+
+impl<'a> Latent<'a> {
+    /// Rows start `stride` codes apart, so the region can be part of a wider buffer.
+    ///
+    /// # Panics
+    ///
+    /// If the region is empty or `codes` ends before it does.
+    pub fn new(region: Region, codes: &'a [u16], stride: usize) -> Self {
+        let Region { width, height, .. } = region;
+        assert!(width > 0 && height > 0, "{region:?} is empty");
+        assert!(stride >= width as usize, "rows {stride} apart overlap in {region:?}");
+        let last = codes.chunks(stride).nth(height as usize - 1);
+        assert!(last.is_some_and(|row| row.len() >= width as usize), "no codes for all {region:?}");
+        Self { region, codes, stride }
+    }
+
+    /// The codes of the region's row at `y` in the frame.
+    fn row(&self, y: u32) -> &[u16] {
+        let start = (y - self.region.y) as usize * self.stride;
+        &self.codes[start..][..self.region.width as usize]
+    }
+}
+
+/// The crystals of one photograph.
+pub struct Grain {
+    frame: Region,
+    key: [u32; 2],
+    scale: Scale,
+    layers: [LayerTables; 3],
+}
+
+struct LayerTables {
+    classes: [ClassTables; 3],
+    transmittance: Transmittance,
+}
+
+struct ClassTables {
+    slabs: usize,
+    counts: Counts,
+    development: Development,
+    stamps: Stamps,
+}
+
+impl Grain {
+    /// Lays the crystals of `stock` over a frame of `width` x `height` pixels, whose long side
+    /// spans 36 mm of film. The same seed always gives the same crystals.
+    ///
+    /// # Panics
+    ///
+    /// If a side is not between 1 and 8192 pixels, the most a DNG can have.
+    pub fn new(stock: &Stock, seed: u64, width: u32, height: u32) -> Result<Self> {
+        let sides = 1..=MAX_SIDE;
+        assert!(sides.contains(&width) && sides.contains(&height), "no film of {width} x {height}");
+        let scale = Scale::new(width.max(height));
+        let class = |class: &CrystalClass, slabs| -> Result<ClassTables> {
+            Ok(ClassTables {
+                slabs,
+                counts: Counts::new(class.crystals * CELL * CELL),
+                development: Development::new(class)?,
+                stamps: Stamps::new(class.radius, scale)?,
+            })
+        };
+        let layer = |emulsion: &stock::Emulsion| -> Result<LayerTables> {
+            let [fast, medium, slow] = &emulsion.classes;
+            let classes =
+                [class(fast, SLABS[0])?, class(medium, SLABS[1])?, class(slow, SLABS[2])?];
+            Ok(LayerTables { classes, transmittance: Transmittance::new(emulsion) })
+        };
+        let [red, green, blue] = &stock.layers;
+        let layers = [layer(red)?, layer(green)?, layer(blue)?];
+        let key = [seed as u32, (seed >> 32) as u32];
+        Ok(Self { frame: Region { x: 0, y: 0, width, height }, key, scale, layers })
+    }
+
+    /// The part of the latent needed to develop `region`: crystals just outside it leave dye
+    /// inside.
+    ///
+    /// # Panics
+    ///
+    /// If `region` is empty or leaves the frame.
+    pub fn window(&self, layer: Layer, region: Region) -> Region {
+        assert!(region.width > 0 && region.height > 0, "{region:?} is empty");
+        assert!(self.frame.contains(&region), "{region:?} leaves the frame");
+        let reach = self.layers[layer as usize].reach();
+        let (x, y) = (region.x.saturating_sub(reach), region.y.saturating_sub(reach));
+        let right = (region.x + region.width + reach).min(self.frame.width);
+        let bottom = (region.y + region.height + reach).min(self.frame.height);
+        Region { x, y, width: right - x, height: bottom - y }
+    }
+}
+
+impl LayerTables {
+    /// How far outside a region a crystal can lie and still leave dye inside, in pixels.
+    fn reach(&self) -> u32 {
+        let samples = self.classes.iter().map(|class| class.stamps.reach()).max();
+        samples.unwrap_or(0).div_ceil(SAMPLES)
+    }
+}
+
+/// Develops the grain of one photograph on several threads. It holds their working memory, so keep
+/// it from one region to the next.
+pub struct Developer<'a> {
+    grain: &'a Grain,
+    /// One for each thread.
+    blocks: Vec<Block<'a>>,
+}
+
+impl<'a> Developer<'a> {
+    /// # Panics
+    ///
+    /// If `threads` is 0.
+    pub fn new(grain: &'a Grain, threads: usize) -> Result<Self> {
+        assert!(threads > 0, "no threads to develop on");
+        let mut blocks = Vec::new();
+        blocks.try_reserve_exact(threads)?;
+        for _ in 0..threads {
+            blocks.push(Block::new(grain)?);
+        }
+        Ok(Self { grain, blocks })
+    }
+
+    /// Develops `region` of one layer and writes each pixel's transmittance, summed over its
+    /// samples, into `sums` row by row. [`CLEAR`] is the most a pixel can reach.
+    ///
+    /// The calling thread works too, and runs `check_active` before each block it develops. If that
+    /// fails, every thread stops after its block, `sums` is left unfinished and the error comes
+    /// back. The developer stays ready for use. Nothing starts if the first check fails.
+    ///
+    /// # Panics
+    ///
+    /// Before any work starts, if `region` is empty or leaves the frame, `latent` does not hold the
+    /// region's [window](Grain::window), or `sums` is not one value for each pixel.
+    pub fn develop<E>(
+        &mut self,
+        layer: Layer,
+        latent: &Latent,
+        region: Region,
+        sums: &mut [u32],
+        mut check_active: impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let window = self.grain.window(layer, region);
+        assert!(latent.region.contains(&window), "the latent does not cover {window:?}");
+        assert_eq!(sums.len(), region.pixels(), "one sum for each pixel");
+
+        check_active()?;
+        let count: usize = [region.width, region.height]
+            .map(|side| side.div_ceil(Block::SIDE) as usize)
+            .iter()
+            .product();
+        let cores = Mutex::new(blocks_of(region));
+        let sums = Mutex::new(sums);
+        let stopped = AtomicBool::new(false);
+        // Develops the next block and tells if there was one left to do.
+        let develop_next = |block: &mut Block| {
+            if stopped.load(Ordering::Relaxed) {
+                return false;
+            }
+            let next = cores.lock().unwrap().next();
+            let Some(core) = next else { return false };
+            block.develop(layer, latent, core);
+            let width = region.width as usize;
+            let first = (core.y - region.y) as usize * width + (core.x - region.x) as usize;
+            let mut sums = sums.lock().unwrap();
+            let rows = sums[first..].chunks_mut(width).take(core.height as usize);
+            for (row, developed) in rows.zip(block.rows()) {
+                let width = core.width as usize;
+                row[..width].copy_from_slice(&developed[..width]);
+            }
+            true
+        };
+
+        let (own, helpers) = self.blocks.split_first_mut().expect("at least one thread");
+        thread::scope(|scope| {
+            for block in helpers.iter_mut().take(count - 1) {
+                let help = || {
+                    let _stop = StopOthers(&stopped);
+                    while develop_next(block) {}
+                };
+                // If the system cannot start a thread, the others do its share.
+                let _ = thread::Builder::new().spawn_scoped(scope, help);
+            }
+            let _stop = StopOthers(&stopped);
+            while develop_next(own) {
+                check_active()?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Stops every thread when one leaves, whether it was cancelled, panicked or found no block left.
+struct StopOthers<'a>(&'a AtomicBool);
+
+impl Drop for StopOthers<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Cuts a region into blocks, row by row.
+fn blocks_of(region: Region) -> impl Iterator<Item = Region> {
+    let starts = |size: u32| (0..size).step_by(Block::SIDE as usize);
+    starts(region.height).flat_map(move |y| {
+        starts(region.width).map(move |x| Region {
+            x: region.x + x,
+            y: region.y + y,
+            width: Block::SIDE.min(region.width - x),
+            height: Block::SIDE.min(region.height - y),
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stock::N500T;
+
+    const LAYERS: [Layer; 3] = [Layer::Red, Layer::Green, Layer::Blue];
+
+    /// Exposures that change from pixel to pixel over the whole latent range.
+    fn uneven(x: u32, y: u32) -> u16 {
+        (philox::draw([x, y, 0, 0], [5, 6])[0] >> 16) as u16
+    }
+
+    /// The kernel sees only its window, with a value nobody may read between the rows. The
+    /// reference can look anywhere in the frame, so a window that is too small shows.
+    fn assert_matches_reference(width: u32, height: u32, region: Region) {
+        const GAP: u32 = 3;
+        let grain = Grain::new(&N500T, 0xfeed_beef_0123_4567, width, height).unwrap();
+        let mut developer = Developer::new(&grain, 2).unwrap();
+        for layer in LAYERS {
+            let window = grain.window(layer, region);
+            let columns = window.x..window.x + window.width + GAP;
+            let codes: Vec<u16> = (window.y..window.y + window.height)
+                .flat_map(|y| columns.clone().map(move |x| (x, y)))
+                .map(|(x, y)| if x < window.x + window.width { uneven(x, y) } else { 0 })
+                .collect();
+            let latent = Latent::new(window, &codes, (window.width + GAP) as usize);
+            let mut sums = vec![u32::MAX; region.pixels()];
+            developer.develop(layer, &latent, region, &mut sums, || Ok::<(), ()>(())).unwrap();
+            let expected = reference::develop(&grain, &N500T, layer, uneven, region);
+            assert!(sums == expected, "{layer:?} {region:?} of {width} x {height}");
+        }
+    }
+
+    #[test]
+    fn matches_the_reference_across_blocks() {
+        assert_matches_reference(4000, 3000, Region { x: 1957, y: 811, width: 70, height: 69 });
+    }
+
+    #[test]
+    fn matches_the_reference_at_the_corners() {
+        assert_matches_reference(4080, 3060, Region { x: 0, y: 0, width: 13, height: 9 });
+        assert_matches_reference(4080, 3060, Region { x: 4071, y: 3049, width: 9, height: 11 });
+    }
+
+    #[test]
+    fn matches_the_reference_where_clouds_are_widest() {
+        assert_matches_reference(1953, 8192, Region { x: 1933, y: 4000, width: 20, height: 66 });
+    }
+}
