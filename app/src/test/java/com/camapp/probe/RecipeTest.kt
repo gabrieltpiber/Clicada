@@ -1,7 +1,9 @@
 package com.camapp.probe
 
+import com.camapp.probe.Negatives.Negative
 import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.Look
+import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -15,7 +17,7 @@ class RecipeTest {
 
     @Test fun namesWhatWasAddedToTheLook() {
         assertEquals("Neutral", Recipe(Look.Neutral).label)
-        assertEquals("Night City with grain", Recipe(Look.NightCity, grain = true).label)
+        assertEquals("Cyberpunk with grain", Recipe(Look.NightCity, grain = true).label)
         assertEquals("Silver with adjustments", Recipe(Look.Silver, adjustments = tuned).label)
         assertEquals("Silver with grain and adjustments", Recipe(Look.Silver, grain = true, tuned).label)
     }
@@ -45,6 +47,25 @@ class RecipeTest {
         val written = "look=Silver\ngrain=true\nstops=-0.5\nkelvin=3200\nglow=2.0\nlift=1.0"
         assertEquals(Recipe(Look.Silver, grain = true, Adjustments(-.5f, 3200, 2f, 1f)), Recipe.parse(written))
         assertEquals(Recipe(Look.Midnight), Recipe.parse("look=Midnight"))
+    }
+
+    /** Cyberpunk was called Night City at first, and recipes still have that name in them. */
+    @Test fun reopensNightCityAsCyberpunk() {
+        val written = "look=NightCity\ngrain=true\nstops=-0.5\nkelvin=4000\nglow=2.0\nlift=1.0"
+        val recipe = Recipe.parse(written)
+        assertEquals(Recipe(Look.NightCity, grain = true, Adjustments(-.5f, 4000, 2f, 1f)), recipe)
+        assertEquals("Cyberpunk with grain and adjustments", recipe?.label)
+        assertEquals(written, recipe?.format())
+    }
+
+    @Test fun namesJpegsAfterTheLabelOfTheLook() {
+        val negative = Negative(File("CAM_1_1.dng"), modified = 1, size = 1)
+        val names = listOf("Neutral", "Tungsten", "Midnight", "Silver", "Cyberpunk", "Daylight")
+        assertEquals(names.map { "CAM_1_1_$it.jpg" }, Look.entries.map { jpegName(negative, Recipe(it)) })
+        assertEquals(
+            "CAM_1_1_Cyberpunk_Grain_Adjusted.jpg",
+            jpegName(negative, Recipe(Look.NightCity, grain = true, tuned)),
+        )
     }
 
     @Test fun readsGrainOnlyAsItIsWritten() {
