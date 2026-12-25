@@ -12,11 +12,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -27,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.camapp.probe.render.Look
 
 /** Browses the private originals and opens one at a time. Needs no camera access. */
 @Composable
@@ -86,7 +89,19 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
             )
             FrameActions(model, frame, missing)
         })
+    model.replacement?.takeUnless { missing }?.let {
+        ReplaceDialog(recipe.look, it.look, model::cancelReplacement, model::confirmReplacement)
+    }
 }
+
+@Composable
+private fun ReplaceDialog(old: Look, new: Look, dismiss: () -> Unit, replace: () -> Unit) = AlertDialog(
+    onDismissRequest = dismiss,
+    title = { Text("Switch to ${new.label}?") },
+    text = { Text("You can no longer pick ${old.label}. If you switch, this photo can't go back to it.") },
+    confirmButton = { TextButton(replace) { Text("Switch") } },
+    dismissButton = { TextButton(dismiss) { Text("Cancel") } },
+)
 
 /** The photo to look at can come from an earlier recipe, and then [PhotoCaption] says so. */
 @Composable
