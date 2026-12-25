@@ -2,25 +2,13 @@
 
 # CamApp
 
-CamApp is an Android camera and offline darkroom for shooting at night. We want to bring the character of tungsten-balanced colour film to the phone you already carry.
+CamApp is an Android RAW camera with a film darkroom inside. Shoot by day or by night, keep the negative, and choose the film afterwards.
 
-Imagine a portrait outside a late-night diner. The light through the window warms the face, the street falls into cooler shadows, and a soft red glow spills just beyond the neon lettering. You can still read the sign. That balance is what we want from our first film stock.
+Imagine a portrait outside a late-night diner. The light through the window warms the face, the street falls into cooler shadows, and a soft red glow spills just beyond the neon lettering. You can still read the sign. Our first film was made for that picture. The next morning, the same roll can hold a walk in the sun with natural colours and open shadows.
 
-## The experience we’re building
+Everything develops on the phone, without an account or an upload. CamApp is an early prototype, and this page describes what it does today.
 
-**Keep shooting.** Take a RAW photo and get back to the viewfinder as soon as the original is safe. A strip of frames shows which shots are waiting, developing or ready. You can also bring a DNG from another camera into the same darkroom.
-
-**See how light shapes the grain.** We want to simulate how a film emulsion responds to exposure, how grain develops and how the negative looks when scanned. Zoom into the finished photograph to inspect the grain that formed it. Compare a bright window with a deep shadow, or switch to a neutral rendering of the same exposure.
-
-**Keep the negative.** Development happens on the phone, without an account or a cloud upload. Save a finished JPEG to the gallery or take the untouched DNG into another editor. The original stays yours either way.
-
-## Where we are
-
-The debug build has a RAW camera and a first darkroom. The camera shows a preview and a sensor report, and saves each shot as a private DNG original.
-
-Open **Darkroom** to see those originals. It works without camera permission, and you can import a DNG stored on the phone. Open a photo and it develops as tungsten film, or as it last came out if you have opened it before. Pick another look if you like, then save it as a full-size JPEG to the CamApp album in Gallery. You can also export the untouched DNG, which keeps its metadata and any location in it. Originals are deleted when you uninstall CamApp, so export the ones you want to keep.
-
-There are six looks:
+## Six looks
 
 | Look | What you get |
 | --- | --- |
@@ -31,29 +19,54 @@ There are six looks:
 | **Silver** | Black and white film |
 | **Neutral** | A plain render without film |
 
-**Adjust** changes a film’s exposure, colour balance, glow and shadows. The photo develops again when you let go of the slider. Your adjustments stay when you switch films, but Neutral drops them.
+The films are our own designs. None copies a film you can buy.
 
-**Compare** shows the same photo in Neutral until you tap it again. Pinch or double-tap to zoom in. The photo keeps its place while you compare, and **Fit** shows all of it again.
+## From shot to print
 
-The film looks are smooth at first. Turn on **Crystal grain** to develop the photo crystal by crystal. It can take minutes, and there is no estimate of how long is left. Change the look, turn grain off or close the photo to stop it. The last finished photo stays on screen meanwhile, and the line below it says so. A saved JPEG has its look in the file name, such as `_Tungsten` or `_Tungsten_Grain_Adjusted`.
+**Shoot.** Tap the preview to focus and meter where you touch, or do whichever of the two your camera supports. Use **−** and **+** to set the exposure. Each shot is saved as a DNG original before it develops, so you can keep shooting. A strip below the preview shows your six latest photos. Tap one to open it.
 
-The darkroom has limits for now:
+**Watch the roll develop.** **Darkroom** holds every photo, marked **Waiting**, **Developing**, **Ready**, **Failed** or **Missing**. New photos develop one at a time, as Tungsten to begin with. **Import DNG** adds a file stored on the phone, and works without camera access.
 
-- It reads uncompressed 16-bit Bayer DNGs up to 96 MiB and 16 megapixels, stored in strips. It turns down other layouts and damaged files, and says why.
-- The DNG needs an as-shot neutral and forward matrices, as Camera2 writes them. If the camera was calibrated for two lights, CamApp blends the matrices for the light of the shot. It turns down colour calibrated for three lights or a custom light, and calibrations that mix channels.
-- It applies black and white levels, gain maps, white balance and baseline exposure. It leaves out other corrections the DNG marks as optional. Camera2 marks lens distortion and hot pixels that way, so both can show. It also ignores profile looks, such as tone curves and hue tables. If the DNG requires a correction CamApp doesn’t have, it turns the file down.
-- The film looks also need the DNG’s colour matrix. If a photo can’t go on film, you can still develop it as Neutral.
-- Grain needs at least 1000 pixels on the long side. The app offers to develop smaller photos without it.
-- It imports one file and develops one photo at a time. Closing a photo discards its render, so reopening it develops it again, with its last look and adjustments but without grain. If Android restarts the app while a photo is open, its grain comes back too.
-- Development isn’t a background service. Android can stop it if you leave CamApp.
-- Zooming enlarges a preview of up to 2048 pixels on the long side. The saved JPEG has the full detail.
-- You can’t delete a photo inside the app.
+- **Pause all** stops the queue until you tap **Resume**, even if you restart the app.
+- The queue also pauses when you leave CamApp, open a photo, run low on memory or let the phone get too hot. It carries on by itself afterwards, but if memory keeps running out it waits for you to tap **Retry**. In extreme heat the camera closes too, and **Reopen camera** appears once the phone has cooled.
+- **Failed** means a photo couldn’t be developed, but its original is still there. The roll says what went wrong and offers **Retry**.
+- **Missing** means CamApp can’t find the original any more, so the photo can’t be developed again or exported as a DNG. If a finished scan is left, you can still open it and save the JPEG.
+- **Delete** asks first, then removes the original and its scan for good. Copies you saved elsewhere stay.
 
-The queue and the grain viewer are still ahead.
+**Choose a film.** Open a photo and pick a look. **Adjust** sets **Exposure**, **Balance**, **Glow** and **Shadows**, and the photo develops again when you let go of the slider. Your adjustments follow you from film to film, but choosing Neutral drops them. Each photo reopens with its last look and adjustments.
 
-The Samsung Galaxy S23 is our first physical test target. The camera uses the rear camera’s advertised Bayer RAW sizes up to 16 megapixels. Phones without a compatible mode can still show a preview and use the darkroom.
+**Compare** shows the photo in Neutral until you tap it again. Pinch or double-tap to zoom. The photo keeps its place while you compare, and **Fit** brings all of it back.
 
-## Build the probe
+**Look into the grain.** The films are smooth at first. **Crystal grain** develops the whole photo crystal by crystal, which can take minutes. To see grain sooner, switch from **Frame** to **Grain**: a microscope develops only a 256 × 256 pixel square. **Detail** shows a 512 × 512 square of the photo as it is. Tap the small overview or use the arrows to move from a bright window to a deep shadow, and tap **Neutral render** to see the same spot without film.
+
+**Take it with you.** **Save JPEG** puts the full-size photo in the CamApp album in Gallery, with its look in the file name, such as `_Tungsten` or `_NightCity_Grain_Adjusted`. **Export DNG** copies the untouched original wherever you choose, including its metadata and any location in it.
+
+> [!IMPORTANT]
+> Originals live only inside CamApp, and **uninstalling CamApp deletes them**. CamApp opts out of Android’s backup and device transfer. Other transfer tools may behave differently, so don’t count on one to move your photos or to leave them out. Export the originals you want to keep.
+>
+> Saved JPEGs and exported DNGs are ordinary files outside CamApp. Your gallery or cloud app may sync them.
+
+## What to know first
+
+**Phones.** CamApp needs a 64-bit phone with Android 10 or later. The only permission it asks for is the camera. It uses a rear camera with Bayer RAW of up to 16 megapixels, without flash or a choice of lens. Without such a camera you may still get a preview, and the darkroom works.
+
+The Samsung Galaxy S23 is our first physical test target, but we have no results from one to share yet. Treat its camera support, speed and heat as unknown.
+
+**DNG files.** CamApp reads the kind of DNG that Android’s Camera2 writes: uncompressed 16-bit Bayer, stored in strips, up to 96 MiB and 16 megapixels. It turns down the rest and says why:
+
+- Compressed, tiled and LinearRaw DNGs aren’t supported. Many camera apps and converters write those, so a `.dng` extension alone doesn’t mean a file will open. An embedded preview is never used in place of the RAW data.
+- The file needs an as-shot neutral and a forward matrix for each calibration. Film also needs a colour matrix. With a single calibration, Neutral can work without a colour matrix. With two, both lights must be standard illuminants and each needs a colour matrix, even for Neutral. CamApp rejects three-light calibrations and camera calibration matrices that mix channels.
+- Black and white levels, gain maps, white balance and baseline exposure are applied. Optional corrections such as lens distortion and hot pixels are skipped, so both can show. A file that requires any other correction is turned down. Tone curves and other profile looks are ignored.
+
+**Developing.**
+
+- Nothing is guaranteed to develop in the background. The queue stops when you leave, and Android can stop a photo you have open.
+- An open photo can keep developing while the queue is paused or the phone is cooling down.
+- Crystal grain needs at least 1000 pixels on the long side. It shows no estimate of the time left. Turn it off or close the photo to stop it.
+- Save the JPEG before you close a photo with crystal grain. Closing it discards the grain render and turns **Crystal grain** off. The photo reopens smooth, and stays that way until you turn grain on and let it develop again.
+- Zooming in **Frame** enlarges a preview of up to 2048 pixels on the long side. **Detail**, **Grain** and the saved JPEG use the full resolution.
+
+## Build it
 
 The app is Kotlin. The engine that reads DNGs and develops them is Rust, in `engine/`. Gradle builds both, so you need:
 
@@ -62,6 +75,6 @@ The app is Kotlin. The engine that reads DNGs and develops them is Rust, in `eng
 - Rust 1.100 or later with the two Android targets: `rustup target add aarch64-linux-android x86_64-linux-android`.
 - [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) 4: `cargo install cargo-ndk --locked`.
 
-On Windows, run `gradlew.bat testDebugUnitTest assembleDebug`. On macOS and Linux, use `./gradlew testDebugUnitTest assembleDebug`. Run the wrapper’s `installDebug` task with a connected 64-bit Android 10+ device or emulator to try it.
+On Windows, run `gradlew.bat testDebugUnitTest assembleDebug`. On macOS and Linux, use `./gradlew testDebugUnitTest assembleDebug`. To try it, run the wrapper’s `installDebug` task with a 64-bit Android 10+ device or emulator connected. Installing over an existing copy keeps its photos.
 
 The engine doesn’t need Android for its own tests. Run `cargo test` in `engine/`.
