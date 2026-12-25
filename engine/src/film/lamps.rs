@@ -169,7 +169,7 @@ mod tests {
             ("channels overlap", overlapping_camera()),
         ];
         for (camera_name, camera) in &cameras {
-            let exposure = LayerExposure::new(camera, 0.0, 0.0).unwrap();
+            let exposure = LayerExposure::new(camera, TUNGSTEN_KELVIN, 0.0, 0.0).unwrap();
             for ((name, light), small) in
                 lights.iter().flat_map(|light| [(light, true), (light, false)])
             {

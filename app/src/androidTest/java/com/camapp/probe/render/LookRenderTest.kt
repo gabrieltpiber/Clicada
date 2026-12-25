@@ -59,7 +59,14 @@ class LookRenderTest {
     /** engine/android/src/film.rs has the same numbers. The order of the looks must not decide them. */
     @Test fun keepsTheIdsThatTheEngineKnows() {
         assertEquals(
-            mapOf(Look.Neutral to 0, Look.Tungsten to 1, Look.Midnight to 2, Look.Silver to 3),
+            mapOf(
+                Look.Neutral to 0,
+                Look.Tungsten to 1,
+                Look.Midnight to 2,
+                Look.Silver to 3,
+                Look.NightCity to 4,
+                Look.Daylight to 5,
+            ),
             Look.entries.associateWith { it.id },
         )
     }
@@ -82,6 +89,11 @@ class LookRenderTest {
         val tungsten = NeutralRenderer.render(file, Look.Tungsten)
         val warmer = tungsten.getPixel(tungsten.width / 4, tungsten.height / 4)
         assertTrue("${describe(red)} and ${describe(warmer)}", warmth(red) < warmth(warmer))
+
+        // Daylight film sees the same light as warmer still.
+        val (daylightGrey, tungstenGrey) = listOf(Look.Daylight, Look.Tungsten).map { greyPatch(file, it) }
+        val greys = "${describe(daylightGrey)} and ${describe(tungstenGrey)}"
+        assertTrue(greys, warmth(daylightGrey) >= warmth(tungstenGrey) + 10)
     }
 
     @Test fun developsEveryLookDifferently() {
@@ -92,6 +104,60 @@ class LookRenderTest {
         }
     }
 
+    @Test fun exposesByTheStopsAskedFor() {
+        val file = write(chart(orientation = 1))
+        for (look in films) assertRises("$look by stops", listOf(-3f, -1f, 0f, 1f).map {
+            brightness(greyPatch(file, look, Adjustments(stops = it)))
+        })
+    }
+
+    /**
+     * The higher the balance of a film, the warmer the same light looks on it. Exposed less, as film
+     * limits how pure bright light can be, which would hide some of that.
+     */
+    @Test fun balancesTheFilmForTheLightAskedFor() {
+        val file = write(chart(orientation = 1))
+        for (look in films - Look.Silver) assertRises("$look by kelvin", listOf(3200, 4500, 7500).map {
+            warmth(greyPatch(file, look, Adjustments(stops = -2f, kelvin = it)))
+        })
+    }
+
+    /** The engine has the balance of every film too. The app shows its own number, so they have to agree. */
+    @Test fun balancesEveryFilmForTheLightThatTheAppShows() {
+        val file = write(chart(orientation = 1))
+        for (look in films) {
+            val kelvin = checkNotNull(look.kelvin)
+            val balanced = NeutralRenderer.render(file, look, adjustments = Adjustments(kelvin = kelvin))
+            assertTrue("$look isn't balanced for $kelvin K", balanced.sameAs(NeutralRenderer.render(file, look)))
+        }
+    }
+
+    /** Black film shows nothing of the lamp but its glow. */
+    @Test fun glowsAroundLampsAsStronglyAsAskedFor() {
+        val file = write(ChartDng.encodeLamp(LAMP, across = NIGHT, down = NIGHT))
+        for (look in films) assertRises("$look by glow", listOf(0f, 1f, 2f).map {
+            val scan = NeutralRenderer.render(file, look, adjustments = Adjustments(glow = it))
+            brightness(scan.getPixel(scan.width / 2 + LAMP, scan.height / 2))
+        })
+    }
+
+    @Test fun brightensTheScanAsFarAsAskedFor() {
+        val file = write(chart(orientation = 1))
+        for (look in films) assertRises("$look by lift", listOf(-2f, 0f, 2f).map {
+            brightness(greyPatch(file, look, Adjustments(stops = -2f, lift = it)))
+        })
+    }
+
+    /** The engine has ranges of its own, and refuses what lies outside them. */
+    @Test fun developsAtTheEndsOfEveryRange() {
+        val file = write(ChartDng.encode(orientation = 1))
+        for (look in films) {
+            for (ends in listOf(Adjustments(-3f, 2000, 0f, -2f), Adjustments(3f, 7500, 2f, 2f))) {
+                NeutralRenderer.render(file, look, adjustments = ends)
+            }
+        }
+    }
+
     @Test fun keepsTheNeutralScanAsItWas() {
         val file = write(chart(orientation = 6))
         val neutral = NeutralRenderer.render(file)
@@ -99,6 +165,8 @@ class LookRenderTest {
         assertTrue(neutral.sameAs(NeutralRenderer.render(file, Look.Neutral)))
         // It has no crystals to show, and doesn't mind that the chart is too small for them.
         assertTrue(neutral.sameAs(NeutralRenderer.render(file, Look.Neutral, grain = true)))
+        val adjusted = Adjustments(stops = 2f, kelvin = 7500, glow = 2f, lift = 2f)
+        assertTrue(neutral.sameAs(NeutralRenderer.render(file, Look.Neutral, adjustments = adjusted)))
     }
 
     /** The neutral scan does without this matrix, so the file can be imported. */
@@ -121,7 +189,7 @@ class LookRenderTest {
             NeutralRenderer.render(file, look)
             var checks = 0
             assertRefused("The photo is 80x48. Film grain needs 1000 pixels on the long side.") {
-                NeutralRenderer.render(file, look, grain = true) { checks++ }
+                NeutralRenderer.render(file, look, grain = true, ADJUSTED) { checks++ }
             }
             assertEquals("$look had begun", 0, checks)
         }
@@ -132,7 +200,10 @@ class LookRenderTest {
         val checks = countChecks(file)
         assertTrue("$checks checks", checks > ChartDng.CROP_HEIGHT * LARGER)
 
-        for (last in listOf(1, 2, checks / 2, checks)) assertGivesUp(file, grain = false, last)
+        for (last in listOf(1, 2, checks / 2, checks)) {
+            assertGivesUp(file, grain = false, last)
+            assertGivesUp(file, grain = false, last, Look.NightCity, ADJUSTED)
+        }
     }
 
     /** The crystals of a whole frame can take minutes, and nobody should have to sit them out. */
@@ -145,6 +216,7 @@ class LookRenderTest {
         // checks before each of the three layers, so it always gets that far.
         for (last in listOf(1, SEED_CHECKS, beforeCrystals + 1, beforeCrystals + 3)) {
             assertGivesUp(file, grain = true, last)
+            assertGivesUp(file, grain = true, last, Look.NightCity, ADJUSTED)
         }
     }
 
@@ -180,15 +252,25 @@ class LookRenderTest {
     }
 
     /** Gives up at check number [last], which has to be the last one and to reach the caller as it is. */
-    private fun assertGivesUp(file: File, grain: Boolean, last: Int) {
+    private fun assertGivesUp(
+        file: File,
+        grain: Boolean,
+        last: Int,
+        look: Look = Look.Tungsten,
+        adjustments: Adjustments = Adjustments(),
+    ) {
         val reason = CancellationException()
         var checks = 0
         val thrown = assertThrows("Went on after check $last", CancellationException::class.java) {
-            NeutralRenderer.render(file, Look.Tungsten, grain) { if (++checks == last) throw reason }
+            NeutralRenderer.render(file, look, grain, adjustments) { if (++checks == last) throw reason }
         }
         assertSame(reason, thrown)
         assertEquals(last, checks)
     }
+
+    /** By more than rounding could explain. */
+    private fun assertRises(what: String, values: List<Int>) =
+        assertTrue("$what: $values", values.zipWithNext().all { (value, next) -> next >= value + 3 })
 
     private fun assertRefused(reason: String, render: () -> Unit) {
         assertEquals(reason, assertThrows(reason, IllegalArgumentException::class.java) { render() }.message)
@@ -202,16 +284,32 @@ class LookRenderTest {
     private fun turned(width: Int, height: Int, pixel: (x: Int, y: Int) -> Int) =
         IntArray(width * height) { pixel(it % width, it / width) }
 
+    /** The middle of the grey patch of a level chart, on film. */
+    private fun greyPatch(file: File, look: Look, adjustments: Adjustments = Adjustments()): Int {
+        val scan = NeutralRenderer.render(file, look, adjustments = adjustments)
+        return scan.getPixel(scan.width * 3 / 4, scan.height * 3 / 4)
+    }
+
+    private fun brightness(pixel: Int) = Color.red(pixel) + Color.green(pixel) + Color.blue(pixel)
+
     private fun warmth(pixel: Int) = Color.red(pixel) - Color.blue(pixel)
 
     private fun describe(pixel: Int) = "rgb(${Color.red(pixel)}, ${Color.green(pixel)}, ${Color.blue(pixel)})"
 
     private companion object {
+        val ADJUSTED = Adjustments(stops = 1f, kelvin = 4000, glow = 2f, lift = 1f)
+
         /** Makes the chart 240 x 144. */
         const val LARGER = 3
 
         /** Makes the chart 4080 pixels long, like a real photo. In a smaller one each pixel holds more crystals. */
         const val LONG = 51
+
+        /** Makes a night 1200 pixels long. Each is 30 um of film, and a glow reaches from 8 to 33 of them. */
+        const val NIGHT = 15
+
+        /** The side of a lamp at night. That far from its middle, there is glow but no lamp. */
+        const val LAMP = 12
 
         /** The seed takes one for the only chunk of a chart, and one more to find the end of the file. */
         const val SEED_CHECKS = 2

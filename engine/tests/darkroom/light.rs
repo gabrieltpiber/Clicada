@@ -44,15 +44,27 @@ pub fn warmth(kelvin: f64) -> f64 {
 /// The camera's response to a light, following the specification from x and y to a neutral.
 /// `calibrated` says whether this camera's own response counts.
 pub fn neutral([x, y]: [f64; 2], warmth: f64, calibrated: bool) -> [f64; 3] {
+    let raw = response([x, y], warmth, calibrated);
+    let strongest = raw.iter().copied().fold(f64::MIN, f64::max);
+    raw.map(|channel| channel / strongest)
+}
+
+/// The camera's response to a colour of CIE 1931 x and y, in a photo taken under a known light. It is
+/// `strength` times as bright to the eye as the strongest white in that light that does not clip.
+pub fn colored((kelvin, light): (f64, [f64; 2]), color: [f64; 2], strength: f64) -> [f64; 3] {
+    let warmth = warmth(kelvin).clamp(0.0, 1.0);
+    let white = response(light, warmth, true).into_iter().fold(f64::MIN, f64::max);
+    response(color, warmth, true).map(|channel| (channel / white * strength).clamp(0.0, 1.0))
+}
+
+fn response([x, y]: [f64; 2], warmth: f64, calibrated: bool) -> [f64; 3] {
     let xyz = [x / y, 1.0, (1.0 - x - y) / y];
     let color = blend(&DAYLIGHT.color, &TUNGSTEN.color, warmth);
     let response = blend(&DAYLIGHT.response, &TUNGSTEN.response, warmth);
-    let raw: [f64; 3] = array::from_fn(|row| {
+    array::from_fn(|row| {
         let reference: f64 = (0..3).map(|column| color[row * 3 + column] * xyz[column]).sum();
         reference * ANALOG_BALANCE[row] * if calibrated { response[row] } else { 1.0 }
-    });
-    let strongest = raw.iter().copied().fold(f64::MIN, f64::max);
-    raw.map(|channel| channel / strongest)
+    })
 }
 
 /// Gives `dng` a neutral and both calibrations.
