@@ -188,10 +188,11 @@ impl<'a> Spread<'a> {
 #[cfg(test)]
 mod tests {
     use super::super::exposure::LayerExposure;
-    use super::super::exposure::tests::{GREEN_FIRST, camera, exposure};
+    use super::super::exposure::tests::{GREEN_FIRST, camera, exposure, overlapping_camera};
     use super::super::look::Look;
     use super::*;
     use crate::Error;
+    use crate::dng::CameraColor;
 
     /// A picture of three layers.
     type Picture = Vec<Vec<f32>>;
@@ -416,21 +417,46 @@ mod tests {
     /// purity that leaves less than none, which must not put out a blue sign nearby.
     #[test]
     fn takes_no_light_from_the_surroundings_of_a_dark_red() {
-        const SIZE: [usize; 2] = [1000, 40];
-        const EDGE: usize = 500;
-        let look = Look::NightCity.treatment();
-        let exposure = LayerExposure::new(&camera(GREEN_FIRST), look.kelvin, 0.0, 0.0).unwrap();
-        let mut red = [0.0; 3];
-        let sample = [vec![0.05], vec![0.0], vec![0.0]];
-        exposure.through(&look.filter).row(&sample, &mut red, &mut [0.0]);
-        assert!(red[0] < 1.0 && red[2] < -0.05, "{red:?}");
+        let lit = next_to_light_below_none(Look::NightCity, &camera(GREEN_FIRST), [0.05, 0.0, 0.0]);
+        for [lit, unlit] in lit {
+            // Red does glow there.
+            assert!(lit[0][EDGE + 20] > unlit[0][EDGE + 20]);
+        }
+    }
 
-        for sign in [[0.0; 3], [0.02, 0.05, 0.4]] {
+    /// The orange filter of Black Sun leaves nothing of a blue sign. A camera whose channels overlap
+    /// makes that less than nothing in every layer, however strong the sign.
+    #[test]
+    fn takes_no_light_from_the_surroundings_of_a_blue_sign_in_black_and_white() {
+        for blue in [0.05, 0.8] {
+            next_to_light_below_none(Look::BlackSun, &overlapping_camera(), [0.0, 0.0, blue]);
+        }
+    }
+
+    const SIZE: [usize; 2] = [1000, 40];
+    /// The column at which the light ends.
+    const EDGE: usize = 500;
+
+    /// What lies next to light that some layer takes in as less than none, and next to the dark: first
+    /// a wall without any light, and then a blue sign. Makes sure that the light darkens neither.
+    fn next_to_light_below_none(
+        look: Look,
+        camera: &CameraColor,
+        sample: [f32; 3],
+    ) -> [[Picture; 2]; 2] {
+        let Treatment { kelvin, filter, .. } = look.treatment();
+        let exposure = LayerExposure::new(camera, *kelvin, 0.0, 0.0).unwrap().through(filter);
+        let mut light = [0.0; 3];
+        exposure.row(&sample.map(|channel| vec![channel]), &mut light, &mut [0.0]);
+        let ends = light.iter().fold([0.0f32; 2], |[least, most], &l| [least.min(l), most.max(l)]);
+        assert!(ends[0] < -0.05 && ends[1] < 1.0, "{light:?}");
+
+        [[0.0; 3], [0.02, 0.05, 0.4]].map(|sign| {
             let next_to = |light: [f32; 3]| {
                 let source = |x, _| (if x < EDGE { light } else { sign }, false);
-                spread_in((Look::NightCity, 2.0), SIZE, 0..SIZE[1], 16, 1, source).0
+                spread_in((look, 2.0), SIZE, 0..SIZE[1], 16, 1, source).0
             };
-            let (lit, unlit) = (next_to(red), next_to([0.0; 3]));
+            let (lit, unlit) = (next_to(light), next_to([0.0; 3]));
             for (layer, (lit, unlit)) in lit.iter().zip(&unlit).enumerate() {
                 for (at, (lit, unlit)) in lit.iter().zip(unlit).enumerate() {
                     // Closer than this, light also scatters inside the emulsion.
@@ -440,17 +466,30 @@ mod tests {
                     }
                 }
             }
-            // Red does glow there.
-            assert!(lit[0][EDGE + 20] > unlit[0][EDGE + 20]);
-        }
+            [lit, unlit]
+        })
     }
 
-    /// Other looks take in noise under black as it is, or their glow would turn it into light.
+    /// A filter is only safe for the light around a pure primary if no layer loses light to it, and
+    /// some layer takes it in. Every other look has to take in noise under black as it is, or its
+    /// glow would turn that into light.
     #[test]
-    fn only_limits_the_glow_where_a_filter_takes_light_away() {
+    fn lets_noise_under_black_glow_unless_the_filter_takes_away_or_blinds() {
         for look in Look::ALL {
-            let expected = if look == Look::NightCity { 0.0 } else { f32::NEG_INFINITY };
-            assert_eq!(look.treatment().least_glowing(), expected, "{look:?}");
+            let [rr, rg, rb, gr, gg, gb, br, bg, bb] = look.treatment().filter;
+            // What the three layers take of each primary.
+            let primaries = [[rr, gr, br], [rg, gg, bg], [rb, gb, bb]];
+            let safe = primaries.iter().all(|layers| {
+                layers.iter().all(|&share| share >= 0.0) && layers.iter().any(|&share| share > 0.0)
+            });
+
+            let noise = |x, _| ([if x < EDGE { -0.05 } else { 0.0 }; 3], false);
+            let (picture, _) = spread_in((look, 1.0), SIZE, 0..SIZE[1], 16, 1, noise);
+            for (layer, light) in picture.iter().enumerate() {
+                // In the glow, and out of reach of the scatter.
+                let glow = light[SIZE[1] / 2 * SIZE[0] + EDGE + 20];
+                assert_eq!(glow < 0.0, safe, "{glow} in layer {layer} of {look:?}");
+            }
         }
     }
 

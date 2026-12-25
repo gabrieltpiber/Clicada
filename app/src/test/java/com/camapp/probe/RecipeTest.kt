@@ -37,7 +37,7 @@ class RecipeTest {
 
     @Test fun readsBackEveryRecipeItWrites() {
         val recipes = Look.entries.map { Recipe(it) } +
-            Recipe(Look.NightCity, grain = true, tuned) +
+            Look.entries.map { Recipe.of(it, grain = true, tuned) } +
             Recipe(Look.Daylight, adjustments = Adjustments(stops = .1f + .2f))
         for (recipe in recipes) assertEquals(recipe, Recipe.parse(recipe.format()))
     }
@@ -60,12 +60,25 @@ class RecipeTest {
 
     @Test fun namesJpegsAfterTheLabelOfTheLook() {
         val negative = Negative(File("CAM_1_1.dng"), modified = 1, size = 1)
-        val names = listOf("Neutral", "Tungsten", "Midnight", "Silver", "Cyberpunk", "Daylight")
+        val names = listOf("Neutral", "Tungsten", "Midnight", "Silver", "Cyberpunk", "Daylight", "Ochre",
+            "Three-Strip", "Portrait", "Bleach Bypass", "Lagoon", "Instant", "Super 16", "Black Sun")
         assertEquals(names.map { "CAM_1_1_$it.jpg" }, Look.entries.map { jpegName(negative, Recipe(it)) })
         assertEquals(
             "CAM_1_1_Cyberpunk_Grain_Adjusted.jpg",
             jpegName(negative, Recipe(Look.NightCity, grain = true, tuned)),
         )
+        assertEquals(
+            "CAM_1_1_Black Sun_Grain_Adjusted.jpg",
+            jpegName(negative, Recipe(Look.BlackSun, grain = true, tuned)),
+        )
+    }
+
+    /** Android would replace what shared storage can't have in a name, which ignores case as well. */
+    @Test fun namesJpegsAsAndroidCanStoreThem() {
+        val negative = Negative(File("CAM_1_1.dng"), modified = 1, size = 1)
+        val names = Look.entries.map { jpegName(negative, Recipe.of(it, grain = true, tuned)) }
+        for (name in names) assertTrue(name, Regex("[A-Za-z0-9_-]+( [A-Za-z0-9_-]+)*\\.jpg").matches(name))
+        assertEquals(names.size, names.distinctBy { it.lowercase() }.size)
     }
 
     @Test fun readsGrainOnlyAsItIsWritten() {

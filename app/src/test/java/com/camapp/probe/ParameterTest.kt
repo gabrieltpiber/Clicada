@@ -30,6 +30,7 @@ class ParameterTest {
         val back = Parameter.Balance.set(Adjustments(kelvin = 5000), 3200f, Look.Tungsten)
         assertEquals(4000f, Parameter.Balance.of(back, Look.NightCity))
         assertEquals(5500f, Parameter.Balance.of(back, Look.Daylight))
+        assertEquals(5000f, Parameter.Balance.of(back, Look.Lagoon))
     }
 
     /** Even if it is the balance that another film has of its own. */

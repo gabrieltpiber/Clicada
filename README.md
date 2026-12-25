@@ -8,18 +8,28 @@ Imagine a portrait outside a late-night diner. The light through the window warm
 
 Everything develops on the phone, without an account or an upload. CamApp is an early prototype, and this page describes what it does today.
 
-## Six looks
+## The looks
+
+Each film look is a development recipe. The films all start from the same simulated emulsion and differ in how it takes in light, how lamps glow and how the result is printed. Super 16 also enlarges its grain. **Neutral** uses no film at all.
 
 | Look | What you get |
 | --- | --- |
 | **Tungsten** | Our night film, with warm light and red halos around lamps |
-| **Cyberpunk** | Film with indigo shadows, amber lamps and a wide glow |
-| **Daylight** | Film for the day, with natural colours and hardly any glow |
-| **Midnight** | Film with a cool blue glow |
-| **Silver** | Black and white film |
+| **Cyberpunk** | Indigo shadows, amber lamps and a wide glow |
+| **Daylight** | A film for the day, with natural colours and hardly any glow |
+| **Midnight** | A cool blue glow |
+| **Silver** | Black and white |
 | **Neutral** | A plain render without film |
+| **Ochre** | Golden sand and soft, muted skies |
+| **Three-Strip** | Rich, distinct primary colours |
+| **Portrait** | Gentle highlights and warm skin |
+| **Bleach Bypass** | Muted colour and dense blacks |
+| **Lagoon** | Cyan shadows and warm faces |
+| **Instant** | Soft, warm paper and lifted blacks |
+| **Super 16** | Earthy greens and reds. **Crystal grain** is almost three times as coarse, as on a frame only 12.52 mm wide |
+| **Black Sun** | High-contrast black and white through an orange filter, which darkens blue skies |
 
-The films are our own designs. None copies a film you can buy.
+The recipes are our own designs. The names describe a mood, and none reproduces an exact process or a film you can buy. Black Sun works only with the visible light in your photo, so leaves don’t glow as they would in infrared.
 
 ## From shot to print
 
@@ -33,7 +43,7 @@ The films are our own designs. None copies a film you can buy.
 - **Missing** means CamApp can’t find the original any more, so the photo can’t be developed again or exported as a DNG. If a finished scan is left, you can still open it and save the JPEG.
 - **Delete** asks first, then removes the original and its scan for good. Copies you saved elsewhere stay.
 
-**Choose a film.** Open a photo and pick a look. **Adjust** sets **Exposure**, **Balance**, **Glow** and **Shadows**, and the photo develops again when you let go of the slider. Your adjustments follow you from film to film, but choosing Neutral drops them. Each photo reopens with its last look and adjustments.
+**Choose a film.** Open a photo and pick a look from the row, or tap **All** to see every look with a short description. **Adjust** sets **Exposure**, **Balance**, **Glow** and **Shadows**, and the photo develops again when you let go of the slider. Your adjustments follow you from film to film, but choosing Neutral drops them. Each photo reopens with its last look and adjustments.
 
 **Compare** shows the photo in Neutral until you tap it again. Pinch or double-tap to zoom. The photo keeps its place while you compare, and **Fit** brings all of it back.
 

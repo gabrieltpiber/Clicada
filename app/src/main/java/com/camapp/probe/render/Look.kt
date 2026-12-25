@@ -18,7 +18,15 @@ internal enum class Look(
     Silver(3, kelvin = 3200),
     /** Goes by the name it had at first, as saved recipes have that name in them. */
     NightCity(4, kelvin = 4000, "Cyberpunk"),
-    Daylight(5, kelvin = 5500);
+    Daylight(5, kelvin = 5500),
+    Ochre(6, kelvin = 5500),
+    ThreeStrip(7, kelvin = 5500, "Three-Strip"),
+    Portrait(8, kelvin = 5500),
+    BleachBypass(9, kelvin = 5500, "Bleach Bypass"),
+    Lagoon(10, kelvin = 5000),
+    Instant(11, kelvin = 5500),
+    Super16(12, kelvin = 5000, "Super 16"),
+    BlackSun(13, kelvin = 5500, "Black Sun");
 
     /** What people get to read, also in the file names of JPEGs. */
     val label: String = label ?: name

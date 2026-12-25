@@ -20,7 +20,7 @@ class RegionRenderTest {
     @Test fun showsWhatTheWholeScanHasThere() {
         for (orientation in listOf(1, 6)) {
             val file = write(chart(orientation))
-            for (look in listOf(Look.Neutral, Look.Tungsten, Look.NightCity)) {
+            for (look in Look.entries) {
                 assertRegionsMatch("$look in orientation $orientation", file, look, grain = false)
             }
         }
@@ -45,7 +45,7 @@ class RegionRenderTest {
     @Test fun showsTheCrystalsOfTheWholeScan() {
         for (orientation in listOf(1, 6)) {
             val file = write(sliver(orientation))
-            for (look in listOf(Look.Tungsten, Look.NightCity)) {
+            for (look in listOf(Look.Tungsten, Look.NightCity, Look.BlackSun)) {
                 assertRegionsMatch("Grain of $look in orientation $orientation", file, look, grain = true)
             }
         }

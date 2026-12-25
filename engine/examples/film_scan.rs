@@ -10,9 +10,9 @@
 //! - `stops` of exposure compensation. 0 if skipped.
 //! - `threads` to work on. 1 if skipped.
 //! - `seed` for the crystals. If skipped, the film has no grain.
-//! - `look`: Tungsten, Midnight, Silver, NightCity or Daylight, in upper or lower case. Tungsten if
-//!   skipped. The film ends up in `output-prefix-film.ppm`. With `all`, there is one for every look
-//!   instead, such as `output-prefix-NightCity.ppm`.
+//! - `look`: the name of a [`Look`], such as NightCity, in upper or lower case. Tungsten if skipped.
+//!   The film ends up in `output-prefix-film.ppm`. With `all`, there is one for every look instead,
+//!   such as `output-prefix-NightCity.ppm`.
 //! - `kelvin` that the film is balanced for, from 2000 to 7500. That of the look if skipped.
 //! - `glow` around lamps, from 0 for none to 2 for twice that of the look. 1 if skipped.
 //! - `lift` of the scan in stops, from -2 to 2. 0 if skipped.
@@ -36,8 +36,8 @@ use camapp_engine::grain::Developer;
 use camapp_engine::neutral::{Band, Neutral, Pixel};
 use camapp_engine::stock::N500T;
 
-const USAGE: &str = "film_scan photo.dng output-prefix [stops] [threads] [seed] \
-                     [Tungsten|Midnight|Silver|NightCity|Daylight|all] [kelvin] [glow] [lift]";
+const USAGE: &str = "film_scan photo.dng output-prefix [stops] [threads] [seed] [look|all] \
+                     [kelvin] [glow] [lift]";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
@@ -93,7 +93,8 @@ fn looks(asked_for: &str) -> Result<Vec<(Look, String)>, String> {
     }
     let look =
         Look::ALL.into_iter().find(|look| format!("{look:?}").eq_ignore_ascii_case(asked_for));
-    let look = look.ok_or_else(|| format!("There is no look {asked_for}. {USAGE}"))?;
+    let look =
+        look.ok_or_else(|| format!("There is no look {asked_for}, only {:?}.", Look::ALL))?;
     Ok(vec![(look, "film".into())])
 }
 

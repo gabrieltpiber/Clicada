@@ -64,6 +64,7 @@ pub fn transmittance(emulsion: &Emulsion, stops: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grain::SUPER16_COARSENESS;
     use crate::stock::N500T;
 
     /// Density over the film base, read off the chart of Kodak's 5219 by the grain kernel's fit.
@@ -79,6 +80,24 @@ mod tests {
             }
             let per_decade = (density(4.0) - density(-1.0)) / (5.0 * 2f64.log10());
             assert!((per_decade / slope - 1.0).abs() < 0.05, "{per_decade} instead of {slope}");
+        }
+    }
+
+    /// The print and the preview without grain are set up for the stock as it is, and have to fit the
+    /// coarser grain that a look asks for.
+    #[test]
+    fn darkens_alike_however_coarse_the_grain() {
+        for by in [1.0, 1.7, SUPER16_COARSENESS] {
+            let coarse = N500T.coarser(by);
+            for (layer, coarser) in N500T.layers.iter().zip(&coarse.layers) {
+                for stops in -16..16 {
+                    let stops = f64::from(stops);
+                    let [fine, coarse] = [layer, coarser].map(|layer| transmittance(layer, stops));
+                    // At 1 it is the same stock to the last bit.
+                    let slack = if by == 1.0 { 0.0 } else { 1e-12 };
+                    assert!((fine - coarse).abs() <= slack, "{coarse}, not {fine}, at {stops}");
+                }
+            }
         }
     }
 }
