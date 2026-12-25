@@ -3,9 +3,12 @@ package com.camapp.probe
 import android.content.Context
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraManager
+import android.os.Handler
+import android.os.Looper
 
 /** UI-thread handle. Discard callbacks belonging to a retired surface. */
 internal class CameraConnection {
+    private val ui = Handler(Looper.getMainLooper())
     private var current: CameraSession? = null
 
     fun attach(
@@ -17,17 +20,24 @@ internal class CameraConnection {
         onMessage: (String) -> Unit,
     ) {
         val manager = context.getSystemService(CameraManager::class.java)
-        val ui = context.mainExecutor
         lateinit var session: CameraSession
         session = CameraSession(manager, profile, texture, negatives,
-            { value -> ui.execute { if (current === session) onStatus(value) } },
-            { text -> ui.execute { if (current === session) onMessage(text) } },
+            { value -> ui.post { if (current === session) onStatus(value) } },
+            { text -> ui.post { if (current === session) onMessage(text) } },
         )
         current = session
         cameraQueue.post { session.open() }
     }
 
     fun exposure(index: Int) = current?.let { cameraQueue.post { it.setExposure(index) } }
+
+    /** Calls [onAimed] if the camera takes the tap. */
+    fun meter(point: SensorPoint, onAimed: () -> Unit) {
+        val session = current ?: return
+        cameraQueue.post {
+            session.meter(point) { ui.post { if (current === session) onAimed() } }
+        }
+    }
 
     fun shoot(quadrant: Int) = current?.let { cameraQueue.post { it.shoot(quadrant) } }
 

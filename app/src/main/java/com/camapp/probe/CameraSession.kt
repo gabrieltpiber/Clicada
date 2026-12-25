@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
+import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
@@ -47,6 +48,20 @@ internal class CameraSession(
     private var compensation = 0
     private var closed = false
     private val timeout = Runnable { fail("Camera timed out. Try reopening it.") }
+    private val alarm = object : Alarm {
+        private var task: Runnable? = null
+
+        override fun set(delayMillis: Long, action: () -> Unit) {
+            cancel()
+            task = Runnable { guarded { action() } }.also { cameraQueue.postDelayed(it, delayMillis) }
+        }
+
+        override fun cancel() {
+            task?.let { cameraQueue.removeCallbacks(it) }
+            task = null
+        }
+    }
+    private val focus = TapFocus(alarm, ::aim)
 
     @SuppressLint("MissingPermission")
     fun open() = guarded {
@@ -109,28 +124,81 @@ internal class CameraSession(
         if (index == compensation) return@guarded
         compensation = index.coerceIn(profile.exposureRange)
         updatePreview()
+        focus.hold()
+    }
+
+    /** Calls [onAimed] once the camera is aimed at [point]. A tap it can't follow now is ignored. */
+    fun meter(point: SensorPoint, onAimed: () -> Unit) = guarded {
+        if (session != null && profile.tap != null && focus.tap(point)) onAimed()
     }
 
     private fun updatePreview() {
         val stream = session ?: return
-        val request = stream.device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-        request.addTarget(preview)
-        request.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensation)
-        stream.setRepeatingRequest(request.build(), null, cameraQueue)
+        val tap = profile.tap
+        val point = focus.target
+        val progress = if (tap == null || point == null) null else object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, data: TotalCaptureResult) = guarded {
+                focus.frame(point, tap.settled(data[CaptureResult.CONTROL_AF_STATE], data[CaptureResult.CONTROL_AE_STATE]))
+            }
+        }
+        stream.setRepeatingRequest(previewRequest(stream), progress, cameraQueue)
+    }
+
+    private fun previewRequest(
+        stream: CameraCaptureSession,
+        trigger: Int = CaptureRequest.CONTROL_AF_TRIGGER_IDLE,
+    ) = stream.device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+        addTarget(preview)
+        set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensation)
+        set(CaptureRequest.CONTROL_AF_TRIGGER, trigger)
+        aimAtTarget()
+    }.build()
+
+    /** Without a target the template's own settings stay: continuous focus, and exposure for the whole frame. */
+    private fun CaptureRequest.Builder.aimAtTarget() {
+        val tap = profile.tap ?: return
+        val point = focus.target ?: return
+        val area = tap.area(point, profile.preview.width, profile.preview.height)
+        val regions = arrayOf(MeteringRectangle(area.x, area.y, area.width, area.height, MeteringRectangle.METERING_WEIGHT_MAX))
+        if (tap.focus) {
+            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+            set(CaptureRequest.CONTROL_AF_REGIONS, regions)
+        }
+        if (tap.expose) set(CaptureRequest.CONTROL_AE_REGIONS, regions)
+    }
+
+    private fun aim() {
+        // First, so that no frame in continuous focus follows the trigger and ends the scan.
+        updatePreview()
+        val stream = session ?: return
+        val point = focus.target ?: return
+        val focuses = profile.tap?.focus == true
+        // A scan already under way ignores a new trigger until it is cancelled.
+        if (focuses) stream.capture(previewRequest(stream, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL), null, cameraQueue)
+        val trigger = if (focuses) CaptureRequest.CONTROL_AF_TRIGGER_START else CaptureRequest.CONTROL_AF_TRIGGER_IDLE
+        stream.capture(previewRequest(stream, trigger), object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, data: TotalCaptureResult) =
+                focus.started(point)
+        }, cameraQueue)
     }
 
     fun shoot(quadrant: Int) = guarded {
-        val device = camera ?: return@guarded
-        val stream = session ?: return@guarded
-        val target = reader?.surface ?: return@guarded
-        if (pending != null || writing) return@guarded
+        if (session == null || reader == null || focus.shooting || writing) return@guarded
         if (!negatives.hasRoom(requireNotNull(profile.raw))) {
             message("Not enough space to save a DNG.")
             return@guarded
         }
         val rotation = captureRotation(profile.orientation, quadrant)
-        val request = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+        status(CameraStatus.Capturing)
+        focus.shoot { capture(rotation) }
+    }
+
+    private fun capture(rotation: Int) {
+        val stream = checkNotNull(session)
+        val target = checkNotNull(reader).surface
+        val request = stream.device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
             addTarget(target)
+            aimAtTarget()
             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensation)
             set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
@@ -139,7 +207,6 @@ internal class CameraSession(
                 set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON)
             }
         }.build()
-        status(CameraStatus.Capturing)
         val shot = Shot<Image, TotalCaptureResult>(
             { frame, result -> write(frame, result, rotation) },
             { fail("The image and exposure timestamps did not match.") },
@@ -197,6 +264,7 @@ internal class CameraSession(
                 status(CameraStatus.Streaming)
             }
         }
+        focus.shot()
     }
 
     private inline fun guarded(action: () -> Unit) {
@@ -218,6 +286,7 @@ internal class CameraSession(
         if (closed) return
         closed = true
         cameraQueue.removeCallbacks(timeout)
+        alarm.cancel()
         pending?.cancel()
         pending = null
         session?.close()
