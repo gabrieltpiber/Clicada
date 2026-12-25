@@ -165,15 +165,15 @@ internal fun ZoomablePhoto(photo: ImageBitmap, description: String, zoom: Zoom, 
 
 /**
  * Says what is on screen and what is on its way, beside the photo rather than over it. [compared] is
- * the film that the photo is compared with, if any. There is always room for the longest words, so the
- * photo stays put when they change. Only very large text goes without, as the controls then take all
- * the height they can get anyway.
+ * the film that the photo is compared with, if any. Without [compare] it can't be. There is always room
+ * for the longest words, so the photo stays put when they change. Only very large text goes without, as
+ * the controls then take all the height they can get anyway.
  */
 @Composable
 internal fun PhotoCaption(
     frame: Frame,
     compared: Recipe?,
-    compare: () -> Unit,
+    compare: (() -> Unit)?,
     zoom: Zoom,
 ) {
     val (title, detail) = caption(frame, compared)
@@ -209,7 +209,11 @@ internal fun PhotoCaption(
                     label = { Text("Fit", Modifier.semantics { contentDescription = "Show the whole photo" }) },
                 )
             }
-            CompareChip(compared != null, enabled = compared != null || frame.recipe.film, compare)
+            CompareChip(
+                compared != null,
+                enabled = compare != null && (compared != null || frame.recipe.film),
+                compare = { compare?.invoke() },
+            )
         }
     }
     Box(Modifier.fillMaxWidth()) {

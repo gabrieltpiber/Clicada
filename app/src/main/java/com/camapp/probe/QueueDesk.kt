@@ -1,0 +1,197 @@
+package com.camapp.probe
+
+import android.database.sqlite.SQLiteException
+import com.camapp.probe.queue.CachedScan
+import com.camapp.probe.queue.FrameQueue
+import com.camapp.probe.queue.QueueFrame
+import com.camapp.probe.resources.Phone
+import com.camapp.probe.resources.ResourceGate
+import com.camapp.probe.resources.ResourceState
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.retryWhen
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+private const val WATCH_RETRY_MILLIS = 2_000L
+
+/**
+ * One change at a time, so that the queue ends up with the last recipe of a photo. Shared by the whole
+ * process, as a change can outlive its darkroom, and the next one has to read what it wrote.
+ */
+private val recipeChanges = Mutex()
+
+/**
+ * The darkroom's side of the [queue]: keeps its worker running and speaks of originals instead of
+ * numbers. Works in [scope], which has to be on the main thread. New originals go through [intake],
+ * which outlives this. What storage gets in the way of, and nothing else tells the user, goes to
+ * [onTrouble].
+ */
+internal class QueueDesk(
+    private val queue: FrameQueue,
+    private val intake: Intake,
+    phone: Phone,
+    private val scope: CoroutineScope,
+    render: suspend (File, Recipe) -> ByteArray,
+    private val onTrouble: (String) -> Unit,
+) : AutoCloseable {
+    private val gate = ResourceGate(phone)
+    private val editorOpen = MutableStateFlow(false)
+    private val worker = DevelopmentWorker(queue, gate, editorOpen) { frame ->
+        val recipe = requireNotNull(Recipe.parse(frame.recipe)) { "CamApp no longer knows the look of this photo." }
+        render(frame.original, recipe)
+    }
+
+    /** The strip, newest first, or null until it has been read. */
+    val frames: StateFlow<List<QueueFrame>?> =
+        queue.frames.untilStorageWorks().stateIn(scope, SharingStarted.Eagerly, null)
+    val paused: StateFlow<Boolean> =
+        queue.paused.untilStorageWorks().stateIn(scope, SharingStarted.Eagerly, false)
+    val resources: StateFlow<ResourceState> = gate.state
+    val problem: StateFlow<QueueProblem?> = worker.problem
+
+    /** See [Intake.waiting]. */
+    val waitingToJoin: StateFlow<Set<File>> get() = intake.waiting
+
+    init {
+        scope.launch { worker.run() }
+    }
+
+    fun setVisible(visible: Boolean) {
+        gate.setVisible(visible)
+        if (visible) intake.retry()
+    }
+
+    fun checkResources() {
+        gate.refresh()
+    }
+
+    /** The queue holds still while a photo is open, as that one renders too. */
+    fun setEditing(editing: Boolean) {
+        editorOpen.value = editing
+    }
+
+    fun setPaused(paused: Boolean) = change { queue.setPaused(paused) }
+
+    fun retry() = worker.retry()
+
+    /** Develops a failed frame again, with the recipe it has or else the default one. */
+    fun retryFrame(number: Long) = change {
+        queue.frames.first().find { it.number == number }?.let {
+            queue.develop(number, (Recipe.parse(it.recipe) ?: Recipe()).format())
+        }
+    }
+
+    /** See [Intake.add]. Can be called from any thread, even after the darkroom closed. */
+    fun enlistLater(original: File) = intake.add(original)
+
+    /** See [Intake.enlist]. */
+    suspend fun enlist(original: File): Boolean = intake.enlist(original)
+
+    /** The frame of [original] as the queue has it now, as [frames] may lag behind. Null if storage fails. */
+    suspend fun find(original: File): QueueFrame? = unlessStorageFails { queue.find(original) }
+
+    /** The recipe to open [original] with, or null if it has none that still makes sense. */
+    suspend fun recipeOf(original: File): Recipe? = recipeChanges.withLock {
+        // If storage fails, what was read last beats starting over with the default.
+        val frame = find(original) ?: frames.value?.find { it.original == original }
+        frame?.let { Recipe.parse(it.recipe) }
+    }
+
+    /** Has the queue develop [original] with [recipe] from now on. Returns false if storage fails. */
+    suspend fun setRecipe(original: File, recipe: Recipe): Boolean = recipeChanges.withLock {
+        // Off the main thread between the two steps too. Only once locked, or calls could overtake each other.
+        withContext(Dispatchers.IO) {
+            unlessStorageFails {
+                queue.find(original)?.let { queue.develop(it.number, recipe.format()) }
+                true
+            } ?: false
+        }
+    }
+
+    /**
+     * The scan that the queue has already made of [original] with [recipe]. If that turns out to be
+     * damaged, the queue makes another one later.
+     */
+    suspend fun cachedScan(original: File, recipe: Recipe): Scan.Ready? = unlessStorageFails {
+        val wanted = recipe.format()
+        val number = queue.find(original)?.number ?: return null
+        var damaged: CachedScan? = null
+        val ready = queue.withScan(number) { scan ->
+            try {
+                if (scan.recipe == wanted) decodeScan(recipe, scan.jpeg.readBytes()) else null
+            } catch (_: IOException) { // Including what ImageDecoder throws.
+                damaged = scan
+                null
+            }
+        }
+        damaged?.let { queue.invalidateScan(number, it) }
+        ready
+    }
+
+    /** Lends [original] to [read], and [delete] waits for that. Returns null if the original is gone. */
+    suspend fun <T : Any> withOriginal(original: File, read: suspend (File) -> T): T? {
+        if (!original.isFile) return null
+        return keeping(original, unguarded = { read(original) }) { queue.withOriginal(it.number, read) }
+    }
+
+    /**
+     * Has [delete] wait until [use] is done with a photo that is already in memory. Returns null
+     * without calling it if the photo has been deleted.
+     */
+    suspend fun <T : Any> holding(original: File, use: suspend () -> T): T? =
+        keeping(original, unguarded = use) { frame -> queue.withFrame(frame.number) { use() } }
+
+    /**
+     * Calls [guarded] with the frame of [original], or returns null if there is none any more. Only if
+     * storage keeps the queue from telling, [unguarded] lets the user rescue a copy all the same.
+     */
+    private suspend fun <T : Any> keeping(
+        original: File,
+        unguarded: suspend () -> T,
+        guarded: suspend (QueueFrame) -> T?,
+    ): T? {
+        val answer = unlessStorageFails { Answer(queue.find(original)) } ?: return unguarded()
+        return answer.frame?.let { guarded(it) }
+    }
+
+    /** See [FrameQueue.delete]. */
+    suspend fun delete(number: Long) = queue.delete(number)
+
+    override fun close() = gate.close()
+
+    private fun change(action: suspend () -> Unit) {
+        scope.launch {
+            unlessStorageFails { action() } ?: onTrouble("CamApp couldn't update its photos. Check free storage and try again.")
+        }
+    }
+}
+
+/** What a queue with working storage says. Without a [frame], the photo was deleted or is about to be. */
+private class Answer(val frame: QueueFrame?)
+
+private fun <T> Flow<T>.untilStorageWorks(): Flow<T> = retryWhen { cause, _ ->
+    val storage = cause is IOException || cause is SQLiteException
+    if (storage) delay(WATCH_RETRY_MILLIS)
+    storage
+}
+
+/** Null if a storage error got in the way of [action]. */
+internal inline fun <T> unlessStorageFails(action: () -> T): T? = try {
+    action()
+} catch (_: IOException) {
+    null
+} catch (_: SQLiteException) {
+    null
+}

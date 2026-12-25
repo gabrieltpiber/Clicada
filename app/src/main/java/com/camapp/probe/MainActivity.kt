@@ -2,6 +2,7 @@ package com.camapp.probe
 
 import android.Manifest.permission.CAMERA
 import android.content.pm.PackageManager.PERMISSION_GRANTED
+import android.content.res.Configuration.ORIENTATION_LANDSCAPE
 import android.hardware.camera2.CameraManager
 import android.os.Bundle
 import android.view.OrientationEventListener
@@ -22,8 +23,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.*
@@ -38,6 +41,8 @@ private val colors = darkColorScheme(
     surfaceContainerHigh = Color(0xFF1F2123),
     outline = Color(0xFF8A8783), outlineVariant = Color(0xFF626468),
 )
+
+private const val IMPORT_HINT = "You can still import a DNG from this phone. The darkroom doesn't need the camera."
 
 /** What a tap on the preview does, or null if this camera ignores taps. */
 private val CameraProfile.tapAction: String?
@@ -60,6 +65,23 @@ class MainActivity : ComponentActivity() {
                 quadrant = stableQuadrant(angle, quadrant)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        darkroom.setVisible(true)
+    }
+
+    override fun onStop() {
+        // A rotation would restart the render, and the wait for the phone to cool.
+        if (!isChangingConfigurations) darkroom.setVisible(false)
+        super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        thumbnails.clear()
+        darkroom.onMemoryPressure()
     }
 
     override fun onResume() {
@@ -101,12 +123,19 @@ class MainActivity : ComponentActivity() {
         var inDarkroom by rememberSaveable { mutableStateOf(false) }
         var info by rememberSaveable { mutableStateOf(false) }
         var attempt by remember { mutableIntStateOf(0) }
-        val active = resumed && allowed && !inDarkroom
+        val phone by darkroom.resources.collectAsState()
+        val frames by darkroom.queueFrames.collectAsState()
+        var hold by rememberSaveable { mutableStateOf(CameraHold.Open.next(phone, shooting = false)) }
+        val active = resumed && allowed && !inDarkroom && hold == CameraHold.Open
         var status by remember(active, attempt) { mutableStateOf<CameraStatus>(CameraStatus.Opening) }
         var profile by remember(allowed, attempt) { mutableStateOf<CameraProfile?>(null) }
+        // Unlike the status, this outlasts a visit to the darkroom, as the camera isn't read again after it.
+        var unreadable by remember(allowed, attempt) { mutableStateOf<String?>(null) }
         var last by remember(active, attempt) { mutableStateOf<String?>(null) }
         var ev by remember(active, attempt) { mutableIntStateOf(0) }
         val connection = remember(active, attempt) { CameraConnection() }
+        val shooting = status == CameraStatus.Capturing || status == CameraStatus.Writing
+        LaunchedEffect(phone, shooting) { hold = hold.next(phone, shooting) }
         LaunchedEffect(allowed, attempt) {
             if (!allowed) return@LaunchedEffect
             try {
@@ -115,7 +144,7 @@ class MainActivity : ComponentActivity() {
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                status = CameraStatus.Error(e.message ?: "Cannot read camera capabilities.")
+                unreadable = e.message ?: "Cannot read camera capabilities."
             }
         }
 
@@ -123,31 +152,35 @@ class MainActivity : ComponentActivity() {
             Darkroom(darkroom) { inDarkroom = false }
             return
         }
-        Column(Modifier.safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        CameraLayout(header = {
             ScreenHeader("CamApp") {
                 TextButton({ info = true }, enabled = allowed && profile != null) { Text("Sensor") }
-                TextButton({ inDarkroom = true }, enabled = status != CameraStatus.Capturing && status != CameraStatus.Writing) {
-                    Text("Darkroom")
-                }
+                TextButton({ inDarkroom = true }, enabled = !shooting) { Text("Darkroom") }
             }
-            Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black), Alignment.Center) {
+        }, viewfinder = { modifier ->
+            Box(modifier.background(Color.Black), Alignment.Center) {
                 val camera = profile
-                val failure = status as? CameraStatus.Error
+                val failure = unreadable ?: (status as? CameraStatus.Error)?.message
                 when {
                     !allowed -> CameraPrompt(denied,
                         { permission.launch(CAMERA) },
                         { startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             "package:$packageName".toUri())) },
                         { inDarkroom = true })
-                    failure != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(failure.message, Modifier.padding(16.dp))
-                        Button({ attempt++ }) { Text("Reopen camera") }
-                    }
+                    hold == CameraHold.Cooling -> CameraNotice("Camera cooling down.",
+                        "You can reopen it once your phone has cooled. Your photos are still in the darkroom.",
+                        reopen = null, darkroom = { inDarkroom = true })
+                    hold == CameraHold.ReadyToReopen -> CameraNotice("Camera cooled down.",
+                        "You can take photos again.",
+                        reopen = { hold = hold.reopen() }, darkroom = { inDarkroom = true })
+                    failure != null -> CameraNotice(failure, IMPORT_HINT,
+                        reopen = { attempt++ }, darkroom = { inDarkroom = true })
                     active && camera != null -> key(camera, attempt) {
                         AndroidView(factory = { context ->
                             Viewfinder(context, camera, { texture ->
                                 connection.attach(context, camera, texture, darkroom.negatives,
-                                    onStatus = { status = it }, onMessage = { last = it })
+                                    onStatus = { status = it }, onMessage = { last = it },
+                                    onSaved = darkroom::registerCapture)
                             }, connection::detach, connection::meter).apply {
                                 // Some cameras can do only one of the two at a point.
                                 camera.tapAction?.let {
@@ -162,9 +195,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            if (allowed) {
+        }, controls = {
+            FilmStrip(frames.orEmpty(), enabled = !shooting) {
+                darkroom.open(it)
+                inDarkroom = true
+            }
+            if (allowed && hold == CameraHold.Open) {
                 val raw = profile?.raw
-                val message = when (status) {
+                val message = if (unreadable != null) "Camera unavailable" else when (status) {
                     CameraStatus.Opening -> "Opening camera…"
                     CameraStatus.Capturing -> "Capturing…"
                     CameraStatus.Writing -> "Saving original…"
@@ -173,16 +211,22 @@ class MainActivity : ComponentActivity() {
                         else last ?: "Ready to shoot   ·   ${profile?.tapAction?.let { "Tap to $it" } ?: "DNG"}"
                 }
                 Text(message, Modifier.padding(6.dp), fontSize = 13.sp)
-                val enabled = active && raw != null && status == CameraStatus.Streaming
                 val current = profile
+                if (current != null && raw == null) {
+                    Text(IMPORT_HINT, Modifier.padding(horizontal = 16.dp), fontSize = 13.sp,
+                        textAlign = TextAlign.Center)
+                    OutlinedButton({ inDarkroom = true }) { Text("Open darkroom") }
+                }
+                val enabled = active && raw != null && status == CameraStatus.Streaming && phone.canUseCamera
                 if (current != null && current.exposureStep > 0 && current.exposureRange != 0..0) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton({ ev-- }, enabled = enabled && ev > current.exposureRange.first,
                             modifier = Modifier.semantics { contentDescription = "Decrease exposure" }) { Text("−") }
-                        TextButton({ ev = 0 }, enabled = enabled,
-                            modifier = Modifier.semantics { contentDescription = "Reset exposure" }) {
-                            Text("EV %+.1f".format(ev * current.exposureStep))
-                        }
+                        val value = "EV %+.1f".format(ev * current.exposureStep)
+                        TextButton({ ev = 0 }, enabled = enabled, modifier = Modifier.semantics {
+                            contentDescription = "Reset exposure"
+                            stateDescription = value
+                        }) { Text(value) }
                         TextButton({ ev++ }, enabled = enabled && ev < current.exposureRange.last,
                             modifier = Modifier.semantics { contentDescription = "Increase exposure" }) { Text("+") }
                     }
@@ -196,8 +240,47 @@ class MainActivity : ComponentActivity() {
                     .semantics { contentDescription = "Capture RAW photo" }
                     .padding(6.dp).background(if (enabled) Color.White else Color.DarkGray, CircleShape))
             }
-        }
+        })
         if (info) SensorDialog(profile) { info = false }
+    }
+}
+
+/**
+ * The picture above its controls, or beside them where there is little height to share. Large text
+ * makes the controls scroll instead of squeezing out the picture.
+ */
+@Composable
+private fun CameraLayout(
+    header: @Composable () -> Unit,
+    viewfinder: @Composable (Modifier) -> Unit,
+    controls: @Composable ColumnScope.() -> Unit,
+) = Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+    header()
+    if (LocalConfiguration.current.orientation == ORIENTATION_LANDSCAPE) {
+        Row(Modifier.weight(1f)) {
+            viewfinder(Modifier.weight(1f).fillMaxHeight())
+            Column(Modifier.width(280.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
+                Arrangement.Center, Alignment.CenterHorizontally, controls)
+        }
+    } else {
+        viewfinder(Modifier.weight(1f).fillMaxWidth())
+        val tallest = LocalConfiguration.current.screenHeightDp.dp * .5f
+        Column(Modifier.fillMaxWidth().heightIn(max = tallest).verticalScroll(rememberScrollState())
+            .padding(top = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, content = controls)
+    }
+}
+
+/** Why there is no picture. The darkroom is always there, but [reopen] only once that can work. */
+@Composable
+private fun CameraNotice(title: String, detail: String, reopen: (() -> Unit)?, darkroom: () -> Unit) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(title, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 20.sp,
+            textAlign = TextAlign.Center)
+        Text(detail, Modifier.padding(top = 8.dp), textAlign = TextAlign.Center)
+        if (reopen != null) Button(reopen, Modifier.padding(top = 16.dp)) { Text("Reopen camera") }
+        OutlinedButton(darkroom, Modifier.padding(top = 8.dp)) { Text("Open darkroom") }
     }
 }
 

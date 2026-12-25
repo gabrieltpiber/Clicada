@@ -1,43 +1,22 @@
 package com.camapp.probe
 
-import com.camapp.probe.Negatives.Negative
+import com.camapp.probe.queue.OldRecipes
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 /**
- * Remembers how each negative was last developed, in small files of its own. The negatives
- * themselves are never touched. Reads and writes the disk, one call at a time.
+ * How each negative was last developed, as versions without a queue kept it: in small files of its
+ * own. The queue takes them over when it first sees a negative, and nothing writes them any more.
  */
-internal class Recipes(private val directory: File) {
-    /** Null if nothing was saved for [negative], or nothing that can still be read. */
-    fun find(negative: Negative): Recipe? = try {
-        Recipe.parse(fileOf(negative).readText())
+internal class Recipes(private val directory: File) : OldRecipes {
+    /** Null if nothing was saved for [original], or nothing that can still be read. */
+    override fun find(original: File): String? = try {
+        Recipe.parse(File(directory, "${original.nameWithoutExtension}.recipe").readText())?.format()
     } catch (_: IOException) {
         null
     }
 
-    /**
-     * Replaces what was saved for [negative], or fails with an IOException and leaves it as it was.
-     * Grain is left out. It can take minutes, so a photo should never start on it just by being opened.
-     */
-    fun save(negative: Negative, recipe: Recipe) {
-        Files.createDirectories(directory.toPath())
-        val target = fileOf(negative)
-        val temporary = File(directory, "${target.name}.part")
-        try {
-            FileOutputStream(temporary).use { stream ->
-                stream.write(recipe.copy(grain = false).format().toByteArray())
-                stream.fd.sync()
-            }
-            Files.move(temporary.toPath(), target.toPath(), REPLACE_EXISTING, ATOMIC_MOVE)
-        } finally {
-            temporary.delete() // Only still there after a failure.
-        }
+    override fun clear() {
+        directory.deleteRecursively()
     }
-
-    private fun fileOf(negative: Negative) = File(directory, "${negative.file.nameWithoutExtension}.recipe")
 }
