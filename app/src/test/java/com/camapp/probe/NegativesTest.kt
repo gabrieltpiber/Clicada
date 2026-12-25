@@ -1,7 +1,5 @@
 package com.camapp.probe
 
-import com.camapp.probe.raw.BayerDng
-import com.camapp.probe.raw.TestDng
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -11,11 +9,13 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+/** Judging a file takes the engine, which only runs on Android. Here [verdict] stands in for it. */
 class NegativesTest {
     @get:Rule val folder = TemporaryFolder()
 
-    private val negatives by lazy { Negatives(folder.root) }
-    private val dng = TestDng().encode { x, y -> x * 40 + y }
+    private var verdict: (File) -> Unit = {}
+    private val negatives by lazy { Negatives(folder.root) { verdict(it) } }
+    private val dng = ByteArray(5000) { (it * 7).toByte() }
 
     @Test fun keepsEveryByteOfAnImport() {
         val saved = negatives.admit(dng.inputStream())
@@ -35,53 +35,43 @@ class NegativesTest {
         assertEquals(2, negatives.list().size)
     }
 
-    @Test fun refusesUnreadableFilesWithoutTrace() {
-        val inputs = mapOf(
-            "empty" to ByteArray(0),
-            "a JPEG" to byteArrayOf(-1, -40, -1, -32) + ByteArray(5000),
-            "cut short" to dng.copyOf(dng.size - 1),
-        )
-        for ((name, bytes) in inputs) {
-            assertThrows(name, IllegalArgumentException::class.java) { negatives.admit(bytes.inputStream()) }
-            assertEquals(name, emptyList<String>(), files())
+    @Test fun judgesTheWholeFileBeforeItBecomesAnOriginal() {
+        var judged = emptyList<String>()
+        verdict = { file ->
+            assertArrayEquals(dng, file.readBytes())
+            judged = files()
+        }
+
+        val saved = negatives.admit(dng.inputStream())
+
+        assertEquals(listOf("${saved.nameWithoutExtension}.part"), judged)
+        assertEquals(listOf(saved.name), files())
+    }
+
+    @Test fun dropsWhateverIsRefused() {
+        val refusals = listOf(IllegalArgumentException("This isn't a DNG file."), IOException("unplugged"), OutOfMemoryError())
+        for (refusal in refusals) {
+            verdict = { throw refusal }
+
+            assertSame(refusal, assertThrows(refusal.javaClass) { negatives.admit(dng.inputStream()) })
+            assertEquals(emptyList<String>(), files())
         }
     }
 
-    /** Each would import fine and then fail, or come out black or white, every time it is opened. */
-    @Test fun refusesColourThatCannotBeDeveloped() {
-        val diagonal = { top: Int, bottom: Int -> Array(9) { if (it % 4 == 0) top to bottom else 0 to 1 } }
-        val edits = mapOf<String, TestDng.() -> Unit>(
-            "no white" to { shot[50964] = signedRationals(*Array(9) { 0 to 1 }) },
-            "negative white" to { shot[50964] = signedRationals(*diagonal(-1, 1)) },
-            // The row adds up to 1 exactly, but to 0 in the renderer's precision.
-            "white lost to rounding" to {
-                val rows = diagonal(1, 1)
-                rows[0] = Int.MAX_VALUE to 1
-                rows[1] = 1 - Int.MAX_VALUE to 1
-                shot[50964] = signedRationals(*rows)
-            },
-            "exposure beyond a float" to { shot[50730] = signedRationals(200 to 1) },
-            "exposure that leaves black" to { shot[50730] = signedRationals(-200 to 1) },
-            "undefined exposure" to { shot[50730] = signedRationals(0 to 0) },
-            "zero calibration" to { shot[50723] = signedRationals(*diagonal(0, 1)) },
-            "negative calibration" to { shot[50723] = signedRationals(*diagonal(-1, 1)) },
-            "infinite calibration" to { shot[50723] = signedRationals(*diagonal(1, 0)) },
-            "zero analog balance" to { shot[50727] = rationals(1 to 1, 0 to 1, 1 to 1) },
-        )
-        for ((name, edit) in edits) {
-            val bytes = TestDng().apply(edit).encode()
-            assertThrows(name, IllegalArgumentException::class.java) { negatives.admit(bytes.inputStream()) }
-            assertEquals(name, emptyList<String>(), files())
-        }
+    @Test fun dropsAnEmptyFile() {
+        assertThrows(IllegalStateException::class.java) { negatives.admit(ByteArray(0).inputStream()) }
+
+        assertEquals(emptyList<String>(), files())
     }
 
     @Test fun stopsCopyingAtTheLimit() {
         val endless = Endless()
+        verdict = { fail("Judged a file that was cut off") }
 
         val refusal = assertThrows(IllegalArgumentException::class.java) { negatives.admit(endless) }
 
         assertTrue(refusal.message, "96 MiB" in refusal.message.orEmpty())
-        assertTrue("Read ${endless.served} bytes", endless.served < BayerDng.MAX_BYTES + (1 shl 20))
+        assertTrue("Read ${endless.served} bytes", endless.served < (97L shl 20))
         assertEquals(emptyList<String>(), files())
     }
 

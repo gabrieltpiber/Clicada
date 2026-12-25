@@ -1,0 +1,22 @@
+[package]
+name = "camapp-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "CamApp's photographic engine"
+publish = false
+
+# The Android side. It stays a crate of its own so that nothing here needs a phone or unsafe code.
+[workspace]
+members = ["android"]
+
+# The mutation tests develop thousands of damaged files.
+[profile.test]
+opt-level = 3
+
+# The Android side turns panics into exceptions.
+[profile.release]
+panic = "unwind"
+
+[lints.rust]
+unsafe_code = "forbid"
