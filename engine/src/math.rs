@@ -3,8 +3,14 @@
 use std::f64::consts::{LN_2, SQRT_2};
 
 /// `e^x` from basic IEEE arithmetic only, because the system `exp` differs between platforms.
-/// Relative error stays below 1e-11 for `|x| <= 700`.
+/// Relative error stays below 4e-12.
+///
+/// # Panics
+///
+/// If `|x|` is over 700, near the end of the range of an `f64`. The arguments come from the
+/// constants of a film stock and a limited exposure, so getting here is a mistake in our own code.
 pub fn exp(x: f64) -> f64 {
+    assert!(x.abs() <= 700.0, "e^{x} is out of range");
     const HALVINGS: i32 = 12;
     let small = x / f64::from(1 << HALVINGS);
     let mut term = 1.0;
@@ -57,7 +63,13 @@ mod tests {
     fn matches_the_system_exponential() {
         for step in -7000..=7000 {
             let x = f64::from(step) / 10.0;
-            assert!((exp(x) / x.exp() - 1.0).abs() < 1e-11, "{x}");
+            assert!((exp(x) / x.exp() - 1.0).abs() < 4e-12, "e^{x}");
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn refuses_what_would_round_to_zero() {
+        exp(-700.1);
     }
 }

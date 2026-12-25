@@ -1,14 +1,11 @@
-//! Film stocks as crystal populations.
-//!
-//! A copy of the grain kernel's own `grain/stock.rs`, which is not on this branch. Once the two meet,
-//! this file goes and [`Average`](super::Average) and [`Print`](super::Print) read the kernel's.
+//! Film stocks as crystal populations. The grain develops them, and the print is set up for them.
 
-use super::math::exp;
+use crate::math::exp;
 
 /// Slabs in each crystal class of a layer, fastest first: 16 in all.
 pub const SLABS: [usize; 3] = [2, 4, 10];
 
-/// A film stock: one emulsion for each colour layer: red, green and blue.
+/// A film stock: one emulsion for each colour layer, in [`Layer`](crate::grain::Layer) order.
 #[derive(Clone, Copy, Debug)]
 pub struct Stock {
     pub layers: [Emulsion; 3],

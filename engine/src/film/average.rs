@@ -5,11 +5,11 @@ use std::f64::consts::{LN_10, PI};
 use std::iter;
 
 use super::latent::{Latent, stops};
-use super::math::exp;
-use super::stock::{Emulsion, SLABS, Stock};
 use super::{CLEAR, Develop};
 use crate::dng::Area;
 use crate::error::{Result, collect};
+use crate::math::exp;
+use crate::stock::{Emulsion, SLABS, Stock};
 
 /// The average of a stock's grain.
 pub struct Average {
@@ -29,7 +29,7 @@ impl Average {
 }
 
 impl Develop for Average {
-    fn margin(&self) -> usize {
+    fn margin(&self, _frame: Area) -> usize {
         0
     }
 
@@ -64,7 +64,7 @@ pub fn transmittance(emulsion: &Emulsion, stops: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::film::stock::N500T;
+    use crate::stock::N500T;
 
     /// Density over the film base, read off the chart of Kodak's 5219 by the grain kernel's fit.
     #[test]

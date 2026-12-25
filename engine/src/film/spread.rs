@@ -9,14 +9,12 @@ use super::exposure::limit_purity;
 use super::halation::{Glow, Halation};
 use super::lamps::{LampRecord, Lamps};
 use super::latent;
-use super::math::log2;
 use super::rows::{Ring, mirror, mirrored};
 use super::scatter::{MAX_REACH, Scatter};
 use crate::dng::Area;
 use crate::error::{Result, zeroed};
-
-/// Long side of the virtual film in micrometres.
-const FILM_LENGTH: f64 = 36_000.0;
+use crate::grain::FILM_LENGTH;
+use crate::math::log2;
 
 /// How light spreads over one frame.
 pub struct Optics {
@@ -30,7 +28,7 @@ pub struct Optics {
 
 impl Optics {
     pub fn new(width: usize, height: usize) -> Result<Self> {
-        let pitch = FILM_LENGTH / width.max(height) as f64;
+        let pitch = f64::from(FILM_LENGTH) / width.max(height) as f64;
         let halation = Halation::new(width, height, pitch)?;
         Ok(Self { width, height, pitch, scatter: Scatter::new(pitch), halation })
     }

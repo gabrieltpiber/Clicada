@@ -4,9 +4,10 @@ use std::cell::Cell;
 use std::{panic, result};
 
 use camapp_engine::dng::Area;
-use camapp_engine::film::stock::N500T;
 use camapp_engine::film::{Average, CLEAR, Cut, Develop, Film, LampRecord, Latent, Print};
+use camapp_engine::grain::Developer;
 use camapp_engine::neutral::Neutral;
+use camapp_engine::stock::N500T;
 use camapp_engine::{Error, Result};
 
 use crate::file::*;
@@ -54,7 +55,7 @@ fn noise(x: usize, y: usize) -> u16 {
 struct Recorder([Vec<u16>; 3]);
 
 impl Develop for Recorder {
-    fn margin(&self) -> usize {
+    fn margin(&self, _frame: Area) -> usize {
         0
     }
 
@@ -81,7 +82,7 @@ struct Neighbours {
 }
 
 impl Develop for Neighbours {
-    fn margin(&self) -> usize {
+    fn margin(&self, _frame: Area) -> usize {
         self.margin
     }
 
@@ -114,6 +115,31 @@ impl Develop for Neighbours {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+/// Tells when the grain is being developed. It still says so after a failure.
+struct Watched<'a, 'g> {
+    developer: &'a mut Developer<'g>,
+    inside: &'a Cell<bool>,
+}
+
+impl Develop for Watched<'_, '_> {
+    fn margin(&self, frame: Area) -> usize {
+        self.developer.margin(frame)
+    }
+
+    fn develop<E>(
+        &mut self,
+        latent: &Latent,
+        area: Area,
+        sums: [&mut [u32]; 3],
+        check_active: impl FnMut() -> result::Result<(), E>,
+    ) -> result::Result<(), E> {
+        self.inside.set(true);
+        Develop::develop(self.developer, latent, area, sums, check_active)?;
+        self.inside.set(false);
         Ok(())
     }
 }
@@ -264,6 +290,84 @@ fn develops_the_same_pixels_however_the_frame_is_cut() {
     }
 }
 
+/// All of test T8 of the design, on a strip as long as a real frame. Small frames would put
+/// thousands of crystals in a pixel.
+#[test]
+fn develops_the_same_grain_however_the_frame_is_cut() {
+    let file = negative((4000, 90), TUNGSTEN_LIGHT).encode(noise);
+    let mut film = Film::open(&file[..], 0.0).unwrap();
+    let print = Print::new(&N500T).unwrap();
+    let grain = film.grain(&N500T, 2026).unwrap();
+    let mut alone = Developer::new(&grain, 1).unwrap();
+    // The lower right corner of the frame, developed at once.
+    let corner = Area { left: 3850, top: 0, width: 150, height: 90 };
+    let cut = Cut { area: corner, band_rows: 90, threads: 1 };
+    let (picture, _) = scan(&mut film, &cut, &mut alone, &print).unwrap();
+
+    let mut several = Developer::new(&grain, 3).unwrap();
+    for (left, top, width, height, band_rows, threads) in [
+        (0, 0, 150, 90, 64, 2),
+        (0, 0, 150, 90, 7, 1),
+        (31, 40, 80, 33, 13, 3),
+        (149, 89, 1, 1, 1, 1),
+    ] {
+        let area = Area { left: corner.left + left, top, width, height };
+        let cut = Cut { area, band_rows, threads };
+        let (part, _) = scan(&mut film, &cut, &mut several, &print).unwrap();
+        for (y, row) in part.pixels.chunks(width).enumerate() {
+            let start = (top + y) * corner.width + left;
+            assert!(*row == picture.pixels[start..start + width], "row {y} of {cut:?}");
+        }
+    }
+
+    // Stopped among the crystals, before the first layer or later on. How often the calling thread
+    // asks varies with the blocks the others take, but it does so before each of the three layers.
+    let cut = Cut { area: corner, band_rows: 64, threads: 2 };
+    for most in 0..3 {
+        let inside = Cell::new(false);
+        let mut asked = 0;
+        let mut watched = Watched { developer: &mut several, inside: &inside };
+        let check_active = || -> Tried {
+            asked += u32::from(inside.get());
+            if asked > most { Err(Error::Refused("Enough.".into())) } else { Ok(()) }
+        };
+        let stopped = film.develop(&cut, &mut watched, &print, check_active, |_| Ok(()));
+        assert_eq!(stopped.unwrap_err().to_string(), "Enough.");
+        assert!(inside.get(), "stopped before or after the grain");
+        let (again, _) = scan(&mut film, &cut, &mut several, &print).unwrap();
+        assert!(again.pixels == picture.pixels, "different after {most} checks");
+    }
+
+    let other = film.grain(&N500T, 2027).unwrap();
+    let mut other = Developer::new(&other, 2).unwrap();
+    let (other, _) = scan(&mut film, &cut, &mut other, &print).unwrap();
+    let same = other.pixels.iter().zip(&picture.pixels).filter(|(a, b)| a == b).count();
+    assert!(same < picture.pixels.len() / 2, "another seed left {same} pixels as they were");
+}
+
+/// Crystals for another frame would give a picture that looks right and is not.
+#[test]
+fn takes_only_the_grain_of_its_own_frame() {
+    let open =
+        |size| Film::open(&*negative(size, TUNGSTEN_LIGHT).encode(noise).leak(), 0.0).unwrap();
+    let mut film = open((1000, 20));
+    let print = Print::new(&N500T).unwrap();
+    let area = Area { left: 0, top: 0, width: 4, height: 4 };
+    let cut = Cut { area, band_rows: 4, threads: 1 };
+    for other in [(1000, 18), (1002, 20)] {
+        let grain = open(other).grain(&N500T, 1).unwrap();
+        let mut developer = Developer::new(&grain, 1).unwrap();
+        let refused = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            film.develop(&cut, &mut developer, &print, || Tried::Ok(()), |_| Ok(())).is_ok()
+        }));
+        let message = refused.unwrap_err();
+        let message = message.downcast_ref::<String>().unwrap();
+        assert!(message.contains("another frame"), "{message}");
+    }
+    let refusal = open((998, 20)).grain(&N500T, 1).err().unwrap().to_string();
+    assert!(refusal.contains("998x20"), "{refusal}");
+}
+
 #[test]
 fn stops_when_told_to_and_starts_over() {
     let file = negative((60, 200), TUNGSTEN_LIGHT).encode(noise);
@@ -328,7 +432,7 @@ fn stops_when_told_to_and_starts_over() {
 struct Glutton(Area);
 
 impl Develop for Glutton {
-    fn margin(&self) -> usize {
+    fn margin(&self, _frame: Area) -> usize {
         usize::MAX
     }
 

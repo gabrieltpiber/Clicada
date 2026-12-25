@@ -7,9 +7,9 @@ use std::array;
 use std::f64::consts::{LN_2, LN_10, LOG10_2};
 
 use super::average::transmittance;
-use super::math::{exp, log2};
-use super::stock::Stock;
 use crate::error::{Result, collect};
+use crate::math::{exp, log2};
+use crate::stock::Stock;
 use crate::upright::Pixel;
 
 /// Separates the layers further. Rows add up to 1, which keeps grey grey.
@@ -128,7 +128,7 @@ fn srgb(linear: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::film::CLEAR;
-    use crate::film::stock::N500T;
+    use crate::stock::N500T;
 
     /// Prints film without grain, whose layers were exposed so many stops from grey.
     fn print(print: &Print, stops: [f64; 3]) -> [u8; 3] {
