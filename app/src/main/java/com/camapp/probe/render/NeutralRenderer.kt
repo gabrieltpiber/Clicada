@@ -51,16 +51,49 @@ internal object NeutralRenderer {
         grain: Boolean = false,
         adjustments: Adjustments = Adjustments(),
         checkActive: () -> Unit = {},
+    ): Bitmap = develop(file, look, grain, adjustments, region = null, checkActive)
+
+    /**
+     * Renders no more than a [region] of the upright scan that [render] makes of the same file, with
+     * the same pixels and the same crystals. The bitmap is as large as the region. Fails with an
+     * IllegalArgumentException if the region leaves the scan.
+     *
+     * Calls [checkActive] like [render].
+     */
+    fun renderRegion(
+        file: File,
+        look: Look,
+        grain: Boolean = false,
+        adjustments: Adjustments = Adjustments(),
+        region: Region,
+        checkActive: () -> Unit = {},
+    ): Bitmap = develop(file, look, grain, adjustments, region, checkActive)
+
+    /** Develops the whole scan if there is no [region]. */
+    private fun develop(
+        file: File,
+        look: Look,
+        grain: Boolean,
+        adjustments: Adjustments,
+        region: Region?,
+        checkActive: () -> Unit,
     ): Bitmap =
         file.openToRead().use { dng ->
             val hasCrystals = grain && look.film
             // Refuses a photo too small for crystals before the whole file is read for their seed.
             val size = dng.measure(look, adjustments, hasCrystals)
+            val scan = Region(0, 0, width = (size ushr 32).toInt(), height = size.toInt())
+            val part = region ?: scan
+            // Nor does a region outside the photo need a seed, or a bitmap that could be of any size.
+            part.requireFits(scan.width, scan.height)
             val seed = if (hasCrystals) dng.crystalSeed(checkActive) else 0L
-            val bitmap = Bitmap.createBitmap((size ushr 32).toInt(), size.toInt(), Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(part.width, part.height, Bitmap.Config.ARGB_8888)
             try {
                 with(adjustments) {
-                    develop(dng.fd, bitmap, look.id, stops, kelvin, glow, lift, hasCrystals, seed, checkActive)
+                    developRegion(
+                        dng.fd, bitmap, look.id, stops, kelvin, glow, lift, hasCrystals, seed,
+                        part.left, part.top, part.width, part.height, checkActive,
+                    )
                 }
             } catch (failure: Throwable) {
                 bitmap.recycle()
@@ -101,7 +134,7 @@ internal object NeutralRenderer {
 
     /**
      * The size of the upright scan, with the width in the high half and the height in the low one.
-     * Refuses whatever [develop] would refuse before its first row, including a photo too small for [grain].
+     * Refuses whatever [developRegion] would refuse before its first row, including a photo too small for [grain].
      */
     private external fun measure(
         dng: Int,
@@ -113,8 +146,11 @@ internal object NeutralRenderer {
         grain: Boolean,
     ): Long
 
-    /** [seed] places the crystals, and only matters with [grain]. */
-    private external fun develop(
+    /**
+     * Fills [bitmap], which has the size of the region from [left] to [height]. [seed] places the
+     * crystals, and only matters with [grain].
+     */
+    private external fun developRegion(
         dng: Int,
         bitmap: Bitmap,
         look: Int,
@@ -124,6 +160,10 @@ internal object NeutralRenderer {
         lift: Float,
         grain: Boolean,
         seed: Long,
+        left: Int,
+        top: Int,
+        width: Int,
+        height: Int,
         checkActive: Runnable,
     )
 }
