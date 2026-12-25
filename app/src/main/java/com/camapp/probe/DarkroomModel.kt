@@ -556,7 +556,7 @@ internal class DarkroomModel(
 internal fun jpegName(negative: Negative, recipe: Recipe): String {
     val grain = if (recipe.grain) "_Grain" else ""
     val adjusted = if (recipe.adjusted) "_Adjusted" else ""
-    return "${negative.file.nameWithoutExtension}_${recipe.look.name}$grain$adjusted.jpg"
+    return "${negative.file.nameWithoutExtension}_${recipe.look.label}$grain$adjusted.jpg"
 }
 
 /** The DNG reader words its IllegalArgumentExceptions for people. Other messages are for developers. */
