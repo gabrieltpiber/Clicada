@@ -3,9 +3,9 @@
 use std::f64::consts::LN_10;
 
 use super::film::{PHASES, Scale, UNITS_PER_UM};
-use super::math::exp;
-use super::stock::{CrystalClass, Emulsion, SLABS};
 use crate::error::{Result, collect, zeroed};
+use crate::math::exp;
+use crate::stock::{CrystalClass, Emulsion, SLABS};
 
 /// 2^32, the scale of every probability held in a `u32`.
 const ONE: f64 = 4_294_967_296.0;

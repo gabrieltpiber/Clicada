@@ -12,7 +12,7 @@
 use crate::dng::MAX_SIDE;
 
 /// Long side of the virtual film in micrometres.
-const FILM_LENGTH: u64 = 36_000;
+pub const FILM_LENGTH: u32 = 36_000;
 pub const UNITS_PER_UM: f64 = 2048.0;
 /// Side of a crystal cell in micrometres.
 pub const CELL: f64 = 32.0;
@@ -31,7 +31,7 @@ impl Scale {
     pub fn new(pixels: u32) -> Self {
         assert!((1..=MAX_SIDE).contains(&pixels), "no film for a side of {pixels} pixels");
         let phases = u64::from(pixels * PIXEL_PHASES);
-        Self(((phases << 32) / (FILM_LENGTH * UNITS_PER_UM as u64)) as u32)
+        Self(((phases << 32) / (u64::from(FILM_LENGTH) * UNITS_PER_UM as u64)) as u32)
     }
 
     pub fn phases_per_unit(self) -> f64 {
