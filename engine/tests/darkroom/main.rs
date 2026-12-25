@@ -11,6 +11,7 @@ mod light;
 mod looks;
 mod reading;
 mod refusals;
+mod regions;
 
 use camapp_engine::Result;
 use camapp_engine::dng::Source;

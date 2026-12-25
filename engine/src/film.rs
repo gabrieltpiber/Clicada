@@ -188,6 +188,12 @@ impl<S: Source> Film<S> {
         Area { left: 0, top: 0, ..self.dng.crop }
     }
 
+    /// The part of the frame that a region of the whole upright scan shows, to be developed on its own.
+    /// Its scan is that region, pixel for pixel. Refuses a region that is empty or leaves the scan.
+    pub fn sensor_area(&self, region: Area) -> Result<Area> {
+        self.upright(self.frame()).sensor_area(region)
+    }
+
     /// The crystals of this photo on `stock`, to be handed to a [`Developer`](crate::grain::Developer).
     /// The same seed always gives the same ones. Refuses whatever [`check_grain`](Self::check_grain)
     /// does.
