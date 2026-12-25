@@ -16,9 +16,11 @@ internal enum class Look(
     Tungsten(1, kelvin = 3200),
     Midnight(2, kelvin = 3200),
     Silver(3, kelvin = 3200),
-    NightCity(4, kelvin = 4000, "Night City"),
+    /** Goes by the name it had at first, as saved recipes have that name in them. */
+    NightCity(4, kelvin = 4000, "Cyberpunk"),
     Daylight(5, kelvin = 5500);
 
+    /** What people get to read, also in the file names of JPEGs. */
     val label: String = label ?: name
 
     /** Whether this is a film. Only film has crystals, so [Neutral] can't have grain. */
