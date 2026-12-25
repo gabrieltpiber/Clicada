@@ -1,0 +1,458 @@
+package com.camapp.probe.queue
+
+import android.content.Context
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+// Provisional, until the space that scans take has been measured on a phone.
+private const val BYTES_PER_SCAN = 64L shl 20
+private const val SPARE_BYTES = 256L shl 20
+
+/** After this many crashes in a row while developing the same frame, the frame gets the blame. */
+private const val MAX_INTERRUPTIONS = 2
+
+/** How far a frame has come. The database stores the names, so changing one takes a migration. */
+internal enum class Stage { Waiting, Developing, Ready, Failed }
+
+/** One frame of the strip. To read its files, use [FrameQueue.withOriginal] and [FrameQueue.withScan]. */
+internal data class QueueFrame(
+    /** Stays with the frame for good. No other frame gets it, not even after this one is deleted. */
+    val number: Long,
+    val original: File,
+    /** Whether [original] is gone, although nobody deleted it here. Only [scan] is left then, if anything. */
+    val originalMissing: Boolean,
+    /** When [original] was made, in milliseconds since 1970. */
+    val modified: Long,
+    /** The size of [original] in bytes. */
+    val size: Long,
+    /** What the frame is to be developed with. The queue compares recipes but never looks inside one. */
+    val recipe: String,
+    val stage: Stage,
+    /** Why development failed, worded for the user. Null unless [stage] is [Stage.Failed]. */
+    val failure: String?,
+    /** The last finished scan. Unless [stage] is [Stage.Ready], it was made with an earlier recipe. */
+    val scan: CachedScan?,
+)
+
+/** A finished scan. Its files go away once a newer scan of the same frame is ready. */
+internal data class CachedScan(
+    val recipe: String,
+    val width: Int,
+    val height: Int,
+    val jpeg: File,
+    val thumbnail: File,
+)
+
+/**
+ * The strip of frames, and the queue that develops them one at a time. Both outlive the process.
+ *
+ * Whatever is used first also recovers from how the last process ended: it numbers originals that
+ * have no frame yet, finishes deletions and sends an interrupted render back to the queue. Only
+ * [delete] ever removes an original.
+ *
+ * Calls can come from any thread. A change that has begun is completed even if its caller is
+ * cancelled. When the phone's storage is full or broken, any call can throw and [frames] can fail.
+ *
+ * Use [of]. A second queue for the same [originals] would take the first one's render for a crash.
+ */
+internal class FrameQueue(
+    database: QueueDatabase,
+    private val originals: File,
+    private val defaultRecipe: String,
+    private val freeBytes: () -> Long = { originals.usableSpace },
+) {
+    private val dao = database.queue()
+    private val scans = ScanFiles(File(originals, "queue/scans"))
+    private val lane = Mutex()
+    private val changes = Mutex()
+    private var recovered = false
+
+    /** Whether a deletion has failed halfway, so that the next change tries again. */
+    private var deletionsPending = false
+
+    /**
+     * Whether a job has ended in an error, in which case its frame may still count as developing. Set
+     * only in [lane] after the job, and cleared before the next one claims a frame. So while it is
+     * set, nothing is really developing.
+     */
+    @Volatile private var jobUnsettled = false
+
+    /** The frames being read, each as it was when its reader got it. Changes only under [changes]. */
+    private val readers = MutableStateFlow(emptyMap<Any, FrameRow>())
+
+    /** Replaced scans that go away with their last reader. */
+    private val retired = mutableSetOf<String>()
+
+    /** The strip, newest first. */
+    val frames: Flow<List<QueueFrame>> = observe { dao.observe() }.map { rows -> rows.map(::describe) }
+
+    /** Whether the user has paused the queue. */
+    val paused: Flow<Boolean> = observe { dao.observePaused() }
+
+    /**
+     * Whether there is space for another original of up to [bytes], besides what the unfinished scans
+     * and its own will need. Ask before writing one, so that a refusal doesn't use up a number.
+     */
+    suspend fun hasRoom(bytes: Long): Boolean = exclusively {
+        freeBytes() >= bytes + BYTES_PER_SCAN * (dao.countUnfinished() + 1) + SPARE_BYTES
+    }
+
+    /**
+     * Gives a committed original the next number and a place at the end of the queue. The photo is
+     * safe once this returns. If the app dies before that, the next launch does it with the default
+     * recipe. Registering the same file again only changes its recipe.
+     */
+    suspend fun register(original: File, recipe: String = defaultRecipe): QueueFrame = exclusively {
+        check(original.isFile && original.parentFile == originals) { "${original.name} isn't a private original." }
+        val known = dao.findFile(original.name)
+        if (known == null) {
+            admit(listOf(original), recipe)
+        } else {
+            val present = known.copy(missing = false)
+            if (known.missing) dao.update(present)
+            request(present, recipe)
+        }
+        describe(checkNotNull(dao.findFile(original.name)))
+    }
+
+    /**
+     * Sends a frame to the end of the queue, to change its recipe or to retry it after a failure. The
+     * strip stays in order. Asking for what is already there or on its way changes nothing, and going
+     * back to the recipe of the last scan makes the frame ready at once. If the original is missing,
+     * the request holds for when it comes back.
+     */
+    suspend fun develop(number: Long, recipe: String) = exclusively {
+        dao.find(number)?.let { request(it, recipe) }
+        Unit
+    }
+
+    /**
+     * Lends the original to [read], which can take its time: until it returns, [delete] waits. Returns
+     * null without calling it if the frame or its original is gone. Don't delete the frame in [read].
+     */
+    suspend fun <T : Any> withOriginal(number: Long, read: suspend (File) -> T): T? =
+        reading(number) { frame -> if (frame.originalMissing) null else read(frame.original) }
+
+    /**
+     * Like [withOriginal], but for the last finished scan. Its files stay until [read] returns, even if
+     * a newer scan replaces it. Check its recipe if that matters.
+     */
+    suspend fun <T : Any> withScan(number: Long, read: suspend (CachedScan) -> T): T? =
+        reading(number) { frame -> frame.scan?.let { read(it) } }
+
+    /**
+     * Deletes the original and the scan for good, so ask the user first. Waits for [withOriginal] and
+     * [withScan] to finish with the frame, and changes nothing if it is cancelled before that.
+     *
+     * Throws an IOException if the original can't be deleted. The frame has left the strip even then,
+     * and later calls to the queue, or the next launch, try to complete it.
+     */
+    suspend fun delete(number: Long) {
+        while (!deleteUnlessRead(number)) readers.first { !it.reads(number) }
+    }
+
+    private suspend fun deleteUnlessRead(number: Long): Boolean = exclusively {
+        if (readers.value.reads(number)) return@exclusively false
+        dao.find(number)?.let {
+            deletionsPending = true // Before the update, which can fail and still go through.
+            dao.update(it.copy(deleting = true, job = null))
+        }
+        finishDeletions()[number]?.let { throw IOException("The photo couldn't be deleted completely.", it) }
+        true
+    }
+
+    private fun Map<Any, FrameRow>.reads(number: Long) = values.any { it.number == number }
+
+    /** Stays in force until it is changed again, even after a restart. */
+    suspend fun setPaused(paused: Boolean) = exclusively { dao.set(Control(paused = paused)) }
+
+    /**
+     * Develops the frame that has waited longest. Returns false if there is none or the queue is
+     * paused. Call it again until then, and from then on whenever [frames] or [paused] changes.
+     *
+     * [render] turns the original into a JPEG on a background thread. If it throws, only that frame
+     * fails, and the message of an IllegalArgumentException is shown to the user.
+     *
+     * It is cancelled when the queue is paused, or the frame is deleted or gets another recipe. Cancel
+     * the caller to stop for any other reason. A frame stopped like that keeps its place in the queue.
+     */
+    suspend fun developNext(render: suspend (QueueFrame) -> ByteArray): Boolean = lane.withLock {
+        val job = UUID.randomUUID().toString()
+        try {
+            developNext(job, render)
+        } catch (e: Throwable) {
+            jobUnsettled = true
+            throw e
+        }
+    }
+
+    private suspend fun developNext(job: String, render: suspend (QueueFrame) -> ByteArray): Boolean {
+        try {
+            val row = exclusively {
+                dao.next()?.copy(stage = Stage.Developing, job = job)?.also { dao.update(it) }
+            } ?: return false
+            val failure = attempt(job) { render(describe(row)) }
+            if (failure != null) settle(job) { it.copy(stage = Stage.Failed, failure = failure) }
+        } catch (_: CancellationException) {
+            // Needed even if that hit the claim above, which may have gone through all the same.
+            settle(job) { it.copy(stage = Stage.Waiting) }
+            currentCoroutineContext().ensureActive()
+        }
+        return true
+    }
+
+    /** Returns null if the scan was stored, or else the reason to show. */
+    private suspend fun attempt(job: String, render: suspend () -> ByteArray): String? {
+        var developed = false
+        return try {
+            val jpeg = whileWanted(job, render)
+            developed = true
+            store(job, jpeg)
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: OutOfMemoryError) {
+            "There isn't enough free memory. Close other apps and try again."
+        } catch (e: Exception) {
+            if (developed) "The finished photo couldn't be stored. Check free storage and try again."
+            else (e as? IllegalArgumentException)?.message ?: "The file couldn't be read."
+        }
+    }
+
+    private suspend fun whileWanted(job: String, render: suspend () -> ByteArray): ByteArray = coroutineScope {
+        val rendering = async(Dispatchers.Default) {
+            try {
+                render()
+            } catch (e: Throwable) {
+                ensureActive() // A render can fail in its own way because it was cancelled.
+                throw e
+            }
+        }
+        val watch = launch {
+            dao.observeWanted(job).first { wanted -> !wanted }
+            rendering.cancel()
+        }
+        rendering.await().also { watch.cancel() }
+    }
+
+    /** Stores the scan of [job], unless its frame has been deleted or needs something else by now. */
+    private suspend fun store(job: String, jpeg: ByteArray) = withContext(Dispatchers.IO + NonCancellable) {
+        var stored = false
+        try {
+            val size = scans.write(job, jpeg) // Before the lock, as a new photo may be waiting for that.
+            exclusively {
+                dao.findJob(job)?.let {
+                    val scan = ScanRow(job, it.recipe, size.width, size.height)
+                    dao.update(it.copy(stage = Stage.Ready, job = null, interruptions = 0, scan = scan))
+                    stored = true
+                    it.scan?.let { old -> retired += old.id }
+                    removeRetired()
+                }
+            }
+        } finally {
+            if (!stored) scans.remove(job)
+        }
+    }
+
+    /** Ends [job] by making [change] to its frame, if it is still the job of one. */
+    private suspend fun settle(job: String, change: (FrameRow) -> FrameRow) = exclusively {
+        dao.findJob(job)?.let { dao.update(change(it).copy(job = null)) }
+    }
+
+    private suspend fun <T : Any> reading(number: Long, read: suspend (QueueFrame) -> T?): T? {
+        val reader = Any()
+        try {
+            val row = exclusively {
+                dao.find(number)?.also { row -> readers.update { it + (reader to row) } }
+            } ?: return null
+            return read(describe(row))
+        } finally {
+            // Also needed if a cancellation hit the above. Can't fail, or deletions would wait forever.
+            locked {
+                readers.update { it - reader }
+                removeRetired()
+            }
+        }
+    }
+
+    private fun removeRetired() {
+        val unused = retired - readers.value.values.mapNotNullTo(mutableSetOf()) { it.scan?.id }
+        unused.forEach { scans.remove(it) }
+        retired -= unused
+    }
+
+    private suspend fun admit(files: List<File>, recipe: String) {
+        originals.syncDirectory() // Or a power cut could take back the rename of a file that has a frame.
+        val tail = dao.tail()
+        dao.insert(files.mapIndexed { index, file ->
+            FrameRow(
+                file = file.name,
+                modified = file.lastModified(),
+                size = file.length(),
+                recipe = recipe,
+                position = tail + index,
+            )
+        })
+    }
+
+    private suspend fun request(row: FrameRow, recipe: String) {
+        val underWay = row.stage == Stage.Waiting || row.stage == Stage.Developing
+        val settled = row.copy(recipe = recipe, failure = null, job = null, interruptions = 0)
+        when {
+            row.scan?.recipe == recipe -> dao.update(settled.copy(stage = Stage.Ready))
+            underWay && row.recipe == recipe -> {}
+            else -> dao.update(settled.copy(stage = Stage.Waiting, position = dao.tail()))
+        }
+    }
+
+    /** Returns what went wrong for each frame that couldn't be erased. The others are gone. */
+    private suspend fun finishDeletions(): Map<Long, Exception> {
+        val failures = mutableMapOf<Long, Exception>()
+        for (row in dao.deleting()) {
+            try {
+                erase(row)
+            } catch (e: Exception) {
+                failures[row.number] = e
+            }
+        }
+        deletionsPending = failures.isNotEmpty()
+        return failures
+    }
+
+    /** Removes what a frame marked as deleting still has, and the row last so that this can be repeated. */
+    private suspend fun erase(row: FrameRow) {
+        row.scan?.let { scans.remove(it.id) }
+        val original = File(originals, row.file)
+        if (!original.delete() && original.exists()) throw IOException("Can't delete ${original.name}.")
+        originals.syncDirectory() // Or a power cut could bring the file back, and it would count as new.
+        dao.delete(row.number)
+    }
+
+    private suspend fun recover() {
+        val files = originals.listFiles { file -> file.extension == "dng" }
+            ?: throw IOException("Can't list the originals.") // Don't take them all for missing.
+        val (deleting, rows) = dao.all().partition { it.deleting }
+        finishDeletions()
+
+        val names = files.mapTo(mutableSetOf()) { it.name }
+        val current = rows.map { afterRestart(it, hasOriginal = it.file in names) }
+        dao.update(current - rows.toSet())
+
+        val known = (deleting + rows).mapTo(mutableSetOf()) { it.file }
+        val unregistered = files.filter { it.name !in known }
+        if (unregistered.isNotEmpty()) {
+            admit(unregistered.sortedWith(compareBy({ it.lastModified() }, { it.name })), defaultRecipe)
+        }
+        scans.sweep(keep = current.mapNotNullTo(mutableSetOf()) { it.scan?.id })
+    }
+
+    /** What to make of [row], given that nothing is working on it any more. */
+    private fun afterRestart(row: FrameRow, hasOriginal: Boolean): FrameRow {
+        // The app can die after a scan is finished but before its frame says so.
+        val finished = row.job?.let { id ->
+            scans.measure(id)?.let { ScanRow(id, row.recipe, it.width, it.height) }
+        }
+        val scan = finished ?: row.scan?.takeIf { scans.measure(it.id) != null }
+        val idle = row.copy(job = null, missing = !hasOriginal, scan = scan)
+        return when {
+            scan?.recipe == row.recipe -> idle.copy(stage = Stage.Ready, failure = null, interruptions = 0)
+            row.stage == Stage.Ready -> idle.copy(stage = Stage.Waiting) // Its scan is damaged or gone.
+            row.stage != Stage.Developing -> idle
+            row.interruptions + 1 < MAX_INTERRUPTIONS ->
+                idle.copy(stage = Stage.Waiting, interruptions = row.interruptions + 1)
+            else -> idle.copy(
+                stage = Stage.Failed,
+                failure = "CamApp stopped unexpectedly each time it developed this photo.",
+            )
+        }
+    }
+
+    private fun describe(row: FrameRow): QueueFrame {
+        val frame = QueueFrame(
+            number = row.number,
+            original = File(originals, row.file),
+            originalMissing = row.missing,
+            modified = row.modified,
+            size = row.size,
+            recipe = row.recipe,
+            stage = row.stage,
+            failure = row.failure,
+            scan = row.scan?.let {
+                CachedScan(it.recipe, it.width, it.height, scans.jpegFile(it.id), scans.thumbnailFile(it.id))
+            },
+        )
+        return when {
+            !row.missing -> frame
+            // There won't be another scan for now, so settle for the recipe of this one.
+            row.scan != null -> frame.copy(recipe = row.scan.recipe, stage = Stage.Ready, failure = null)
+            else -> frame.copy(stage = Stage.Failed, failure = "The original is no longer on this phone.")
+        }
+    }
+
+    private fun <T> observe(query: () -> Flow<T>): Flow<T> = flow {
+        exclusively {} // Recovers first, or this would show what the last process was doing.
+        emitAll(query())
+    }.distinctUntilChanged()
+
+    /** Runs one change at a time, never before recovery, and always to its end. */
+    private suspend fun <T> exclusively(change: suspend () -> T): T = locked {
+        if (!recovered) {
+            recover()
+            recovered = true
+            jobUnsettled = false // An earlier attempt to recover may have failed in developNext.
+        } else {
+            catchUp()
+        }
+        change()
+    }
+
+    /** Completes what storage errors have interrupted since the recovery. */
+    private suspend fun catchUp() {
+        if (jobUnsettled) {
+            dao.resetDeveloping()
+            jobUnsettled = false
+        }
+        if (deletionsPending) finishDeletions()
+    }
+
+    private suspend fun <T> locked(action: suspend () -> T): T =
+        withContext(Dispatchers.IO + NonCancellable) { changes.withLock { action() } }
+
+    companion object {
+        private val queues = mutableMapOf<File, FrameQueue>()
+
+        /**
+         * The only queue of this app, however many screens or view models ask for it. All of them have
+         * to give the same [defaultRecipe].
+         */
+        fun of(context: Context, defaultRecipe: String): FrameQueue = synchronized(queues) {
+            val app = context.applicationContext // The queue outlives any screen.
+            val originals = app.noBackupFilesDir
+            val queue = queues.getOrPut(originals) {
+                FrameQueue(QueueDatabase.open(app, originals), originals, defaultRecipe)
+            }
+            require(queue.defaultRecipe == defaultRecipe) { "The queue already has another default recipe." }
+            queue
+        }
+    }
+}
