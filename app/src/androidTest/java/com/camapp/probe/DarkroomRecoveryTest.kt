@@ -21,7 +21,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         val closed = model
         closeDarkrooms()
         val file = File(originals, "CAM_1_1.dng").apply { writeText("A negative") }
-        closed.registerCapture(file) // As from the thread that wrote the DNG.
+        closed.registerCapture(file, Look.Daylight) // As from the thread that wrote the DNG.
         model = darkroom()
         assertEquals(file, awaitStage(1, Stage.Waiting).original)
     }
@@ -29,7 +29,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
     @Test fun aCaptureJoinsTheRollOnceStorageWorksAgain() {
         breakStorage()
         val file = capture("CAM_1_1.dng")
-        model.registerCapture(file) // Twice, which must not make two of it.
+        model.registerCapture(file, Look.Daylight) // Twice, which must not make two of it.
         await { model.waitingToJoin.value.takeIf { it == setOf(file) } }
         assertEquals(emptyList<QueueFrame>(), onMain { model.queueFrames.value })
 
@@ -38,6 +38,29 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         await { model.waitingToJoin.value.isEmpty().takeIf { it } }
         assertEquals(1, onMain { model.queueFrames.value!!.size })
         assertNull(onMain { model.status })
+    }
+
+    @Test fun aCaptureThatHadToWaitKeepsTheLookItWasTakenWith() {
+        onMain { model.chooseNewPhotoLook(Look.Silver) }
+        breakStorage()
+        val file = capture("CAM_1_1.dng")
+        await { model.waitingToJoin.value.takeIf { it == setOf(file) } }
+        onMain { model.chooseNewPhotoLook(Look.Midnight) }
+        model.registerCapture(file, Look.Midnight) // Not even this changes it.
+
+        repairStorage()
+        assertEquals(Recipe(Look.Silver).format(), awaitStage(1, Stage.Waiting).recipe)
+    }
+
+    @Test fun saysWhenTheLookForNewPhotosCannotBeRemembered() {
+        // A directory with something in it can't be replaced by a file.
+        val obstacle = File(originals, "new-photo-look.txt/in the way").apply { assertTrue(mkdirs()) }
+        onMain { model.chooseNewPhotoLook(Look.Silver) }
+        val notice = await { model.status as? Notice }
+        assertTrue(notice.text, notice.failed)
+        assertTrue(obstacle.exists())
+        // Until the app stops, it applies all the same.
+        assertEquals(Look.Silver, onMain { model.newPhotoLook })
     }
 
     @Test fun retriesEndAndStartAgainWhenTheAppIsBack() {
@@ -66,7 +89,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         val silver = Recipe(Look.Silver).format()
         runBlocking {
             queue.develop(1, silver)
-            assertTrue(intake.enlist(file))
+            assertTrue(intake.enlist(file, Recipe(Look.Midnight).format()))
         }
         assertEquals(silver, await { frame(1)?.takeIf { it.recipe == silver } }.recipe)
         assertEquals(1, onMain { model.queueFrames.value!!.size })

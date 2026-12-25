@@ -94,10 +94,10 @@ internal class QueueDesk(
     }
 
     /** See [Intake.add]. Can be called from any thread, even after the darkroom closed. */
-    fun enlistLater(original: File) = intake.add(original)
+    fun enlistLater(original: File, recipe: Recipe) = intake.add(original, recipe.format())
 
     /** See [Intake.enlist]. */
-    suspend fun enlist(original: File): Boolean = intake.enlist(original)
+    suspend fun enlist(original: File, recipe: Recipe): Boolean = intake.enlist(original, recipe.format())
 
     /** The frame of [original] as the queue has it now, as [frames] may lag behind. Null if storage fails. */
     suspend fun find(original: File): QueueFrame? = unlessStorageFails { queue.find(original) }

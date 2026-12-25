@@ -19,14 +19,12 @@ internal class CameraConnection {
         negatives: Negatives,
         onStatus: (CameraStatus) -> Unit,
         onMessage: (String) -> Unit,
-        onSaved: (File) -> Unit,
     ) {
         val manager = context.getSystemService(CameraManager::class.java)
         lateinit var session: CameraSession
         session = CameraSession(manager, profile, texture, negatives,
             { value -> ui.post { if (current === session) onStatus(value) } },
             { text -> ui.post { if (current === session) onMessage(text) } },
-            onSaved, // Never dropped, as the photo is there whatever became of the surface.
         )
         current = session
         cameraQueue.post { session.open() }
@@ -42,7 +40,9 @@ internal class CameraConnection {
         }
     }
 
-    fun shoot(quadrant: Int) = current?.let { cameraQueue.post { it.shoot(quadrant) } }
+    /** See [CameraSession.shoot]. [onSaved] is never dropped, as the photo is there whatever became of the surface. */
+    fun shoot(quadrant: Int, onSaved: (File) -> Unit) =
+        current?.let { cameraQueue.post { it.shoot(quadrant, onSaved) } }
 
     fun detach(texture: SurfaceTexture) {
         val previous = current

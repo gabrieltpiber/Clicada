@@ -40,6 +40,7 @@ private const val ORIGINAL_UNAVAILABLE = "Original unavailable. It is no longer 
 // that started it. The next one has to wait for it, whether it is for the editor or for the queue.
 private val renders = Dispatchers.IO.limitedParallelism(1)
 private val imports = Dispatchers.IO.limitedParallelism(1)
+private val preferences = Dispatchers.IO.limitedParallelism(1)
 
 internal sealed interface Scan {
     data object Developing : Scan
@@ -107,11 +108,16 @@ internal class DarkroomModel(
     renderPart: (File, Recipe, Region, checkActive: () -> Unit) -> Bitmap = ::renderRegion,
 ) : AndroidViewModel(app) {
     /** The one that Android calls. It looks for exactly these parameters, so a default won't do. */
-    constructor(app: Application, saved: SavedStateHandle) :
-        this(app, saved, FrameQueue.of(app, Recipe().format(), Recipes(File(app.noBackupFilesDir, "recipes"))))
+    constructor(app: Application, saved: SavedStateHandle) : this(app, saved, queueOf(app))
 
     val negatives = Negatives(app.noBackupFilesDir)
     private val resolver = app.contentResolver
+    private val savedLook = NewPhotoLook(File(app.noBackupFilesDir, "new-photo-look.txt"))
+
+    /** What photos start with when they are taken or imported. Change it with [chooseNewPhotoLook]. */
+    var newPhotoLook by mutableStateOf(savedLook.read())
+        private set
+
     private var opening: Job? = null
     private var development: Job? = null
 
@@ -166,7 +172,7 @@ internal class DarkroomModel(
         phone,
         viewModelScope,
         render = { file, recipe -> withContext(renders) { render(file, recipe) { ensureActive() } } },
-        onTrouble = { if (statuses[null] !is Task) statuses += null to Notice(it, failed = true) },
+        onTrouble = ::reportTrouble,
     )
 
     /** Looks closer at the open photo. Start with [inspect]. */
@@ -211,8 +217,30 @@ internal class DarkroomModel(
 
     fun retryFrame(number: Long) = desk.retryFrame(number)
 
-    /** Puts a finished original on the roll. Can be called from any thread, even once this is cleared. */
-    fun registerCapture(file: File) = desk.enlistLater(file)
+    /**
+     * Has photos start with [look] from now on, also after a restart. Those that were already taken keep
+     * what they have.
+     */
+    fun chooseNewPhotoLook(look: Look) {
+        require(look.offered) { "${look.label} can't be picked any more." }
+        newPhotoLook = look
+        viewModelScope.launch {
+            // To its end even if the darkroom closes, and one at a time, so that the last choice stays.
+            val written = withContext(NonCancellable + preferences) {
+                unlessStorageFails {
+                    savedLook.write(look)
+                    true
+                } ?: false
+            }
+            if (!written) reportTrouble("CamApp couldn't remember the look for new photos. Check free storage.")
+        }
+    }
+
+    /**
+     * Puts a finished original on the roll, to start with the [look] that was chosen when it was taken.
+     * Can be called from any thread, even once this is cleared.
+     */
+    fun registerCapture(file: File, look: Look) = desk.enlistLater(file, Recipe(look))
 
     /** Opens a frame of the roll. Without its original, only the scan that the queue made is left. */
     fun open(entry: QueueFrame) = develop(entry.negative)
@@ -546,9 +574,10 @@ internal class DarkroomModel(
         Task.Import,
         failure = { "Not imported. ${refusal(it)}" },
     ) {
+        val recipe = Recipe(newPhotoLook) // Now, as the copy takes a while.
         // Not to be cancelled in between, or the original would be there without a place on the roll.
         val enlisted = withContext(NonCancellable + imports) {
-            desk.enlist(checkNotNull(resolver.openInputStream(source)).use { negatives.admit(it) })
+            desk.enlist(checkNotNull(resolver.openInputStream(source)).use { negatives.admit(it) }, recipe)
         }
         if (enlisted) "Imported. Open it to see the photo."
         else "Imported. The original is safe." // What keeps it off the roll is up to waitingToJoin.
@@ -604,6 +633,11 @@ internal class DarkroomModel(
         statuses += frame?.negative to Notice("This phone has no app for choosing files.", failed = true)
     }
 
+    /** Tells the user on the roll, unless that has a task to report on. */
+    private fun reportTrouble(text: String) {
+        if (statuses[null] !is Task) statuses += null to Notice(text, failed = true)
+    }
+
     /** Runs [work] unless [origin] is already busy, then reports the message it returns there. */
     private fun perform(
         origin: Negative?,
@@ -627,6 +661,10 @@ internal class DarkroomModel(
         }
     }
 }
+
+/** The only queue of the [app]. Its default recipe never changes, whatever new photos are to start with. */
+internal fun queueOf(app: Application): FrameQueue =
+    FrameQueue.of(app, Recipe().format(), Recipes(File(app.noBackupFilesDir, "recipes")))
 
 /** What Gallery calls the JPEG of [negative] made with [recipe]. */
 internal fun jpegName(negative: Negative, recipe: Recipe): String {

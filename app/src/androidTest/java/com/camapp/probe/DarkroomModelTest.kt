@@ -98,13 +98,13 @@ class DarkroomModelTest {
         val dng = ChartDng.encode(orientation = 6)
         val negative = importNegative(dng)
         onMain { model.develop(negative) }
-        val scan = awaitScan(Recipe(Look.Tungsten, grain = false))
+        val scan = awaitScan(Recipe(Look.Daylight, grain = false))
         assertEquals(ChartDng.CROP_HEIGHT to ChartDng.CROP_WIDTH, scan.width to scan.height)
         assertEquals(scan.width to scan.height, scan.preview.width to scan.preview.height)
 
         onMain { model.saveJpeg(negative, scan) }
         assertSucceeded()
-        val jpeg = publishedJpeg("${negative.file.nameWithoutExtension}_Tungsten.jpg")
+        val jpeg = publishedJpeg("${negative.file.nameWithoutExtension}_Daylight.jpg")
         assertArrayEquals(scan.jpeg, jpeg)
         val picture = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
         assertEquals(scan.width to scan.height, picture.width to picture.height)
@@ -149,10 +149,10 @@ class DarkroomModelTest {
             SystemClock.sleep(300) // Long enough to finish, with the result waiting for this thread.
             model.choose(Look.Neutral)
             model.choose(Look.Silver)
-            // Until Silver is ready, what is on screen still says that it is Tungsten.
+            // Until Silver is ready, what is on screen still says that it is Daylight.
             assertEquals(Scan.Developing, model.frame?.scan)
             assertEquals(Recipe(Look.Silver), model.frame?.recipe)
-            assertEquals(Recipe(Look.Tungsten), model.frame?.finished?.recipe)
+            assertEquals(Recipe(Look.Daylight), model.frame?.finished?.recipe)
         }
         val scan = await {
             assertNotEquals(Look.Midnight, model.frame?.finished?.recipe?.look)
@@ -164,18 +164,18 @@ class DarkroomModelTest {
 
     @Test fun goingBackToTheFinishedLookDropsTheOneInProgress() {
         openNegative()
-        val tungsten = awaitScan(Recipe())
+        val daylight = awaitScan(Recipe())
         onMain {
             model.choose(Look.Midnight)
             SystemClock.sleep(300)
-            model.choose(Look.Tungsten)
-            assertSame(tungsten, model.frame?.scan)
+            model.choose(Look.Daylight)
+            assertSame(daylight, model.frame?.scan)
         }
         instrumentation.waitForIdleSync()
-        assertSame(tungsten, onMain { model.frame?.scan })
+        assertSame(daylight, onMain { model.frame?.scan })
         onMain {
-            model.choose(Look.Tungsten) // Already chosen, so nothing starts over.
-            assertSame(tungsten, model.frame?.scan)
+            model.choose(Look.Daylight) // Already chosen, so nothing starts over.
+            assertSame(daylight, model.frame?.scan)
         }
     }
 
@@ -565,7 +565,7 @@ class DarkroomModelTest {
         SystemClock.sleep(300) // Long enough to write it, if it was going to be.
         assertEquals(Recipe(Look.Midnight).format(), queuedRecipe())
 
-        onMain { model.choose(Look.Tungsten) }
+        onMain { model.choose(Look.Daylight) }
         awaitScan(Recipe())
         await { (queuedRecipe() == Recipe().format()).takeIf { it } }
     }
@@ -627,19 +627,19 @@ class DarkroomModelTest {
     @Test fun aJpegKeepsTheLookItWasSavedWith() {
         val negative = openNegative()
         val name = negative.file.nameWithoutExtension
-        val tungsten = awaitScan(Recipe())
+        val daylight = awaitScan(Recipe())
         onMain {
-            model.saveJpeg(negative, tungsten)
+            model.saveJpeg(negative, daylight)
             model.choose(Look.Silver)
         }
         val notice = await { model.status as? Notice }
         assertFalse(notice.text, notice.failed)
-        assertTrue(notice.text, notice.text.startsWith("Tungsten"))
+        assertTrue(notice.text, notice.text.startsWith("Daylight"))
 
         val silver = awaitScan(Recipe(Look.Silver))
         onMain { model.saveJpeg(negative, silver) }
         await { (model.status as? Notice)?.takeIf { it.text.startsWith("Silver") } }
-        assertArrayEquals(tungsten.jpeg, publishedJpeg("${name}_Tungsten.jpg"))
+        assertArrayEquals(daylight.jpeg, publishedJpeg("${name}_Daylight.jpg"))
         assertArrayEquals(silver.jpeg, publishedJpeg("${name}_Silver.jpg"))
     }
 
@@ -663,8 +663,8 @@ class DarkroomModelTest {
         onMain { model.saveJpeg(negative, scan) }
         val notice = await { model.status as? Notice }
         assertFalse(notice.text, notice.failed)
-        assertTrue(notice.text, notice.text.startsWith("Tungsten with adjustments JPEG"))
-        assertArrayEquals(scan.jpeg, publishedJpeg("${negative.file.nameWithoutExtension}_Tungsten_Adjusted.jpg"))
+        assertTrue(notice.text, notice.text.startsWith("Daylight with adjustments JPEG"))
+        assertArrayEquals(scan.jpeg, publishedJpeg("${negative.file.nameWithoutExtension}_Daylight_Adjusted.jpg"))
     }
 
     @Test fun aGrainyJpegSaysThatItHasGrain() {
