@@ -17,6 +17,12 @@ internal data class CameraProfile(
     val orientation = requireNotNull(info[C.SENSOR_ORIENTATION])
     val exposureRange = info[C.CONTROL_AE_COMPENSATION_RANGE]?.let { it.lower..it.upper } ?: 0..0
     val exposureStep = info[C.CONTROL_AE_COMPENSATION_STEP]?.toFloat() ?: 0f
+
+    /** Null if tapping the preview can't focus or meter. */
+    val tap = info[C.SENSOR_INFO_ACTIVE_ARRAY_SIZE]?.let { array ->
+        tapSupport(info[C.CONTROL_MAX_REGIONS_AF], info[C.CONTROL_AF_AVAILABLE_MODES],
+            info[C.CONTROL_MAX_REGIONS_AE], array.width(), array.height())
+    }
 }
 
 internal fun CameraManager.probeRear(): CameraProfile {

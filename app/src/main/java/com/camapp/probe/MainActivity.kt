@@ -39,6 +39,16 @@ private val colors = darkColorScheme(
     outline = Color(0xFF8A8783), outlineVariant = Color(0xFF626468),
 )
 
+/** What a tap on the preview does, or null if this camera ignores taps. */
+private val CameraProfile.tapAction: String?
+    get() = tap?.let {
+        when {
+            it.focus && it.expose -> "focus and meter"
+            it.focus -> "focus"
+            else -> "meter"
+        }
+    }
+
 class MainActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
     private var allowed by mutableStateOf(false)
@@ -138,7 +148,12 @@ class MainActivity : ComponentActivity() {
                             Viewfinder(context, camera, { texture ->
                                 connection.attach(context, camera, texture, darkroom.negatives,
                                     onStatus = { status = it }, onMessage = { last = it })
-                            }, connection::detach)
+                            }, connection::detach, connection::meter).apply {
+                                // Some cameras can do only one of the two at a point.
+                                camera.tapAction?.let {
+                                    contentDescription = "Viewfinder. Activate to $it at the centre."
+                                }
+                            }
                         }, modifier = Modifier.fillMaxSize())
                         Text(camera.raw?.let { "RAW    ${it.width} × ${it.height}" } ?: "PREVIEW ONLY",
                             Modifier.align(Alignment.TopStart).padding(12.dp)
@@ -155,7 +170,7 @@ class MainActivity : ComponentActivity() {
                     CameraStatus.Writing -> "Saving original…"
                     is CameraStatus.Error -> "Camera stopped"
                     CameraStatus.Streaming -> if (raw == null) "No supported Bayer RAW size on this camera"
-                        else last ?: "Ready to shoot   ·   DNG"
+                        else last ?: "Ready to shoot   ·   ${profile?.tapAction?.let { "Tap to $it" } ?: "DNG"}"
                 }
                 Text(message, Modifier.padding(6.dp), fontSize = 13.sp)
                 val enabled = active && raw != null && status == CameraStatus.Streaming
@@ -204,7 +219,8 @@ private fun CameraPrompt(denied: Boolean, request: () -> Unit, settings: () -> U
 @Composable
 private fun SensorDialog(camera: CameraProfile?, dismiss: () -> Unit) {
     AlertDialog(onDismissRequest = dismiss, title = { Text("Camera report") }, text = {
-        Text("${android.os.Build.MODEL}   ·   API ${android.os.Build.VERSION.SDK_INT}\nActive rear ID  ${camera?.id}\n\n${camera?.report.orEmpty()}",
+        Text("${android.os.Build.MODEL}   ·   API ${android.os.Build.VERSION.SDK_INT}\nActive rear ID  ${camera?.id}\n" +
+            "Tap on preview  ${camera?.tapAction ?: "not supported"}\n\n${camera?.report.orEmpty()}",
             Modifier.verticalScroll(rememberScrollState()), fontFamily = FontFamily.Monospace)
     }, confirmButton = { TextButton(dismiss) { Text("Close") } })
 }
