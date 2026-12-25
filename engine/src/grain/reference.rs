@@ -9,11 +9,11 @@ use std::f64::consts::LN_10;
 
 use super::block::COUNT_DRAW;
 use super::film::Region;
-use super::math::exp;
 use super::philox::draw;
-use super::stock::{SLABS, Stock};
 use super::tables::{BANDS, band_threshold};
 use super::{Grain, Layer};
+use crate::math::exp;
+use crate::stock::{SLABS, Stock};
 
 /// Film units along a cell.
 const CELL: i64 = 1 << 16;

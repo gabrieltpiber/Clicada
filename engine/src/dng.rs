@@ -8,6 +8,8 @@ mod tiff;
 use std::iter;
 
 use crate::error::{Result, ensure, refuse, zeroed};
+use color::ShotCalibration;
+pub(crate) use color::{CameraColor, black_body_xyz};
 use gain_map::GainMap;
 use strips::{SAMPLE_BYTES, Strips};
 pub use tiff::Source;
@@ -66,6 +68,7 @@ pub struct Dng<S> {
     /// Exposure compensation the camera asks for, in stops.
     pub baseline_exposure: f32,
 
+    calibration: ShotCalibration,
     tiff: Tiff<S>,
     strips: Strips,
     /// The black level of each site in a 2 x 2 cell, row by row.
@@ -108,6 +111,7 @@ impl<S: Source> Dng<S> {
         let orientation = shot.whole_or(Tag::Orientation, 1)?;
         ensure!((1..=8).contains(&orientation), "{} is out of range.", Tag::Orientation);
         let neutral = shot.as_shot_neutral()?;
+        let calibration = shot.shot_calibration(neutral)?;
         Ok(Self {
             width,
             height,
@@ -115,8 +119,9 @@ impl<S: Source> Dng<S> {
             orientation,
             pattern,
             neutral,
-            forward_matrix: shot.forward_matrix(neutral)?,
+            forward_matrix: calibration.forward_matrix(),
             baseline_exposure: shot.baseline_exposure()?,
+            calibration,
             strips,
             black,
             scale: 1.0 / (white - highest_black),
@@ -124,6 +129,12 @@ impl<S: Source> Dng<S> {
             stored_row: zeroed(width * SAMPLE_BYTES)?,
             tiff,
         })
+    }
+
+    /// How the camera sees colour under this shot's light, for renders that don't take its white
+    /// balance. Refuses a DNG without the ColorMatrix this takes.
+    pub(crate) fn camera_color(&self) -> Result<CameraColor> {
+        self.calibration.camera_color()
     }
 
     /// Fills `row` with row `y` as linear light, from black at 0 to white at 1. Light is clipped at

@@ -6,8 +6,8 @@ mod fit;
 
 use std::f64::consts::PI;
 
-use camapp_engine::grain::stock::{Emulsion, N500T};
 use camapp_engine::grain::{CLEAR, Developer, Grain, Latent, Layer, Region};
+use camapp_engine::stock::{Emulsion, N500T};
 
 use analytic::APERTURE;
 use chart::Curve;

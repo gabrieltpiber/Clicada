@@ -3,8 +3,11 @@
 mod demosaic;
 pub mod dng;
 mod error;
+pub mod film;
 pub mod grain;
+mod math;
 pub mod neutral;
+pub mod stock;
 mod upright;
 
 pub use error::{Error, Result};

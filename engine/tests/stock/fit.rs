@@ -6,7 +6,7 @@
 
 use std::f64::consts::PI;
 
-use camapp_engine::grain::stock::{CrystalClass, Emulsion};
+use camapp_engine::stock::{CrystalClass, Emulsion};
 
 use crate::analytic;
 use crate::chart::{self, Curve};
