@@ -5,6 +5,7 @@ import android.graphics.ImageDecoder
 import android.util.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import com.camapp.probe.render.NeutralRenderer
+import com.camapp.probe.render.Region
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -30,6 +31,10 @@ internal fun renderJpeg(file: File, recipe: Recipe, checkActive: () -> Unit): By
     checkActive()
     return compressed.toByteArray()
 }
+
+/** Renders only a [region] of the scan that [renderJpeg] makes, before any compression. */
+internal fun renderRegion(file: File, recipe: Recipe, region: Region, checkActive: () -> Unit): Bitmap =
+    NeutralRenderer.renderRegion(file, recipe.look, recipe.grain, recipe.adjustments, region, checkActive)
 
 /** Previews the very [jpeg] that Gallery would get. */
 internal fun decodeScan(recipe: Recipe, jpeg: ByteArray): Scan.Ready {

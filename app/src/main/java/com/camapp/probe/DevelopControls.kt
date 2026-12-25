@@ -112,6 +112,7 @@ internal fun Option(
     selected: Boolean,
     select: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -126,7 +127,7 @@ internal fun Option(
             .heightIn(min = 48.dp)
             .clip(shape)
             .then(frame)
-            .selectable(selected, role = Role.RadioButton, onClick = select)
+            .selectable(selected, enabled, Role.RadioButton, onClick = select)
             .padding(vertical = 4.dp),
         Arrangement.Center,
         Alignment.CenterHorizontally,
