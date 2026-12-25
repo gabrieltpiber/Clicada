@@ -7,7 +7,7 @@ use std::array;
 use std::f64::consts::{LN_2, LN_10, LOG10_2};
 
 use super::average::transmittance;
-use crate::error::{Result, collect};
+use crate::error::{Result, zeroed};
 use crate::math::{exp, log2};
 use crate::stock::Stock;
 use crate::upright::Pixel;
@@ -29,11 +29,54 @@ const GREY: f64 = 0.18;
 /// The paper for colour. It prints grey with about 1.2 times the contrast of the scene.
 const COLOR: Paper = Paper { black: 2.35, bend: 1.7 };
 
+/// The print that every look in colour starts from.
+#[rustfmt::skip]
+const PLAIN: Grade = Grade {
+    extra_stops: 0.0,
+    separation: [
+        1.0, 0.0, 0.0,
+        0.0, 1.0, 0.0,
+        0.0, 0.0, 1.0,
+    ],
+    papers: [COLOR; 3],
+};
+
 /// The highest density in the table, relative to grey's. The stock stays below 2.8.
 const HIGHEST: f64 = 5.0;
 const STEPS: usize = 1 << 14;
 
+/// How a look prints its negative.
+pub enum Finish {
+    /// As [`Print::new`] does.
+    Plain,
+    Graded(Grade),
+    BlackAndWhite(Paper),
+}
+
+impl Finish {
+    /// How much more light the film gets than the photo asks for, in stops.
+    pub fn extra_stops(&self) -> f32 {
+        match self {
+            Self::Graded(grade) => grade.extra_stops,
+            Self::Plain | Self::BlackAndWhite(_) => 0.0,
+        }
+    }
+}
+
+/// What gives a print in colour its character. Grey prints as grey, and as bright, in all of them.
+pub struct Grade {
+    /// Stops of light that the film gets on top, and that the print takes off again. They lift the
+    /// shadows out of the toe of the stock, where it no longer tells them apart.
+    pub extra_stops: f32,
+    /// Separates the layers further than [`UNMIX`] does. Its rows add up to 1 as well.
+    pub separation: [f64; 9],
+    /// The paper of the red, green and blue channel. All papers print grey alike, so where they
+    /// differ, they tint the shadows and highlights and leave the midtones natural.
+    pub papers: [Paper; 3],
+}
+
 /// How a paper answers to light.
+#[derive(Clone, Copy, PartialEq)]
 pub struct Paper {
     /// Density of its darkest black.
     pub black: f64,
@@ -42,13 +85,6 @@ pub struct Paper {
 }
 
 impl Paper {
-    /// The sRGB code at each step of the negative's density.
-    fn codes(&self) -> Result<Vec<u8>> {
-        let steps = STEPS as f64 / HIGHEST;
-        let code = |step| (srgb(self.brightness(f64::from(step) / steps)) * 255.0).round() as u8;
-        collect((0..STEPS as i32 + 1).map(code))
-    }
-
     /// How bright the paper is where the negative has this density, relative to grey's. A dense
     /// negative keeps light from the paper, which leaves it white.
     fn brightness(&self, density: f64) -> f64 {
@@ -62,6 +98,39 @@ impl Paper {
     }
 }
 
+/// The sRGB codes of the red, green and blue channel at each step of the negative's density. The
+/// scan of the papers is `lift` stops brighter.
+fn codes(papers: &[Paper; 3], lift: f32) -> Result<Vec<[u8; 3]>> {
+    let steps = STEPS as f64 / HIGHEST;
+    let gain = exp(LN_2 * f64::from(lift));
+    let mut codes: Vec<[u8; 3]> = zeroed(STEPS + 1)?;
+    for (channel, paper) in papers.iter().enumerate() {
+        if let Some(same) = papers[..channel].iter().position(|other| other == paper) {
+            codes.iter_mut().for_each(|codes| codes[channel] = codes[same]);
+            continue;
+        }
+        let black = paper.brightness(0.0);
+        for (step, codes) in codes.iter_mut().enumerate() {
+            let brightness = lifted(paper.brightness(step as f64 / steps), black, gain);
+            codes[channel] = (srgb(brightness) * 255.0).round() as u8;
+        }
+    }
+    Ok(codes)
+}
+
+/// Makes the scan of a paper `gain` times as bright, where 1 is its white.
+///
+/// Shadows get all of that, grey nearly all, and what is brighter ever less. White and the `black`
+/// of the paper stay where they are, so lamps and the dark keep their character.
+fn lifted(brightness: f64, black: f64, gain: f64) -> f64 {
+    if gain == 1.0 {
+        return brightness;
+    }
+    let above = (brightness - black) / (1.0 - black);
+    let raised = above * gain / (1.0 + (gain * gain - 1.0) * above * above).sqrt();
+    black + (1.0 - black) * raised
+}
+
 /// The scanner and the paper, set up for one stock.
 pub struct Print {
     /// From the stops of light that the red, green and blue layer hold back to steps of
@@ -69,38 +138,59 @@ pub struct Print {
     to_steps: [f32; 9],
     /// The step at which clear film would print.
     clear: [f32; 3],
-    /// The sRGB code at each step.
-    codes: Vec<u8>,
+    /// The sRGB codes at each step.
+    codes: Vec<[u8; 3]>,
+    /// To print the same negative in another way.
+    stock: Stock,
+    /// Whether this is the print that [`new`](Self::new) makes.
+    plain: bool,
 }
 
 impl Print {
     pub fn new(stock: &Stock) -> Result<Self> {
-        // Unexposed film is a little darker than its clear base, as some crystals always develop.
-        // The scan takes both off, so the density of the base itself makes no difference.
-        let fog = stock.layers.each_ref().map(|layer| stops_held(transmittance(layer, -16.0)));
-        let grey: [f64; 3] = array::from_fn(|layer| {
-            stops_held(transmittance(&stock.layers[layer], 0.0)) - fog[layer]
-        });
-        let steps = STEPS as f64 / HIGHEST;
-        let to_steps: [f64; 9] = array::from_fn(|at| UNMIX[at] / grey[at % 3] * steps);
-        let clear = array::from_fn(|row| {
-            -(0..3).map(|layer| to_steps[row * 3 + layer] * fog[layer]).sum::<f64>() as f32
-        });
-        Ok(Self { to_steps: to_steps.map(|value| value as f32), clear, codes: COLOR.codes()? })
+        Ok(Self { plain: true, ..Self::graded(stock, &PLAIN, 0.0)? })
     }
 
-    /// The same scan, printed in black and white on `paper`.
+    /// The print that `finish` asks for of the same stock, with a scan `lift` stops brighter. How
+    /// this one is finished makes no difference. Returns nothing if it is like that already.
+    pub(super) fn finished(&self, finish: &Finish, lift: f32) -> Result<Option<Self>> {
+        match finish {
+            Finish::Plain if lift == 0.0 && self.plain => Ok(None),
+            Finish::Plain if lift == 0.0 => Self::new(&self.stock).map(Some),
+            Finish::Plain => Self::graded(&self.stock, &PLAIN, lift).map(Some),
+            Finish::Graded(grade) => Self::graded(&self.stock, grade, lift).map(Some),
+            Finish::BlackAndWhite(paper) => {
+                Self::in_black_and_white(&self.stock, paper, lift).map(Some)
+            }
+        }
+    }
+
+    fn graded(stock: &Stock, grade: &Grade, lift: f32) -> Result<Self> {
+        let (to_steps, clear) = scanner(stock, grade);
+        Ok(Self {
+            to_steps,
+            clear,
+            codes: codes(&grade.papers, lift)?,
+            stock: *stock,
+            plain: false,
+        })
+    }
+
+    /// The scan of the plain print, printed in black and white on `paper`.
     ///
     /// Every channel prints the mean of all three, so they are equal to the last bit. Each layer has
     /// crystals of its own, which would colour the grain if the channels were kept apart.
-    pub(super) fn in_black_and_white(&self, paper: &Paper) -> Result<Self> {
+    fn in_black_and_white(stock: &Stock, paper: &Paper, lift: f32) -> Result<Self> {
+        let (to_steps, clear) = scanner(stock, &PLAIN);
         let mean = |channels: [f32; 3]| channels.iter().sum::<f32>() / 3.0;
         let layers: [f32; 3] =
-            array::from_fn(|layer| mean(array::from_fn(|row| self.to_steps[row * 3 + layer])));
+            array::from_fn(|layer| mean(array::from_fn(|row| to_steps[row * 3 + layer])));
         Ok(Self {
             to_steps: array::from_fn(|at| layers[at % 3]),
-            clear: [mean(self.clear); 3],
-            codes: paper.codes()?,
+            clear: [mean(clear); 3],
+            codes: codes(&[*paper; 3], lift)?,
+            stock: *stock,
+            plain: false,
         })
     }
 
@@ -113,18 +203,42 @@ impl Print {
         {
             let (r, g, b) = (stops_lost(red), stops_lost(green), stops_lost(blue));
             *pixel = [
-                self.code(clear_r + rr * r + rg * g + rb * b),
-                self.code(clear_g + gr * r + gg * g + gb * b),
-                self.code(clear_b + br * r + bg * g + bb * b),
+                self.code(0, clear_r + rr * r + rg * g + rb * b),
+                self.code(1, clear_g + gr * r + gg * g + gb * b),
+                self.code(2, clear_b + br * r + bg * g + bb * b),
                 u8::MAX,
             ];
         }
     }
 
-    fn code(&self, step: f32) -> u8 {
+    fn code(&self, channel: usize, step: f32) -> u8 {
         // Casting takes anything below 0 to 0.
-        self.codes[((step + 0.5) as usize).min(STEPS)]
+        self.codes[((step + 0.5) as usize).min(STEPS)][channel]
     }
+}
+
+/// The [`to_steps`](Print::to_steps) and [`clear`](Print::clear) film of a print of `stock`. They come
+/// from nothing but the stock and the grade.
+fn scanner(stock: &Stock, grade: &Grade) -> ([f32; 9], [f32; 3]) {
+    // Unexposed film is a little darker than its clear base, as some crystals always develop.
+    // The scan takes both off, so the density of the base itself makes no difference.
+    let fog = stock.layers.each_ref().map(|layer| stops_held(transmittance(layer, -16.0)));
+    let grey: [f64; 3] = array::from_fn(|layer| {
+        let stops = f64::from(grade.extra_stops);
+        stops_held(transmittance(&stock.layers[layer], stops)) - fog[layer]
+    });
+    let steps = STEPS as f64 / HIGHEST;
+    let to_steps: [f64; 9] = array::from_fn(|at| {
+        let (row, layer) = (at / 3 * 3, at % 3);
+        let unmixed: f64 =
+            (0..3).map(|from| grade.separation[row + from] * UNMIX[from * 3 + layer]).sum();
+        unmixed / grey[layer] * steps
+    });
+    let clear = array::from_fn(|row| {
+        -(0..3).map(|layer| to_steps[row * 3 + layer] * fog[layer]).sum::<f64>() as f32
+    });
+    let to_steps = to_steps.map(|value| value as f32);
+    (to_steps, clear)
 }
 
 /// How many stops darker than [`CLEAR`](super::CLEAR) a sum is. No light at all counts as the least
@@ -211,9 +325,111 @@ mod tests {
         }
     }
 
+    fn finished(look: Look, lift: f32) -> Print {
+        let plain = Print::new(&N500T).unwrap();
+        plain.finished(&look.treatment().finish, lift).unwrap().unwrap_or(plain)
+    }
+
     fn silver() -> Print {
-        let paper = Look::Silver.treatment().black_and_white.as_ref().unwrap();
-        Print::new(&N500T).unwrap().in_black_and_white(paper).unwrap()
+        finished(Look::Silver, 0.0)
+    }
+
+    /// What a grey ramp prints, from 16 stops under grey to as many above it.
+    fn ramp(look: Look, lift: f32) -> impl Iterator<Item = (f64, [u8; 3])> {
+        let paper = finished(look, lift);
+        let extra = f64::from(look.treatment().finish.extra_stops());
+        let stops = (-1600..1600).map(|step| f64::from(step) / 100.0);
+        stops.map(move |stops| (stops, print(&paper, [stops + extra; 3])))
+    }
+
+    /// Looks can tint the dark and the light, but have to leave what lies between alone.
+    #[test]
+    fn prints_grey_as_grey_in_every_look() {
+        for look in Look::ALL {
+            let mut last = [0; 3];
+            for (stops, print) in ramp(look, 0.0) {
+                assert!(print.iter().zip(last).all(|(code, last)| *code >= last), "{print:?}");
+                last = print;
+                if stops == 0.0 {
+                    assert_eq!(print, [118; 3], "{look:?}");
+                }
+                if stops.abs() < 0.5 {
+                    let spread = print.iter().max().unwrap() - print.iter().min().unwrap();
+                    assert!(spread <= 8, "{print:?} at {stops} in {look:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_a_print_that_a_look_does_not_change() {
+        let plain = Print::new(&N500T).unwrap();
+        for look in [Look::Tungsten, Look::Midnight] {
+            let finish = &look.treatment().finish;
+            assert!(plain.finished(finish, 0.0).unwrap().is_none(), "{look:?}");
+            assert!(plain.finished(finish, 0.1).unwrap().is_some(), "{look:?}");
+        }
+    }
+
+    /// However a print is finished already, the next finish starts from the stock.
+    #[test]
+    fn finishes_a_print_alike_whatever_it_was_before() {
+        let plain = Print::new(&N500T).unwrap();
+        let parts = |print: &Print| (print.to_steps, print.clear, print.codes.clone());
+        for (before, after) in Look::ALL.into_iter().flat_map(|a| Look::ALL.map(|b| (a, b))) {
+            let finish = &after.treatment().finish;
+            for lift in [0.0, 0.5] {
+                let twice = finished(before, 1.0).finished(finish, lift).unwrap().unwrap();
+                let once = finished(after, lift);
+                assert!(parts(&twice) == parts(&once), "{after:?} after {before:?}");
+            }
+        }
+        // Back to where it started, after which there is nothing left to do.
+        let back = finished(Look::NightCity, 0.0).finished(&Finish::Plain, 0.0).unwrap().unwrap();
+        assert!(parts(&back) == parts(&plain));
+        assert!(back.finished(&Finish::Plain, 0.0).unwrap().is_none());
+    }
+
+    #[test]
+    fn lifts_the_scan_between_its_black_and_its_white() {
+        for look in Look::ALL {
+            let steps = [-2.0, -1.0, 0.0, 1.0, 2.0]
+                .map(|lift| ramp(look, lift).map(|(_, print)| print).collect::<Vec<_>>());
+            for prints in steps.windows(2) {
+                let (darker, lighter) = (&prints[0], &prints[1]);
+                assert_eq!(darker[0], lighter[0], "the black moved in {look:?}");
+                assert!(lighter.is_sorted_by(|a, b| (0..3).all(|at| a[at] <= b[at])), "{look:?}");
+                let above =
+                    |stops: usize| (darker[(16 + stops) * 100], lighter[(16 + stops) * 100]);
+                for channel in 0..3 {
+                    let (darker, lighter) = above(0);
+                    assert!(lighter[channel] > darker[channel] + 20, "grey in {look:?}");
+                    // A white lamp stays white, however dark the scan.
+                    let (darker, lighter) = above(15);
+                    assert!(darker[channel] > 225 && lighter[channel] >= darker[channel]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn counts_the_lift_in_stops() {
+        let black = COLOR.brightness(0.0);
+        for lift in [-2.0, -1.0, 1.0, 2.0] {
+            let gain = exp(LN_2 * lift);
+            let stops = |brightness| log2(lifted(brightness, black, gain) / brightness);
+            let (shadow, grey) = (stops(GREY / 16.0), stops(GREY));
+            assert!((grey / lift - 1.0).abs() < 0.2, "{grey} instead of {lift}");
+            // The black of the paper takes its share of a shadow and stays as it is.
+            assert!((0.4..1.0).contains(&(shadow / lift)), "{shadow} of {lift}");
+            assert_eq!(lifted(black, black, gain), black);
+            assert!((lifted(1.0, black, gain) - 1.0).abs() < 1e-12);
+            // The opposite lift takes it back.
+            for brightness in [0.01, GREY, 0.5, 0.95] {
+                let back = lifted(lifted(brightness, black, gain), black, 1.0 / gain);
+                assert!((back - brightness).abs() < 1e-9, "{back} from {brightness}");
+            }
+        }
     }
 
     #[test]

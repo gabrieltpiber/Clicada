@@ -38,7 +38,12 @@ internal object ChartDng {
     private const val WHITE = 1023
 
     private const val DIRECTORY_AT = 8
-    private const val PIXELS_AT = 2048
+
+    /** Where the pixels start unless many strips need a longer directory. Truncation tests count on it. */
+    private const val MIN_PIXELS_AT = 2048
+
+    /** Room for the directory without the offset and byte count of each strip. */
+    private const val DIRECTORY_ROOM = 1024
 
     /** The camera's response to white. The patches are scaled by it, so rendering must undo it. */
     private val neutral = doubleArrayOf(0.5, 1.0, 0.625)
@@ -52,19 +57,44 @@ internal object ChartDng {
         across: Int = 1,
         down: Int = 1,
         edit: MutableMap<Int, Field>.() -> Unit = {},
+    ): ByteArray = encode(orientation, across, down, edit) { x, y ->
+        sample(patchAt(x / across, y / down), x, y)
+    }
+
+    /**
+     * A lamp in the middle of a night without any other light, instead of the patches. It is a square of
+     * [side] pixels and clips the sensor.
+     */
+    fun encodeLamp(side: Int, across: Int, down: Int): ByteArray {
+        val left = (CROP_LEFT * 2 + CROP_WIDTH) * across / 2 - side / 2
+        val top = (CROP_TOP * 2 + CROP_HEIGHT) * down / 2 - side / 2
+        return encode(orientation = 1, across, down, edit = {}) { x, y ->
+            if (x - left in 0 until side && y - top in 0 until side) WHITE else BLACK
+        }
+    }
+
+    private fun encode(
+        orientation: Int,
+        across: Int,
+        down: Int,
+        edit: MutableMap<Int, Field>.() -> Unit,
+        sample: (x: Int, y: Int) -> Int,
     ): ByteArray {
         require(across % 2 == 1 && down % 2 == 1) { "The crop origin would be even" }
         val width = WIDTH * across
         val height = HEIGHT * down
-        val file = ByteBuffer.allocate(PIXELS_AT + width * height * 2).order(ByteOrder.LITTLE_ENDIAN)
+        val pixelsAt = pixelsAt(strips = height / ROWS_PER_STRIP)
+        val file = ByteBuffer.allocate(pixelsAt + width * height * 2).order(ByteOrder.LITTLE_ENDIAN)
         file.put("II".toByteArray()).putShort(42).putInt(DIRECTORY_AT)
-        file.putDirectory(fields(orientation, across, down).apply(edit))
-        file.position(PIXELS_AT)
+        file.putDirectory(fields(orientation, across, down, pixelsAt).apply(edit), pixelsAt)
+        file.position(pixelsAt)
         for (y in 0 until height) for (x in 0 until width) {
-            file.putShort(sample(patchAt(x / across, y / down), x, y).toShort())
+            file.putShort(sample(x, y).toShort())
         }
         return file.array()
     }
+
+    private fun pixelsAt(strips: Int) = maxOf(MIN_PIXELS_AT, DIRECTORY_ROOM + strips * 2 * Int.SIZE_BYTES)
 
     /** The patch at a place on the chart before it is made larger. */
     private fun patchAt(x: Int, y: Int): Patch {
@@ -85,7 +115,7 @@ internal object ChartDng {
         return (BLACK + level * (WHITE - BLACK)).roundToInt()
     }
 
-    private fun fields(orientation: Int, across: Int, down: Int): SortedMap<Int, Field> {
+    private fun fields(orientation: Int, across: Int, down: Int, pixelsAt: Int): SortedMap<Int, Field> {
         val width = WIDTH * across
         val height = HEIGHT * down
         val strips = height / ROWS_PER_STRIP
@@ -97,7 +127,7 @@ internal object ChartDng {
             Tag.BITS_PER_SAMPLE to shorts(16),
             Tag.COMPRESSION to shorts(1),
             Tag.PHOTOMETRIC_INTERPRETATION to shorts(32803), // Colour filter array.
-            Tag.STRIP_OFFSETS to longs(*IntArray(strips) { PIXELS_AT + it * stripBytes }),
+            Tag.STRIP_OFFSETS to longs(*IntArray(strips) { pixelsAt + it * stripBytes }),
             Tag.ORIENTATION to shorts(orientation),
             Tag.SAMPLES_PER_PIXEL to shorts(1),
             Tag.ROWS_PER_STRIP to longs(ROWS_PER_STRIP),
@@ -134,8 +164,11 @@ internal object ChartDng {
         )
     }
 
-    /** Writes the entries at the current position, then the values too long to sit inside them. */
-    private fun ByteBuffer.putDirectory(fields: SortedMap<Int, Field>) {
+    /**
+     * Writes the entries at the current position, then the values too long to sit inside them. All of it
+     * must end by [pixelsAt].
+     */
+    private fun ByteBuffer.putDirectory(fields: SortedMap<Int, Field>, pixelsAt: Int) {
         putShort(fields.size.toShort())
         var overflowAt = position() + fields.size * 12 + 4
         for ((tag, field) in fields) {
@@ -149,7 +182,7 @@ internal object ChartDng {
             }
         }
         putInt(0) // No further directory.
-        check(overflowAt <= PIXELS_AT) { "The directory runs into the pixels" }
+        check(overflowAt <= pixelsAt) { "The directory runs into the pixels" }
     }
 
     private fun bytes(vararg values: Int) = Field(1, values.size, ByteArray(values.size) { values[it].toByte() })
