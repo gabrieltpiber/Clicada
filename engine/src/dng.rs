@@ -14,7 +14,7 @@ pub use tiff::Source;
 use tiff::{Directory, Tag, Tiff};
 
 const MAX_BYTES: u64 = 96 << 20;
-const MAX_SIDE: u32 = 8192;
+pub(crate) const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u32 = 16_000_000;
 const MAX_SUB_IFDS: usize = 32;
 
