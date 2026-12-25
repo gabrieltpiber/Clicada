@@ -45,6 +45,14 @@ pub fn recipe(
         3 => Look::Silver,
         4 => Look::NightCity,
         5 => Look::Daylight,
+        6 => Look::Ochre,
+        7 => Look::ThreeStrip,
+        8 => Look::Portrait,
+        9 => Look::BleachBypass,
+        10 => Look::Lagoon,
+        11 => Look::Instant,
+        12 => Look::Super16,
+        13 => Look::BlackSun,
         _ => return Err(Failure::Misused(c"The engine doesn't know this look.")),
     };
     // Java has no unsigned numbers.

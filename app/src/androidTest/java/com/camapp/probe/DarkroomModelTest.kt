@@ -88,7 +88,9 @@ class DarkroomModelTest {
             val names = Look.entries.flatMap { look ->
                 listOf(Recipe.of(look, false), Recipe.of(look, true), Recipe.of(look, false, tuned))
             }.map { jpegName(negative, it) }
-            for (name in names) app.contentResolver.delete(photos, "${Media.DISPLAY_NAME} = ?", arrayOf(name))
+            // All at once, as Gallery takes a moment for each request.
+            val anyName = names.joinToString(prefix = "${Media.DISPLAY_NAME} IN (", postfix = ")") { "?" }
+            app.contentResolver.delete(photos, anyName, names.toTypedArray())
         }
     }
 
@@ -609,6 +611,19 @@ class DarkroomModelTest {
         await { (model.status as? Notice)?.takeIf { it.text.startsWith("Silver") } }
         assertArrayEquals(tungsten.jpeg, publishedJpeg("${name}_Tungsten.jpg"))
         assertArrayEquals(silver.jpeg, publishedJpeg("${name}_Silver.jpg"))
+    }
+
+    /** Not all of them are a single word, and Gallery must keep the rest as it is too. */
+    @Test fun aJpegIsNamedAfterItsLookToTheLetter() {
+        val negative = openNegative()
+        for (look in Look.entries.filterNot { it.label.all(Char::isLetter) }) {
+            onMain { model.choose(look) }
+            val scan = awaitScan(Recipe(look))
+            onMain { model.saveJpeg(negative, scan) }
+            val notice = await { (model.status as? Notice)?.takeIf { look.label in it.text } }
+            assertFalse(notice.text, notice.failed)
+            assertArrayEquals(scan.jpeg, publishedJpeg("${negative.file.nameWithoutExtension}_${look.label}.jpg"))
+        }
     }
 
     @Test fun aJpegOfAnAdjustedFilmSaysSo() {

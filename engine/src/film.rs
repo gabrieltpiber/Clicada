@@ -11,8 +11,9 @@
 //!    to do without grain. (9)
 //! 7. [`Print`] scans the dye. (10)
 //!
-//! A look balances and filters the light in [`exposure`], says how light glows in [`spread`], and
-//! brings its own papers to the [`Print`]. Everything else is the same for all of them.
+//! A look balances and filters the light in [`exposure`], says how light glows in [`spread`] and how
+//! coarse the [grain](Film::grain) is, and brings its own papers to the [`Print`]. Everything else is
+//! the same for all of them.
 //!
 //! Only a window of rows is held at a time. Every pixel depends on the photo and the settings
 //! alone, never on how the frame was divided to get there.
@@ -48,7 +49,7 @@ use crate::stock::Stock;
 use crate::upright::Upright;
 pub use crate::upright::{Band, Pixel};
 use exposure::LayerExposure;
-use print::Finish;
+use look::Treatment;
 use rows::Run;
 use spread::{Optics, Scratch, Spread};
 use workers::share;
@@ -121,7 +122,7 @@ pub struct Film<S> {
     dng: Dng<S>,
     exposure: LayerExposure,
     optics: Optics,
-    finish: &'static Finish,
+    look: &'static Treatment,
     /// Stops by which the scan is brighter.
     lift: f32,
 }
@@ -176,11 +177,11 @@ impl<S: Source> Film<S> {
         let balanced = |kelvin| LayerExposure::new(&camera, kelvin, asked_for, stops);
         let mut exposure = balanced(look.kelvin)?;
         if kelvin != 0 {
-            exposure = balanced(kelvin)?.as_bright_as(&exposure);
+            exposure = balanced(kelvin)?.matched_to(&exposure);
         }
         let exposure = exposure.through(&look.filter);
         let optics = Optics::new(dng.crop.width, dng.crop.height, look, f64::from(glow))?;
-        Ok(Self { dng, exposure, optics, finish: &look.finish, lift })
+        Ok(Self { dng, exposure, optics, look, lift })
     }
 
     /// The whole frame, in the sensor's orientation. It is the DNG's default crop.
@@ -195,13 +196,13 @@ impl<S: Source> Film<S> {
     }
 
     /// The crystals of this photo on `stock`, to be handed to a [`Developer`](crate::grain::Developer).
-    /// The same seed always gives the same ones. Refuses whatever [`check_grain`](Self::check_grain)
-    /// does.
+    /// They are coarser in a look that asks for it. The same look and seed always give the same ones.
+    /// Refuses whatever [`check_grain`](Self::check_grain) does.
     pub fn grain(&self, stock: &Stock, seed: u64) -> Result<Grain> {
         self.check_grain()?;
         let Area { width, height, .. } = self.dng.crop;
         // The reader refuses frames too large for this.
-        Grain::new(stock, seed, width as u32, height as u32)
+        Grain::new(&stock.coarser(self.look.coarseness), seed, width as u32, height as u32)
     }
 
     /// Refuses photos too tiny for [`grain`](Self::grain), before anyone goes looking for a seed.
@@ -258,8 +259,8 @@ impl<S: Source> Film<S> {
 
         let band_rows = band_rows.min(area.height);
         let upright = self.upright(area);
-        let Self { dng, exposure, optics, finish, lift } = self;
-        let finished = print.finished(finish, *lift)?;
+        let Self { dng, exposure, optics, look, lift } = self;
+        let finished = print.finished(&look.finish, *lift)?;
         let print = finished.as_ref().unwrap_or(print);
         let mut workers = Vec::new();
         workers.try_reserve_exact(threads).map_err(Error::from)?;

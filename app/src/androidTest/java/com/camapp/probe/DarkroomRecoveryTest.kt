@@ -7,6 +7,7 @@ import android.provider.MediaStore.Images.Media
 import androidx.lifecycle.SavedStateHandle
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
+import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.Look
 import java.io.File
 import kotlinx.coroutines.job
@@ -153,7 +154,9 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
     @Test fun takesOverTheLooksOfAnOlderVersion() {
         closeDarkrooms()
         val directory = File(originals, "recipes").apply { assertTrue(mkdir()) }
-        File(directory, "CAM_1_1.recipe").writeText(Recipe(Look.Silver).format())
+        // Cyberpunk, under the name it had at first.
+        File(directory, "CAM_1_1.recipe")
+            .writeText("look=NightCity\ngrain=false\nstops=-0.5\nkelvin=4000\nglow=2.0\nlift=1.0")
         File(directory, "CAM_0_1.recipe").writeText(Recipe(Look.Midnight).format()) // Of a deleted photo.
         File(originals, "CAM_1_1.dng").writeText("A negative")
         startQueue(oldRecipes = Recipes(directory))
@@ -161,7 +164,8 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         val entry = awaitStage(1, Stage.Waiting)
         assertFalse(directory.exists())
         onMain { model.open(entry) }
-        assertEquals(Recipe(Look.Silver), await { model.frame?.scan as? Scan.Ready }.recipe)
+        val cyberpunk = Recipe(Look.NightCity, adjustments = Adjustments(-.5f, 4000, 2f, 1f))
+        assertEquals(cyberpunk, await { model.frame?.scan as? Scan.Ready }.recipe)
     }
 
     /** Closes the darkroom, and restarts the queue as that only notices when the app starts. */

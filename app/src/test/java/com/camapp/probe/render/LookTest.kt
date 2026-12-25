@@ -1,0 +1,30 @@
+package com.camapp.probe.render
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class LookTest {
+    /**
+     * The engine knows looks by their id, and saved recipes by their name. The order of the looks must
+     * decide neither. LookRenderTest compares the balance with the engine's own.
+     */
+    @Test fun keepsWhatTheEngineAndSavedRecipesKnowItBy() {
+        val known = listOf(
+            listOf(0, "Neutral", "Neutral", null),
+            listOf(1, "Tungsten", "Tungsten", 3200),
+            listOf(2, "Midnight", "Midnight", 3200),
+            listOf(3, "Silver", "Silver", 3200),
+            listOf(4, "NightCity", "Cyberpunk", 4000),
+            listOf(5, "Daylight", "Daylight", 5500),
+            listOf(6, "Ochre", "Ochre", 5500),
+            listOf(7, "ThreeStrip", "Three-Strip", 5500),
+            listOf(8, "Portrait", "Portrait", 5500),
+            listOf(9, "BleachBypass", "Bleach Bypass", 5500),
+            listOf(10, "Lagoon", "Lagoon", 5000),
+            listOf(11, "Instant", "Instant", 5500),
+            listOf(12, "Super16", "Super 16", 5000),
+            listOf(13, "BlackSun", "Black Sun", 5500),
+        )
+        assertEquals(known, Look.entries.sortedBy { it.id }.map { listOf(it.id, it.name, it.label, it.kelvin) })
+    }
+}

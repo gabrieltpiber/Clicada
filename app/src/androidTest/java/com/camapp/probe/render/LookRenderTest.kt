@@ -4,9 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import java.io.File
 import java.util.concurrent.CancellationException
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -19,6 +22,7 @@ class LookRenderTest {
     @get:Rule val folder = TemporaryFolder()
 
     private val films = Look.entries - Look.Neutral
+    private val blackAndWhite = listOf(Look.Silver, Look.BlackSun)
 
     /** Film is developed the way the sensor lay, so turning the phone moves pixels and changes none. */
     @Test fun standsEveryFilmUpright() {
@@ -56,29 +60,9 @@ class LookRenderTest {
         assertTrue(describe(blue), Color.blue(blue) > maxOf(Color.red(blue), Color.green(blue)))
     }
 
-    /** engine/android/src/film.rs has the same numbers. The order of the looks must not decide them. */
-    @Test fun keepsTheIdsThatTheEngineKnows() {
-        assertEquals(
-            mapOf(
-                Look.Neutral to 0,
-                Look.Tungsten to 1,
-                Look.Midnight to 2,
-                Look.Silver to 3,
-                Look.NightCity to 4,
-                Look.Daylight to 5,
-            ),
-            Look.entries.associateWith { it.id },
-        )
-    }
-
     /** Different looks could still be the wrong ones, if the engine mixed up their ids. */
     @Test fun developsTheLookThatWasAskedFor() {
         val file = write(chart(orientation = 1))
-        for (pixel in NeutralRenderer.render(file, Look.Silver).pixels()) {
-            val grey = Color.red(pixel) == Color.green(pixel) && Color.green(pixel) == Color.blue(pixel)
-            assertTrue("Silver has ${describe(pixel)}", grey)
-        }
-
         val midnight = NeutralRenderer.render(file, Look.Midnight)
         val red = midnight.getPixel(midnight.width / 4, midnight.height / 4)
         val blue = midnight.getPixel(midnight.width / 4, midnight.height * 3 / 4)
@@ -94,6 +78,58 @@ class LookRenderTest {
         val (daylightGrey, tungstenGrey) = listOf(Look.Daylight, Look.Tungsten).map { greyPatch(file, it) }
         val greys = "${describe(daylightGrey)} and ${describe(tungstenGrey)}"
         assertTrue(greys, warmth(daylightGrey) >= warmth(tungstenGrey) + 10)
+    }
+
+    /**
+     * Most looks for the day share a balance, so only their colours, tones and grain can tell whether the
+     * engine mixed up their ids. Together with the test of black and white, it lets no two trade places.
+     */
+    @Test fun givesEveryLookForTheDayItsOwnCharacter() {
+        val file = write(chart(orientation = 1))
+        val sliver = write(sliver())
+        val looks = films.filter { checkNotNull(it.kelvin) >= 5000 } - blackAndWhite
+        fun assertMost(what: String, look: Look, measure: (Look) -> Int) =
+            assertRises("$look has the most $what", listOf((looks - look).maxOf(measure), measure(look)))
+
+        val greys = looks.associateWith { greyPatch(file, it) }
+        assertMost("warmth in grey", Look.Ochre) { warmth(greys.getValue(it)) }
+
+        val shadows = looks.associateWith { greyPatch(file, it, Adjustments(stops = -3f)) }
+        assertMost("light in its shadows", Look.Instant) { brightness(shadows.getValue(it)) }
+        assertMost("cyan in its shadows", Look.Lagoon) {
+            val shadow = shadows.getValue(it)
+            minOf(Color.green(shadow), Color.blue(shadow)) - Color.red(shadow)
+        }
+
+        val reds = looks.associateWith { redPatch(file, it) }
+        assertMost("colour", Look.ThreeStrip) { colour(reds.getValue(it)) }
+        val muted = listOf(Look.BleachBypass, Look.Portrait, Look.Daylight)
+        assertRises("Colour of $muted", muted.map { colour(reds.getValue(it)) })
+        // Instant is about as muted, but pale where silver leaves deep blacks.
+        val dense = listOf(Look.BleachBypass, Look.Daylight)
+        assertRises("Shadows of $dense", dense.map { brightness(shadows.getValue(it)) })
+
+        val grain = looks.associateWith { roughness(NeutralRenderer.render(sliver, it, grain = true)) }
+        assertMost("grain", Look.Super16) { grain.getValue(it) }
+
+        // An orange filter holds back blue, which Silver lets through.
+        val filtered = listOf(Look.BlackSun, Look.Silver)
+        assertRises("Blue on $filtered", filtered.map { brightness(bluePatch(file, it)) })
+    }
+
+    /** Not even light of another colour may tint it, nor crystals, which every layer has of its own. */
+    @Test fun leavesColourOutOfBlackAndWhiteFilmOnly() {
+        val file = write(chart(orientation = 1))
+        val sliver = write(sliver())
+        for (look in blackAndWhite) {
+            for (adjustments in listOf(2000, 5500, 7500).map { Adjustments(kelvin = it) } + Adjustments() + ADJUSTED) {
+                assertGrey("$look with $adjustments", NeutralRenderer.render(file, look, adjustments = adjustments))
+            }
+            assertGrey("$look with grain", NeutralRenderer.render(sliver, look, grain = true))
+        }
+        for (look in films - blackAndWhite) {
+            assertFalse("$look has no colour", NeutralRenderer.render(file, look).pixels().all(::isGrey))
+        }
     }
 
     @Test fun developsEveryLookDifferently() {
@@ -117,7 +153,7 @@ class LookRenderTest {
      */
     @Test fun balancesTheFilmForTheLightAskedFor() {
         val file = write(chart(orientation = 1))
-        for (look in films - Look.Silver) assertRises("$look by kelvin", listOf(3200, 4500, 7500).map {
+        for (look in films - blackAndWhite) assertRises("$look by kelvin", listOf(3200, 4500, 7500).map {
             warmth(greyPatch(file, look, Adjustments(stops = -2f, kelvin = it)))
         })
     }
@@ -132,13 +168,25 @@ class LookRenderTest {
         }
     }
 
-    /** Black film shows nothing of the lamp but its glow. */
+    /**
+     * Black film shows nothing of the lamp but its glow. A whole night takes a while on every film, so
+     * all but one develop only the pixel that counts.
+     */
     @Test fun glowsAroundLampsAsStronglyAsAskedFor() {
         val file = write(ChartDng.encodeLamp(LAMP, across = NIGHT, down = NIGHT))
-        for (look in films) assertRises("$look by glow", listOf(0f, 1f, 2f).map {
-            val scan = NeutralRenderer.render(file, look, adjustments = Adjustments(glow = it))
-            brightness(scan.getPixel(scan.width / 2 + LAMP, scan.height / 2))
-        })
+        val beside = Region(
+            left = ChartDng.CROP_WIDTH * NIGHT / 2 + LAMP,
+            top = ChartDng.CROP_HEIGHT * NIGHT / 2,
+            width = 1,
+            height = 1,
+        )
+        fun glowing(look: Look, glow: Float) =
+            NeutralRenderer.renderRegion(file, look, adjustments = Adjustments(glow = glow), region = beside)
+                .getPixel(0, 0)
+        for (look in films) assertRises("$look by glow", listOf(0f, 1f, 2f).map { brightness(glowing(look, it)) })
+
+        val whole = NeutralRenderer.render(file, Look.NightCity, adjustments = Adjustments(glow = 2f))
+        assertEquals(whole.getPixel(beside.left, beside.top), glowing(Look.NightCity, 2f))
     }
 
     @Test fun brightensTheScanAsFarAsAskedFor() {
@@ -220,11 +268,8 @@ class LookRenderTest {
         }
     }
 
-    /** On a sliver of film, as long as a whole frame but only four pixels high to be quick. */
     @Test fun growsTheSameCrystalsFromTheSameFile() {
-        val sliver = ChartDng.encode(orientation = 1, across = LONG) {
-            put(Tag.DEFAULT_CROP_SIZE, longs(ChartDng.CROP_WIDTH * LONG, 4))
-        }
+        val sliver = sliver()
         // The last sample lies far outside the crop, so this is another file of the same picture.
         val copy = sliver.copyOf().also { it[it.size - 2]++ }
         val smooth = render(sliver, Look.Tungsten)
@@ -238,6 +283,11 @@ class LookRenderTest {
 
     /** Large enough to take three bands. */
     private fun chart(orientation: Int) = ChartDng.encode(orientation, across = LARGER, down = LARGER)
+
+    /** As long as a whole frame, but only four pixels high so that its crystals are quick. */
+    private fun sliver() = ChartDng.encode(orientation = 1, across = LONG) {
+        put(Tag.DEFAULT_CROP_SIZE, longs(ChartDng.CROP_WIDTH * LONG, 4))
+    }
 
     private fun render(dng: ByteArray, look: Look, grain: Boolean = false): Bitmap =
         NeutralRenderer.render(write(dng), look, grain)
@@ -272,6 +322,17 @@ class LookRenderTest {
     private fun assertRises(what: String, values: List<Int>) =
         assertTrue("$what: $values", values.zipWithNext().all { (value, next) -> next >= value + 3 })
 
+    /** In more than one tone, as a scan that is all black would have no colour either. */
+    private fun assertGrey(what: String, scan: Bitmap) {
+        val tones = scan.pixels().distinct()
+        val tinted = tones.find { !isGrey(it) }
+        assertNull("$what has ${tinted?.let(::describe)}", tinted)
+        assertTrue("$what is blank", tones.size > 1)
+    }
+
+    private fun isGrey(pixel: Int) =
+        Color.red(pixel) == Color.green(pixel) && Color.green(pixel) == Color.blue(pixel)
+
     private fun assertRefused(reason: String, render: () -> Unit) {
         assertEquals(reason, assertThrows(reason, IllegalArgumentException::class.java) { render() }.message)
     }
@@ -290,9 +351,34 @@ class LookRenderTest {
         return scan.getPixel(scan.width * 3 / 4, scan.height * 3 / 4)
     }
 
+    private fun redPatch(file: File, look: Look): Int {
+        val scan = NeutralRenderer.render(file, look)
+        return scan.getPixel(scan.width / 4, scan.height / 4)
+    }
+
+    private fun bluePatch(file: File, look: Look): Int {
+        val scan = NeutralRenderer.render(file, look)
+        return scan.getPixel(scan.width / 4, scan.height * 3 / 4)
+    }
+
+    /** How far the brightness of a [sliver] strays from its average, well inside the red patch. */
+    private fun roughness(scan: Bitmap): Int {
+        val patch = IntArray(scan.width / 4 * scan.height)
+        scan.getPixels(patch, 0, scan.width / 4, scan.width / 8, 0, scan.width / 4, scan.height)
+        val tones = patch.map(::brightness)
+        val average = tones.average()
+        return sqrt(tones.map { (it - average) * (it - average) }.average()).roundToInt()
+    }
+
     private fun brightness(pixel: Int) = Color.red(pixel) + Color.green(pixel) + Color.blue(pixel)
 
     private fun warmth(pixel: Int) = Color.red(pixel) - Color.blue(pixel)
+
+    /** How far a pixel is from grey. */
+    private fun colour(pixel: Int): Int {
+        val (red, green, blue) = listOf(Color.red(pixel), Color.green(pixel), Color.blue(pixel))
+        return maxOf(red, green, blue) - minOf(red, green, blue)
+    }
 
     private fun describe(pixel: Int) = "rgb(${Color.red(pixel)}, ${Color.green(pixel)}, ${Color.blue(pixel)})"
 
