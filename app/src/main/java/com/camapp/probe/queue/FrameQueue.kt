@@ -34,6 +34,24 @@ private const val MAX_INTERRUPTIONS = 2
 /** How far a frame has come. The database stores the names, so changing one takes a migration. */
 internal enum class Stage { Waiting, Developing, Ready, Failed }
 
+/** How a call to [FrameQueue.developNext] ended. */
+internal enum class DevelopmentOutcome {
+    /** The frame has a new scan. */
+    Developed,
+
+    /** The frame says why in [QueueFrame.failure], and waits for the user. */
+    Failed,
+
+    /** The queue was paused, or the frame was deleted or needs something else now. */
+    Stopped,
+
+    /** The render ran out of memory. Its frame has gone to the end of the queue. */
+    OutOfMemory,
+
+    /** No frame was waiting, or the queue was already paused. */
+    Idle,
+}
+
 /** One frame of the strip. To read its files, use [FrameQueue.withOriginal] and [FrameQueue.withScan]. */
 internal data class QueueFrame(
     /** Stays with the frame for good. No other frame gets it, not even after this one is deleted. */
@@ -187,16 +205,18 @@ internal class FrameQueue(
     suspend fun setPaused(paused: Boolean) = exclusively { dao.set(Control(paused = paused)) }
 
     /**
-     * Develops the frame that has waited longest. Returns false if there is none or the queue is
-     * paused. Call it again until then, and from then on whenever [frames] or [paused] changes.
+     * Develops the frame that has waited longest. Call it again until it returns
+     * [DevelopmentOutcome.Idle], and from then on whenever [frames] or [paused] changes.
      *
      * [render] turns the original into a JPEG on a background thread. If it throws, only that frame
-     * fails, and the message of an IllegalArgumentException is shown to the user.
+     * fails, and the message of an IllegalArgumentException is shown to the user. An OutOfMemoryError
+     * says more about the phone than about the frame, so that one is developed again after the others.
+     * It is up to the caller to stop trying.
      *
      * It is cancelled when the queue is paused, or the frame is deleted or gets another recipe. Cancel
      * the caller to stop for any other reason. A frame stopped like that keeps its place in the queue.
      */
-    suspend fun developNext(render: suspend (QueueFrame) -> ByteArray): Boolean = lane.withLock {
+    suspend fun developNext(render: suspend (QueueFrame) -> ByteArray): DevelopmentOutcome = lane.withLock {
         val job = UUID.randomUUID().toString()
         try {
             developNext(job, render)
@@ -206,37 +226,39 @@ internal class FrameQueue(
         }
     }
 
-    private suspend fun developNext(job: String, render: suspend (QueueFrame) -> ByteArray): Boolean {
+    private suspend fun developNext(job: String, render: suspend (QueueFrame) -> ByteArray): DevelopmentOutcome {
         try {
             val row = exclusively {
                 dao.next()?.copy(stage = Stage.Developing, job = job)?.also { dao.update(it) }
-            } ?: return false
-            val failure = attempt(job) { render(describe(row)) }
-            if (failure != null) settle(job) { it.copy(stage = Stage.Failed, failure = failure) }
+            } ?: return DevelopmentOutcome.Idle
+            return attempt(job) { render(describe(row)) }
         } catch (_: CancellationException) {
             // Needed even if that hit the claim above, which may have gone through all the same.
             settle(job) { it.copy(stage = Stage.Waiting) }
             currentCoroutineContext().ensureActive()
+            return DevelopmentOutcome.Stopped
         }
-        return true
     }
 
-    /** Returns null if the scan was stored, or else the reason to show. */
-    private suspend fun attempt(job: String, render: suspend () -> ByteArray): String? {
+    /** Ends [job] in every case but a cancellation. */
+    private suspend fun attempt(job: String, render: suspend () -> ByteArray): DevelopmentOutcome {
         var developed = false
-        return try {
+        val failure = try {
             val jpeg = whileWanted(job, render)
             developed = true
-            store(job, jpeg)
-            null
+            return if (store(job, jpeg)) DevelopmentOutcome.Developed else DevelopmentOutcome.Stopped
         } catch (e: CancellationException) {
             throw e
         } catch (_: OutOfMemoryError) {
-            "There isn't enough free memory. Close other apps and try again."
+            // To the end, or a photo that never fits would hold up all the others.
+            settle(job) { it.copy(stage = Stage.Waiting, position = dao.tail()) }
+            return DevelopmentOutcome.OutOfMemory
         } catch (e: Exception) {
             if (developed) "The finished photo couldn't be stored. Check free storage and try again."
             else (e as? IllegalArgumentException)?.message ?: "The file couldn't be read."
         }
+        val failed = settle(job) { it.copy(stage = Stage.Failed, failure = failure) }
+        return if (failed) DevelopmentOutcome.Failed else DevelopmentOutcome.Stopped
     }
 
     private suspend fun whileWanted(job: String, render: suspend () -> ByteArray): ByteArray = coroutineScope {
@@ -255,8 +277,8 @@ internal class FrameQueue(
         rendering.await().also { watch.cancel() }
     }
 
-    /** Stores the scan of [job], unless its frame has been deleted or needs something else by now. */
-    private suspend fun store(job: String, jpeg: ByteArray) = withContext(Dispatchers.IO + NonCancellable) {
+    /** Stores the scan of [job]. Returns false if its frame has been deleted or needs something else by now. */
+    private suspend fun store(job: String, jpeg: ByteArray): Boolean = withContext(Dispatchers.IO + NonCancellable) {
         var stored = false
         try {
             val size = scans.write(job, jpeg) // Before the lock, as a new photo may be waiting for that.
@@ -272,11 +294,14 @@ internal class FrameQueue(
         } finally {
             if (!stored) scans.remove(job)
         }
+        stored
     }
 
-    /** Ends [job] by making [change] to its frame, if it is still the job of one. */
-    private suspend fun settle(job: String, change: (FrameRow) -> FrameRow) = exclusively {
-        dao.findJob(job)?.let { dao.update(change(it).copy(job = null)) }
+    /** Ends [job] by making [change] to its frame. Returns false if it is no longer the job of one. */
+    private suspend fun settle(job: String, change: suspend (FrameRow) -> FrameRow): Boolean = exclusively {
+        val row = dao.findJob(job) ?: return@exclusively false
+        dao.update(change(row).copy(job = null))
+        true
     }
 
     private suspend fun <T : Any> reading(number: Long, read: suspend (QueueFrame) -> T?): T? {

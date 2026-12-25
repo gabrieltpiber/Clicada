@@ -3,6 +3,7 @@ package com.camapp.probe.queue
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Size
@@ -97,10 +98,14 @@ private fun File.writeDurably(write: (OutputStream) -> Unit) = FileOutputStream(
 
 /** Makes what was renamed or deleted in this directory stay that way after a power cut. */
 internal fun File.syncDirectory() {
-    val descriptor = Os.open(path, OsConstants.O_RDONLY, 0)
     try {
-        Os.fsync(descriptor)
-    } finally {
-        Os.close(descriptor)
+        val descriptor = Os.open(path, OsConstants.O_RDONLY, 0)
+        try {
+            Os.fsync(descriptor)
+        } finally {
+            Os.close(descriptor)
+        }
+    } catch (e: ErrnoException) { // Isn't an IOException, which is what callers expect of storage.
+        throw IOException("Can't sync $name.", e)
     }
 }
