@@ -4,7 +4,7 @@ use std::result;
 
 use super::{Develop, Latent};
 use crate::dng::Area;
-use crate::grain::{self, Developer, Layer, Region};
+use crate::grain::{self, Developer, Region};
 
 impl Develop for Developer<'_> {
     fn margin(&self, frame: Area) -> usize {
@@ -12,20 +12,17 @@ impl Develop for Developer<'_> {
         self.reach() as usize
     }
 
-    /// Develops one layer after the other, on the developer's own threads.
+    /// Develops all layers at once, on the developer's own threads.
     fn develop<E>(
         &mut self,
         latent: &Latent,
         area: Area,
         sums: [&mut [u32]; 3],
-        mut check_active: impl FnMut() -> result::Result<(), E>,
+        check_active: impl FnMut() -> result::Result<(), E>,
     ) -> result::Result<(), E> {
-        let layers = [Layer::Red, Layer::Green, Layer::Blue];
-        for ((layer, codes), sums) in layers.into_iter().zip(latent.codes).zip(sums) {
-            let codes = grain::Latent::new(region(latent.area), codes, latent.area.width);
-            self.develop(layer, &codes, region(area), sums, &mut check_active)?;
-        }
-        Ok(())
+        let held = region(latent.area);
+        let latents = latent.codes.map(|codes| grain::Latent::new(held, codes, latent.area.width));
+        self.develop_layers(latents, region(area), sums, check_active)
     }
 }
 

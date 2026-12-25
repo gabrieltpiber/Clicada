@@ -271,7 +271,8 @@ class LookRenderTest {
         val beforeCrystals = SEED_CHECKS + countChecks(file)
 
         // While the file is read for the seed, before the first crystal, and after some. The engine
-        // checks before each of the three layers, so it always gets that far.
+        // checks after each block of crystals that the calling thread develops. That gets far more than
+        // two of the 192, though how many depends on the other threads.
         for (last in listOf(1, SEED_CHECKS, beforeCrystals + 1, beforeCrystals + 3)) {
             assertGivesUp(file, grain = true, last)
             assertGivesUp(file, grain = true, last, Look.NightCity, ADJUSTED)
@@ -289,6 +290,46 @@ class LookRenderTest {
         assertFalse("There is no grain", grainy.sameAs(smooth))
         assertTrue("The grain changed", grainy.sameAs(render(sliver, Look.Tungsten, grain = true)))
         assertFalse("Both files have one grain", grainy.sameAs(render(copy, Look.Tungsten, grain = true)))
+    }
+
+    @Test fun developsTheSamePixelsOnAnyNumberOfThreads() {
+        val chart = write(chart(orientation = 6))
+        val sliver = write(sliver())
+        for ((file, look, grain) in listOf(
+            Triple(chart, Look.NightCity, false),
+            Triple(sliver, Look.Tungsten, true),
+            Triple(sliver, Look.Super16, true),
+        )) {
+            val expected = NeutralRenderer.render(file, look, grain, ADJUSTED)
+            for (threads in listOf(1, 3, 5)) {
+                val scan = NeutralRenderer.render(file, look, grain, ADJUSTED, threads)
+                assertTrue("$look on $threads threads, grain: $grain", scan.sameAs(expected))
+            }
+        }
+    }
+
+    /** Bands are cut from the sensor's rows, which are columns of a scan that was turned upright. */
+    @Test fun reportsEveryBandOfFilm() {
+        for (orientation in listOf(1, 6)) {
+            val file = write(chart(orientation))
+            assertReports("smooth in orientation $orientation", bands = 3) {
+                NeutralRenderer.render(file, Look.Tungsten, onProgress = it)
+            }
+        }
+
+        // Narrow strips of a photo as long as a real one, across 130 of its rows, so the crystals are quick.
+        for ((orientation, region) in listOf(1 to Region(2000, 10, 16, 130), 6 to Region(10, 2000, 130, 16))) {
+            val file = write(ChartDng.encode(orientation, across = LONG, down = LARGER))
+            assertReports("grain in orientation $orientation", bands = 3) {
+                NeutralRenderer.renderRegion(file, Look.Tungsten, grain = true, region = region, onProgress = it)
+            }
+        }
+    }
+
+    private fun assertReports(what: String, bands: Int, render: ((Int, Int) -> Unit) -> Unit) {
+        val reports = mutableListOf<Pair<Int, Int>>()
+        render { done, total -> reports += done to total }
+        assertEquals(what, (1..bands).map { it to bands }, reports)
     }
 
     /** Large enough to take three bands. */
