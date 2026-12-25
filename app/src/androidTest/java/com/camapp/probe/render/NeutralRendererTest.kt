@@ -4,15 +4,17 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.ColorSpace
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.CancellationException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-/** Renders negatives from disk to bitmaps through the real parser. */
+/** Takes negatives from disk to bitmaps through the real engine. Its own tests cover what it makes of them. */
 class NeutralRendererTest {
     @get:Rule val folder = TemporaryFolder()
 
@@ -41,65 +43,85 @@ class NeutralRendererTest {
     /** The chart's 48 rows take two bands. */
     @Test fun stopsBetweenBandsWhenTheCallerGivesUp() {
         val file = write(ChartDng.encode(orientation = 1))
-        var checks = 0
-        assertThrows(CancellationException::class.java) {
-            NeutralRenderer.render(file) {
-                checks++
-                throw CancellationException()
+        for (last in 1..2) {
+            val reason = CancellationException()
+            var checks = 0
+            val thrown = assertThrows(CancellationException::class.java) {
+                NeutralRenderer.render(file) { if (++checks == last) throw reason }
             }
+            assertSame(reason, thrown)
+            assertEquals(last, checks)
         }
-        assertEquals(1, checks)
 
+        var checks = 0
         NeutralRenderer.render(file) { checks++ }
-        assertEquals(3, checks)
+        assertEquals(2, checks)
     }
 
-    @Test fun rejectsATruncatedNegative() {
+    @Test fun refusesATruncatedNegative() {
         val whole = ChartDng.encode(orientation = 6)
         val cuts = mapOf(
-            "empty" to 0,
-            "inside the header" to 6,
-            "inside the directory" to 100,
-            "inside the pixels" to whole.size / 2,
-            "one sample short" to whole.size - 2,
+            0 to "The DNG is incomplete.",
+            6 to "The DNG is incomplete.",
+            100 to "The DNG is incomplete.", // Inside the directory.
+            whole.size / 2 to "The DNG is incomplete: strip 13 lies outside the file.",
+            whole.size - 2 to "The DNG is incomplete: strip 31 lies outside the file.",
         )
-        for ((name, length) in cuts) assertRejected(name, whole.copyOf(length))
+        for ((length, reason) in cuts) assertRefused(reason, whole.copyOf(length))
     }
 
-    @Test fun rejectsAFileThatIsNotATiff() {
-        assertRejected("text", "This is not a negative. ".repeat(100).toByteArray())
+    @Test fun refusesAFileThatIsNotATiff() {
+        assertRefused("This isn't a DNG file.", "This is not a negative. ".repeat(100).toByteArray())
     }
 
-    @Test fun rejectsANegativeWithoutTheColourMetadataItNeeds() {
+    @Test fun refusesANegativeWithoutTheColourMetadataItNeeds() {
         for ((name, tag) in mapOf(
             "AsShotNeutral" to Tag.AS_SHOT_NEUTRAL,
             "ForwardMatrix1" to Tag.FORWARD_MATRIX_1,
-        )) assertRejected("no $name", ChartDng.encode(orientation = 6) { remove(tag) })
+        )) assertRefused(
+            "The DNG has no $name, which its colour depends on.",
+            ChartDng.encode(orientation = 6) { remove(tag) },
+        )
     }
 
     /** Believing either claim would ask for gigabytes. */
-    @Test fun rejectsSizesTheFileCannotHoldWithoutAllocatingThem() {
-        assertRejected("dimensions", ChartDng.encode(orientation = 6) {
-            val side = 65_535
-            put(Tag.IMAGE_WIDTH, longs(side))
-            put(Tag.IMAGE_LENGTH, longs(side))
-            put(Tag.ACTIVE_AREA, longs(0, 0, side, side))
-            put(Tag.DEFAULT_CROP_ORIGIN, longs(0, 0))
-            put(Tag.DEFAULT_CROP_SIZE, longs(side, side))
-        })
-        assertRejected("strip count", ChartDng.encode(orientation = 6) {
-            put(Tag.STRIP_OFFSETS, getValue(Tag.STRIP_OFFSETS).copy(count = Int.MAX_VALUE))
-        })
+    @Test fun refusesSizesTheFileCannotHoldWithoutAllocatingThem() {
+        assertRefused(
+            "The mosaic is 65535x65535. At most 8192 pixels a side and 16 megapixels are supported.",
+            ChartDng.encode(orientation = 6) {
+                val side = 65_535
+                put(Tag.IMAGE_WIDTH, longs(side))
+                put(Tag.IMAGE_LENGTH, longs(side))
+                put(Tag.ACTIVE_AREA, longs(0, 0, side, side))
+                put(Tag.DEFAULT_CROP_ORIGIN, longs(0, 0))
+                put(Tag.DEFAULT_CROP_SIZE, longs(side, side))
+            },
+        )
+        assertRefused(
+            "StripOffsets has 2147483647 values instead of 32.",
+            ChartDng.encode(orientation = 6) {
+                put(Tag.STRIP_OFFSETS, getValue(Tag.STRIP_OFFSETS).copy(count = Int.MAX_VALUE))
+            },
+        )
+    }
+
+    @Test fun reportsAFileThatCannotBeReadAsAnIoFailure() {
+        for (file in listOf(File(folder.root, "missing.dng"), folder.root)) {
+            assertThrows(IOException::class.java) { NeutralRenderer.check(file) }
+            assertThrows(IOException::class.java) { NeutralRenderer.render(file) }
+        }
     }
 
     private fun render(dng: ByteArray): Bitmap = NeutralRenderer.render(write(dng))
 
     private fun write(dng: ByteArray): File = folder.newFile().apply { writeBytes(dng) }
 
-    /** Only the documented refusal counts: running out of heap or indexing out of bounds fails the test. */
-    private fun assertRejected(name: String, dng: ByteArray) {
+    /** An import is checked without rendering it, so both must refuse alike and say the same. */
+    private fun assertRefused(reason: String, dng: ByteArray) {
         val file = write(dng)
-        assertThrows(name, IllegalArgumentException::class.java) { NeutralRenderer.render(file) }
+        for (attempt in listOf(NeutralRenderer::check, { NeutralRenderer.render(it) })) {
+            assertEquals(reason, assertThrows(reason, IllegalArgumentException::class.java) { attempt(file) }.message)
+        }
     }
 
     private fun assertSize(width: Int, height: Int, bitmap: Bitmap) =

@@ -34,4 +34,13 @@ The Samsung Galaxy S23 is our first physical test target. The camera uses the re
 
 ## Build the probe
 
-Use JDK 21 and Android SDK Platform 36 with Build Tools 35.0.0. Set `ANDROID_HOME` to your SDK directory or configure `sdk.dir` in `local.properties`. On Windows, run `gradlew.bat testDebugUnitTest assembleDebug`. On macOS and Linux, use `./gradlew testDebugUnitTest assembleDebug`. Run the wrapper’s `installDebug` task with a connected Android 10+ device or emulator to try it.
+The app is Kotlin. The engine that reads DNGs and develops them is Rust, in `engine/`. Gradle builds both, so you need:
+
+- JDK 21.
+- Android SDK Platform 36, Build Tools 35.0.0 and NDK 29.0.14206865. Set `ANDROID_HOME` to your SDK directory or configure `sdk.dir` in `local.properties`.
+- Rust 1.100 or later with the two Android targets: `rustup target add aarch64-linux-android x86_64-linux-android`.
+- [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) 4: `cargo install cargo-ndk --locked`.
+
+On Windows, run `gradlew.bat testDebugUnitTest assembleDebug`. On macOS and Linux, use `./gradlew testDebugUnitTest assembleDebug`. Run the wrapper’s `installDebug` task with a connected 64-bit Android 10+ device or emulator to try it.
+
+The engine doesn’t need Android for its own tests. Run `cargo test` in `engine/`.

@@ -5,8 +5,7 @@ import android.hardware.camera2.TotalCaptureResult
 import android.media.Image
 import android.media.ExifInterface
 import android.util.Size
-import com.camapp.probe.raw.BayerDng
-import com.camapp.probe.render.NeutralColor
+import com.camapp.probe.render.NeutralRenderer
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -15,11 +14,18 @@ import java.text.DateFormat
 import java.util.Date
 
 private const val HEADROOM = 16L shl 20
+private const val MAX_IMPORT_BYTES = 96L shl 20 // The engine refuses anything larger.
 private const val CAPTURED = "CAM_"
 private const val IMPORTED = "IMP_"
 
-/** The private originals. A DNG appears here whole or not at all, and is never changed afterwards. */
-internal class Negatives(private val directory: File) {
+/**
+ * The private originals. A DNG appears here whole or not at all, and is never changed afterwards.
+ * An import only becomes one if [requireDevelopable] accepts it.
+ */
+internal class Negatives(
+    private val directory: File,
+    private val requireDevelopable: (File) -> Unit = { NeutralRenderer.check(it) },
+) {
     data class Negative(val file: File, val modified: Long, val size: Long) {
         val imported get() = file.name.startsWith(IMPORTED)
         val label: String get() = DateFormat.getDateTimeInstance().format(Date(modified))
@@ -55,7 +61,7 @@ internal class Negatives(private val directory: File) {
      * IllegalArgumentExceptions whose message can be shown.
      */
     fun admit(source: InputStream): File =
-        commit(IMPORTED, BayerDng.MAX_BYTES, write = source::copyWithinLimit, verify = ::requireDevelopable)
+        commit(IMPORTED, MAX_IMPORT_BYTES, write = source::copyWithinLimit, verify = requireDevelopable)
 
     /** Each prefix must have a single writer: its .part files are taken for leftovers and deleted. */
     private fun commit(
@@ -89,11 +95,6 @@ internal class Negatives(private val directory: File) {
 
 private fun mosaicBytes(width: Int, height: Int) = 2L * width * height
 
-/** Refuses whatever the darkroom would, down to colour that only fails once a render sets it up. */
-private fun requireDevelopable(file: File) {
-    BayerDng.open(file).use { raw -> NeutralColor(raw.neutral, raw.forwardMatrix, raw.baselineExposure) }
-}
-
 /** Counts what arrives, since a provider's own idea of the size can be missing or wrong. */
 private fun InputStream.copyWithinLimit(output: OutputStream) {
     val buffer = ByteArray(1 shl 16)
@@ -102,7 +103,7 @@ private fun InputStream.copyWithinLimit(output: OutputStream) {
         val count = read(buffer)
         if (count < 0) return
         total += count
-        require(total <= BayerDng.MAX_BYTES) { "The file is larger than ${BayerDng.MAX_BYTES shr 20} MiB." }
+        require(total <= MAX_IMPORT_BYTES) { "The file is larger than ${MAX_IMPORT_BYTES shr 20} MiB." }
         output.write(buffer, 0, count)
     }
 }
