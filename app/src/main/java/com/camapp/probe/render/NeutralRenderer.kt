@@ -2,45 +2,104 @@ package com.camapp.probe.render
 
 import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 
 /**
- * Develops a Camera2 DNG into a plain upright sRGB scan of its default crop. The work is done by the
- * Rust engine in engine/.
+ * Develops a Camera2 DNG into an upright sRGB scan of its default crop, plain or in the [Look] of a
+ * film. The work is done by the Rust engine in engine/.
  *
  * A file that is damaged or needs something that isn't supported fails with an
  * IllegalArgumentException whose message can be shown, and one that can't be read with an IOException.
  */
 internal object NeutralRenderer {
+    private const val SEED_CHUNK_BYTES = 1 shl 20
+
     init {
         System.loadLibrary("camapp_engine_android")
     }
 
-    /** Refuses whatever [render] would, without developing a single row. */
+    /**
+     * Refuses whatever a neutral [render] would, without developing a single row. Film can still
+     * refuse the file, as it also depends on the camera's ColorMatrix.
+     */
     fun check(file: File) {
-        file.openToRead().use { measure(it.fd) }
+        file.openToRead().use { measure(it.fd, Look.Neutral.id, grain = false) }
     }
 
-    /** Calls [checkActive] before placing each band. It can throw to abandon the render. */
-    fun render(file: File, checkActive: () -> Unit = {}): Bitmap = file.openToRead().use { dng ->
-        val size = measure(dng.fd)
-        val bitmap = Bitmap.createBitmap((size ushr 32).toInt(), size.toInt(), Bitmap.Config.ARGB_8888)
-        try {
-            develop(dng.fd, bitmap, checkActive)
-        } catch (failure: Throwable) {
-            bitmap.recycle()
-            throw failure
+    /** Renders [Look.Neutral]. Calls [checkActive] before placing each band. It can throw to abandon the render. */
+    fun render(file: File, checkActive: () -> Unit = {}): Bitmap =
+        render(file, Look.Neutral, checkActive = checkActive)
+
+    /**
+     * Renders [look], with every crystal of the film if it is to have [grain]. That takes far longer
+     * and needs a photo of at least 1000 pixels on the long side. The same file always gets the same
+     * crystals. [Look.Neutral] isn't film, so it never has any.
+     *
+     * Calls [checkActive] on this thread, at least once for each band and more often on film. It can
+     * throw to abandon the render.
+     */
+    fun render(file: File, look: Look, grain: Boolean = false, checkActive: () -> Unit = {}): Bitmap =
+        file.openToRead().use { dng ->
+            val hasCrystals = grain && look.film
+            // Refuses a photo too small for crystals before the whole file is read for their seed.
+            val size = measure(dng.fd, look.id, hasCrystals)
+            val seed = if (hasCrystals) dng.crystalSeed(checkActive) else 0L
+            val bitmap = Bitmap.createBitmap((size ushr 32).toInt(), size.toInt(), Bitmap.Config.ARGB_8888)
+            try {
+                develop(dng.fd, bitmap, look.id, hasCrystals, seed, checkActive)
+            } catch (failure: Throwable) {
+                bitmap.recycle()
+                throw failure
+            }
+            bitmap
         }
-        bitmap
-    }
 
     private fun File.openToRead() = ParcelFileDescriptor.open(this, ParcelFileDescriptor.MODE_READ_ONLY)
+
+    /** The start of the file's SHA-256, so a negative keeps its crystals wherever it is copied to. */
+    private fun ParcelFileDescriptor.crystalSeed(checkActive: () -> Unit): Long {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val chunk = ByteArray(SEED_CHUNK_BYTES)
+        var offset = 0L
+        while (true) {
+            checkActive()
+            val length = try {
+                // Not read(), as the engine moves the file's position.
+                Os.pread(fileDescriptor, chunk, 0, chunk.size, offset)
+            } catch (failure: ErrnoException) {
+                // A signal got in the way, so nothing was read. The render may have been abandoned meanwhile.
+                if (failure.errno == OsConstants.EINTR) continue
+                throw IOException(failure.message, failure)
+            }
+            if (length == 0) break
+            digest.update(chunk, 0, length)
+            offset += length
+        }
+        return ByteBuffer.wrap(digest.digest()).long
+    }
 
     // engine/android/src/lib.rs implements these. It relies on the file staying open and on nobody
     // else using the bitmap until they return.
 
-    /** The size of the upright scan, with the width in the high half and the height in the low one. */
-    private external fun measure(dng: Int): Long
+    /**
+     * The size of the upright scan, with the width in the high half and the height in the low one.
+     * Refuses whatever [develop] would refuse before its first row, including a photo too small for [grain].
+     */
+    private external fun measure(dng: Int, look: Int, grain: Boolean): Long
 
-    private external fun develop(dng: Int, bitmap: Bitmap, checkActive: Runnable)
+    /** [seed] places the crystals, and only matters with [grain]. */
+    private external fun develop(
+        dng: Int,
+        bitmap: Bitmap,
+        look: Int,
+        grain: Boolean,
+        seed: Long,
+        checkActive: Runnable,
+    )
 }
