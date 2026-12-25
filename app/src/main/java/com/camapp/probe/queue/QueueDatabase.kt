@@ -79,6 +79,10 @@ internal interface QueueDao {
     @Query("SELECT * FROM frames WHERE file = :file AND NOT deleting")
     suspend fun findFile(file: String): FrameRow?
 
+    /** Whether [file] has a row, even one that is being deleted. */
+    @Query("SELECT EXISTS(SELECT 1 FROM frames WHERE file = :file)")
+    suspend fun hasFile(file: String): Boolean
+
     @Query("SELECT * FROM frames WHERE job = :job")
     suspend fun findJob(job: String): FrameRow?
 

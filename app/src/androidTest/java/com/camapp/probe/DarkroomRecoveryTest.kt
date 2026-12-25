@@ -1,0 +1,179 @@
+package com.camapp.probe
+
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.provider.MediaStore.Images.Media
+import androidx.lifecycle.SavedStateHandle
+import com.camapp.probe.queue.QueueFrame
+import com.camapp.probe.queue.Stage
+import com.camapp.probe.render.Look
+import java.io.File
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+/** What becomes of photos when storage fails, files get lost or the app stops. */
+internal class DarkroomRecoveryTest : QueuedDarkroom() {
+    @Test fun aCaptureThatFinishesAfterTheDarkroomClosedStillJoinsTheRoll() {
+        val closed = model
+        closeDarkrooms()
+        val file = File(originals, "CAM_1_1.dng").apply { writeText("A negative") }
+        closed.registerCapture(file) // As from the thread that wrote the DNG.
+        model = darkroom()
+        assertEquals(file, awaitStage(1, Stage.Waiting).original)
+    }
+
+    @Test fun aCaptureJoinsTheRollOnceStorageWorksAgain() {
+        breakStorage()
+        val file = capture("CAM_1_1.dng")
+        model.registerCapture(file) // Twice, which must not make two of it.
+        await { model.waitingToJoin.value.takeIf { it == setOf(file) } }
+        assertEquals(emptyList<QueueFrame>(), onMain { model.queueFrames.value })
+
+        repairStorage()
+        awaitStage(1, Stage.Waiting)
+        await { model.waitingToJoin.value.isEmpty().takeIf { it } }
+        assertEquals(1, onMain { model.queueFrames.value!!.size })
+        assertNull(onMain { model.status })
+    }
+
+    @Test fun retriesEndAndStartAgainWhenTheAppIsBack() {
+        closeDarkrooms()
+        startQueue(retryMillis = 1)
+        model = darkroom()
+        await { model.queueFrames.value }
+        breakStorage()
+        val file = capture("CAM_1_1.dng")
+        await { model.waitingToJoin.value.takeIf { it.isNotEmpty() } }
+        await { background.coroutineContext.job.children.none().takeIf { it } }
+
+        // The next darkroom hears of it too.
+        closeDarkrooms()
+        model = darkroom()
+        assertEquals(setOf(file), onMain { model.waitingToJoin.value })
+        repairStorage()
+        show()
+        awaitStage(1, Stage.Ready)
+        await { model.waitingToJoin.value.isEmpty().takeIf { it } }
+    }
+
+    @Test fun registeringACaptureAgainKeepsItsRecipe() {
+        val file = capture("CAM_1_1.dng")
+        awaitStage(1, Stage.Waiting)
+        val silver = Recipe(Look.Silver).format()
+        runBlocking {
+            queue.develop(1, silver)
+            assertTrue(intake.enlist(file))
+        }
+        assertEquals(silver, await { frame(1)?.takeIf { it.recipe == silver } }.recipe)
+        assertEquals(1, onMain { model.queueFrames.value!!.size })
+    }
+
+    @Test fun theQueueReplacesADamagedScan() {
+        val entry = developed()
+        entry.scan!!.jpeg.writeText("Not a JPEG")
+        onMain { model.open(entry) }
+        await { model.frame?.scan as? Scan.Ready }
+        assertEquals(2, renders.get())
+        onMain { model.closeFrame() }
+        val repaired = await { frame(1)?.takeIf { it.stage == Stage.Ready && it.scan != entry.scan }?.scan }
+        assertEquals(3, renders.get())
+        assertFalse(entry.scan!!.jpeg.exists())
+
+        onMain { model.open(entry) }
+        val scan = await { model.frame?.scan as? Scan.Ready }
+        assertArrayEquals(repaired.jpeg.readBytes(), scan.jpeg)
+        assertEquals(3, renders.get())
+    }
+
+    @Test fun aPhotoWithoutItsOriginalStillGivesItsJpeg() {
+        val made = developed("CAM_${System.currentTimeMillis()}_1.dng")
+        val jpeg = made.scan!!.jpeg.readBytes()
+        loseOriginal(made)
+        var opened = false
+        model = darkroom { opened = true; null }
+        val entry = await { frame(1) }
+        assertTrue(entry.originalMissing)
+
+        onMain { model.open(entry) }
+        val scan = await { model.frame?.scan as? Scan.Ready }
+        assertArrayEquals(jpeg, scan.jpeg)
+        onMain { model.exportOriginal(entry.negative, Uri.fromFile(folder.newFile())) }
+        val refusal = await { model.status as? Notice }
+        assertTrue(refusal.text, refusal.failed && refusal.text.startsWith("Original unavailable"))
+        assertFalse(opened)
+
+        val photos = Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        try {
+            onMain { model.saveJpeg(entry.negative, scan) }
+            val notice = await { (model.status as? Notice)?.takeIf { it !== refusal } }
+            assertFalse(notice.text, notice.failed)
+        } finally {
+            val published = arrayOf(jpegName(entry.negative, scan.recipe))
+            assertEquals(1, app.contentResolver.delete(photos, "${Media.DISPLAY_NAME} = ?", published))
+        }
+    }
+
+    @Test fun reopensAPhotoWithoutItsOriginalAfterProcessDeath() {
+        val saved = SavedStateHandle()
+        model = darkroom(saved)
+        val made = developed()
+        onMain { model.open(made) }
+        await { model.frame?.scan as? Scan.Ready }
+        // A look that never came out can't come back without the original.
+        stuck = made.original
+        onMain { model.choose(Look.Silver) }
+        loseOriginal(made)
+        stuck = null
+        val before = renders.get()
+
+        model = darkroom(saved)
+        val scan = await { model.frame?.scan as? Scan.Ready }
+        assertEquals(Recipe(), scan.recipe)
+        assertArrayEquals(made.scan!!.jpeg.readBytes(), scan.jpeg)
+        assertEquals(made.original, onMain { model.frame?.negative?.file })
+        assertEquals(before, renders.get())
+    }
+
+    @Test fun anOriginalCanBeRescuedWhileStorageFails() {
+        val original = capture("CAM_1_1.dng")
+        val entry = awaitStage(1, Stage.Waiting)
+        closeDarkrooms()
+        startQueue(directory = File(folder.root, "nowhere")) // It can't even list that.
+        model = darkroom()
+        val copy = folder.newFile()
+        onMain { model.exportOriginal(entry.negative, Uri.fromFile(copy)) }
+        // The photo isn't open, so its status isn't on screen.
+        await { (copy.length() == original.length()).takeIf { it } }
+        assertArrayEquals(original.readBytes(), copy.readBytes())
+    }
+
+    @Test fun takesOverTheLooksOfAnOlderVersion() {
+        closeDarkrooms()
+        val directory = File(originals, "recipes").apply { assertTrue(mkdir()) }
+        File(directory, "CAM_1_1.recipe").writeText(Recipe(Look.Silver).format())
+        File(directory, "CAM_0_1.recipe").writeText(Recipe(Look.Midnight).format()) // Of a deleted photo.
+        File(originals, "CAM_1_1.dng").writeText("A negative")
+        startQueue(oldRecipes = Recipes(directory))
+        model = darkroom()
+        val entry = awaitStage(1, Stage.Waiting)
+        assertFalse(directory.exists())
+        onMain { model.open(entry) }
+        assertEquals(Recipe(Look.Silver), await { model.frame?.scan as? Scan.Ready }.recipe)
+    }
+
+    /** Closes the darkroom, and restarts the queue as that only notices when the app starts. */
+    private fun loseOriginal(frame: QueueFrame) {
+        closeDarkrooms()
+        assertTrue(frame.original.delete())
+        startQueue()
+    }
+
+    private fun breakStorage() = database.openHelper.writableDatabase.execSQL(
+        "CREATE TRIGGER broken BEFORE INSERT ON frames BEGIN SELECT RAISE(ABORT, 'Broken'); END",
+    )
+
+    private fun repairStorage() = database.openHelper.writableDatabase.execSQL("DROP TRIGGER broken")
+}

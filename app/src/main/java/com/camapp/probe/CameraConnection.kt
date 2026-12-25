@@ -5,6 +5,7 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraManager
 import android.os.Handler
 import android.os.Looper
+import java.io.File
 
 /** UI-thread handle. Discard callbacks belonging to a retired surface. */
 internal class CameraConnection {
@@ -18,12 +19,14 @@ internal class CameraConnection {
         negatives: Negatives,
         onStatus: (CameraStatus) -> Unit,
         onMessage: (String) -> Unit,
+        onSaved: (File) -> Unit,
     ) {
         val manager = context.getSystemService(CameraManager::class.java)
         lateinit var session: CameraSession
         session = CameraSession(manager, profile, texture, negatives,
             { value -> ui.post { if (current === session) onStatus(value) } },
             { text -> ui.post { if (current === session) onMessage(text) } },
+            onSaved, // Never dropped, as the photo is there whatever became of the surface.
         )
         current = session
         cameraQueue.post { session.open() }
