@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::{panic, result};
 
 use camapp_engine::dng::Area;
-use camapp_engine::film::{Average, CLEAR, Cut, Develop, Film, LampRecord, Latent, Print};
+use camapp_engine::film::{Average, CLEAR, Cut, Develop, Film, LampRecord, Latent, Look, Print};
 use camapp_engine::grain::Developer;
 use camapp_engine::neutral::Neutral;
 use camapp_engine::stock::N500T;
@@ -17,11 +17,13 @@ use crate::{Scan, cases, develop};
 type Tried = result::Result<(), Error>;
 
 /// Published CIE 1931 x and y of black bodies.
-const TUNGSTEN_LIGHT: (f64, [f64; 2]) = (3200.0, [0.4234, 0.3990]);
-const DAYLIGHT_5500: (f64, [f64; 2]) = (5500.0, [0.3325, 0.3411]);
+pub const TUNGSTEN_LIGHT: (f64, [f64; 2]) = (3200.0, [0.4234, 0.3990]);
+pub const DAYLIGHT_5500: (f64, [f64; 2]) = (5500.0, [0.3325, 0.3411]);
+
+pub const LOOKS: [Look; 3] = [Look::Tungsten, Look::Midnight, Look::Silver];
 
 /// A negative of `width` x `height` under a known light. Values are bright when they are 65535.
-fn negative((width, height): (usize, usize), (kelvin, light): (f64, [f64; 2])) -> TestDng {
+pub fn negative((width, height): (usize, usize), (kelvin, light): (f64, [f64; 2])) -> TestDng {
     let mut dng = TestDng::sized(width, height, height);
     let warmth = warmth(kelvin).clamp(0.0, 1.0);
     calibrate(&mut dng, &TUNGSTEN, &DAYLIGHT, neutral(light, warmth, true));
@@ -31,7 +33,7 @@ fn negative((width, height): (usize, usize), (kelvin, light): (f64, [f64; 2])) -
 }
 
 /// The camera's answer to grey of `strength` under a known light, at any site of an RGGB mosaic.
-fn grey(
+pub fn grey(
     (kelvin, light): (f64, [f64; 2]),
     strength: impl Fn(usize, usize) -> f64,
 ) -> impl Fn(usize, usize) -> u16 {
@@ -40,7 +42,7 @@ fn grey(
 }
 
 /// Unrelated values, a few of them at the ends of the range.
-fn noise(x: usize, y: usize) -> u16 {
+pub fn noise(x: usize, y: usize) -> u16 {
     let mut z = (y as u64 * 100_003 + x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     z = (z ^ z >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     // Blown patches, like lamps, that each leave one pixel blown once they are interpolated.
@@ -145,7 +147,7 @@ impl Develop for Watched<'_, '_> {
 }
 
 /// Develops what `cut` asks for and insists that the bands tile it.
-fn scan(
+pub fn scan(
     film: &mut Film<&[u8]>,
     cut: &Cut,
     developer: &mut impl Develop,
@@ -161,13 +163,13 @@ fn scan(
     Ok((scan, lamps))
 }
 
-fn whole(film: &Film<&[u8]>) -> Cut {
+pub fn whole(film: &Film<&[u8]>) -> Cut {
     Cut { area: film.frame(), band_rows: 32, threads: 1 }
 }
 
 /// The codes of the red, green and blue layer over a whole frame.
-fn latent(file: &[u8], stops: f32) -> [Vec<u16>; 3] {
-    let mut film = Film::open(file, stops).unwrap();
+fn latent(file: &[u8], stops: f32, look: Look) -> [Vec<u16>; 3] {
+    let mut film = Film::open_with_look(file, stops, look).unwrap();
     let mut recorder = Recorder::default();
     let cut = whole(&film);
     scan(&mut film, &cut, &mut recorder, &Print::new(&N500T).unwrap()).unwrap();
@@ -175,8 +177,8 @@ fn latent(file: &[u8], stops: f32) -> [Vec<u16>; 3] {
 }
 
 /// How many stops the layers of evenly lit film are from grey.
-fn stops(file: &[u8]) -> [f64; 3] {
-    latent(file, 0.0).map(|codes| {
+pub fn stops(file: &[u8], look: Look) -> [f64; 3] {
+    latent(file, 0.0, look).map(|codes| {
         let [least, most] = [codes.iter().min().unwrap(), codes.iter().max().unwrap()];
         assert!(most - least <= 1, "an even picture ranges from {least} to {most}");
         f64::from(*most) / 2048.0 - 16.0
@@ -186,13 +188,12 @@ fn stops(file: &[u8]) -> [f64; 3] {
 /// Test T3 of the design.
 #[test]
 fn sees_tungsten_light_as_grey_and_daylight_as_blue() {
-    let [red, green, blue] =
-        stops(&negative((40, 30), TUNGSTEN_LIGHT).encode(grey(TUNGSTEN_LIGHT, |_, _| 0.18)));
+    let card = |light| negative((40, 30), light).encode(grey(light, |_, _| 0.18));
+    let [red, green, blue] = stops(&card(TUNGSTEN_LIGHT), Look::Tungsten);
     for layer in [red, green, blue] {
         assert!(layer.abs() < 0.01, "{red} {green} {blue}");
     }
-    let [red, green, blue] =
-        stops(&negative((40, 30), DAYLIGHT_5500).encode(grey(DAYLIGHT_5500, |_, _| 0.18)));
+    let [red, green, blue] = stops(&card(DAYLIGHT_5500), Look::Tungsten);
     assert!((blue - green - 1.4).abs() < 0.3, "blue is {} over green", blue - green);
     assert!((red - green + 0.7).abs() < 0.3, "red is {} over green", red - green);
 }
@@ -210,10 +211,10 @@ fn develops_a_camera_with_one_calibration() {
         let response = neutral([x, y], 1.0, true); // The tungsten calibration alone
         move |x: usize, y: usize| (0.18 * response[x % 2 + y % 2] * 65535.0).round() as u16
     };
-    let expected = stops(&dng.encode(sample));
+    let expected = stops(&dng.encode(sample), Look::Tungsten);
     assert!(expected.iter().all(|layer| layer.abs() < 0.01), "{expected:?}");
     dng.shot.insert(tag::AS_SHOT_NEUTRAL, rationals(&[[1, 5], [3, 5], [1, 1]]));
-    assert_eq!(stops(&dng.encode(sample)), expected);
+    assert_eq!(stops(&dng.encode(sample), Look::Tungsten), expected);
 
     // The neutral scan does without this matrix, so it doesn't mind if it is absent or damaged.
     let absent: Edit = |dng| drop(dng.shot.remove(&tag::COLOR_MATRIX_1));
@@ -234,7 +235,7 @@ fn counts_exposure_in_stops() {
     dng.shot.insert(tag::BASELINE_EXPOSURE, signed_rationals(&[[3, 2]]));
     let file = dng.encode(sample);
     for (added, expected) in [(0.0, 0.5), (1.25, 1.75), (-3.0, -2.5)] {
-        for codes in latent(&file, added) {
+        for codes in latent(&file, added, Look::Tungsten) {
             let stops = f64::from(codes[0]) / 2048.0 - 16.0;
             assert!((stops - expected).abs() < 0.01, "{stops} instead of {expected}");
         }
@@ -247,13 +248,18 @@ fn counts_exposure_in_stops() {
 #[test]
 fn develops_the_same_pixels_however_the_frame_is_cut() {
     let print = Print::new(&N500T).unwrap();
-    for (size, orientation) in [((151, 97), 6), ((1203, 211), 1)] {
+    for (size, orientation, look) in [
+        ((151, 97), 6, Look::Tungsten),
+        ((1203, 211), 1, Look::Tungsten),
+        ((151, 97), 6, Look::Midnight),
+        ((151, 97), 1, Look::Silver),
+    ] {
         let mut dng = negative(size, TUNGSTEN_LIGHT);
         dng.shot.insert(tag::ORIENTATION, shorts(&[orientation]));
         dng.mosaic.insert(tag::DEFAULT_CROP_ORIGIN, longs(&[3, 5]));
         dng.mosaic.insert(tag::DEFAULT_CROP_SIZE, longs(&[size.0 as u32 - 8, size.1 as u32 - 9]));
         let file = dng.encode(noise);
-        let mut film = Film::open(&file[..], 0.5).unwrap();
+        let mut film = Film::open_with_look(&file[..], 0.5, look).unwrap();
         let frame = film.frame();
         for margin in [0, 1, 7] {
             let mut developer = Neighbours { margin, frame };
@@ -605,15 +611,15 @@ fn records_what_it_made_up_about_lamps() {
 fn never_panics_on_damaged_or_extreme_files() {
     let print = Print::new(&N500T).unwrap();
     let mut average = Average::new(&N500T).unwrap();
-    let mut outcome = |file: &[u8], stops: f32| -> Result<()> {
-        let mut film = Film::open(file, stops)?;
+    let mut outcome = |file: &[u8], stops: f32, look: Look| -> Result<()> {
+        let mut film = Film::open_with_look(file, stops, look)?;
         let cut = whole(&film);
         scan(&mut film, &cut, &mut average, &print).map(|_| ())
     };
     let mut developed = 0;
     let files = cases::named().into_iter().map(|(_, file)| file);
     for file in files.chain(cases::damaged().flatten()) {
-        match outcome(&file, 0.0) {
+        match outcome(&file, 0.0, Look::Tungsten) {
             Ok(()) => developed += 1,
             Err(Error::Refused(_)) => {}
             Err(error) => panic!("unexpected {error:?}"),
@@ -655,9 +661,12 @@ fn never_panics_on_damaged_or_extreme_files() {
             }
             edit(&mut dng);
             for (stops, sample) in [(-8.0, 0), (0.0, 30_000), (8.0, u16::MAX)] {
-                outcome(&dng.encode(|_, _| sample), stops)
-                    .unwrap_or_else(|e| panic!("{name}: {e}"));
-                outcome(&dng.encode(noise), stops).unwrap_or_else(|e| panic!("{name}: {e}"));
+                for file in [dng.encode(|_, _| sample), dng.encode(noise)] {
+                    for look in LOOKS {
+                        outcome(&file, stops, look)
+                            .unwrap_or_else(|e| panic!("{name} in {look:?}: {e}"));
+                    }
+                }
             }
         }
     }

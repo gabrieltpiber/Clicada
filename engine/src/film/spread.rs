@@ -27,9 +27,10 @@ pub struct Optics {
 }
 
 impl Optics {
-    pub fn new(width: usize, height: usize) -> Result<Self> {
+    /// `glow` says how halation divides between the layers.
+    pub fn new(width: usize, height: usize, glow: [f64; 3]) -> Result<Self> {
         let pitch = f64::from(FILM_LENGTH) / width.max(height) as f64;
-        let halation = Halation::new(width, height, pitch)?;
+        let halation = Halation::new(width, height, pitch, glow)?;
         Ok(Self { width, height, pitch, scatter: Scatter::new(pitch), halation })
     }
 
@@ -162,6 +163,7 @@ impl<'a> Spread<'a> {
 #[cfg(test)]
 mod tests {
     use super::super::exposure::tests::exposure;
+    use super::super::look::Look;
     use super::*;
     use crate::Error;
 
@@ -177,7 +179,7 @@ mod tests {
         threads: usize,
         source: impl Fn(usize, usize) -> ([f32; 3], bool),
     ) -> (Picture, LampRecord) {
-        let optics = Optics::new(width, height).unwrap();
+        let optics = Optics::new(width, height, Look::Tungsten.treatment().glow).unwrap();
         let area = Area { left: 0, top: rows.start, width, height: rows.len() };
         let mut spread = Spread::new(&optics, &rows, step, area).unwrap();
         let mut workers: Vec<_> = (0..threads).map(|_| Scratch::new(&optics).unwrap()).collect();

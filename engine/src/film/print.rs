@@ -23,19 +23,44 @@ const UNMIX: [f64; 9] = [
     -0.01, -0.09,  1.10,
 ];
 
-/// Density of the darkest black of the paper.
-const BLACK: f64 = 2.35;
-
 /// How bright grey prints, where 1 is the white of the paper.
 const GREY: f64 = 0.18;
 
-/// The bend of the paper's curve. More of it deepens the shadows and brightens the highlights. This
-/// prints grey with about 1.2 times the contrast of the scene.
-const BEND: f64 = 1.7;
+/// The paper for colour. It prints grey with about 1.2 times the contrast of the scene.
+const COLOR: Paper = Paper { black: 2.35, bend: 1.7 };
 
 /// The highest density in the table, relative to grey's. The stock stays below 2.8.
 const HIGHEST: f64 = 5.0;
 const STEPS: usize = 1 << 14;
+
+/// How a paper answers to light.
+pub struct Paper {
+    /// Density of its darkest black.
+    pub black: f64,
+    /// The bend of its curve. More of it deepens the shadows and brightens the highlights.
+    pub bend: f64,
+}
+
+impl Paper {
+    /// The sRGB code at each step of the negative's density.
+    fn codes(&self) -> Result<Vec<u8>> {
+        let steps = STEPS as f64 / HIGHEST;
+        let code = |step| (srgb(self.brightness(f64::from(step) / steps)) * 255.0).round() as u8;
+        collect((0..STEPS as i32 + 1).map(code))
+    }
+
+    /// How bright the paper is where the negative has this density, relative to grey's. A dense
+    /// negative keeps light from the paper, which leaves it white.
+    fn brightness(&self, density: f64) -> f64 {
+        if density <= 0.0 {
+            return exp(-LN_10 * self.black);
+        }
+        let grey = -log2(GREY) * LOG10_2;
+        let bent = exp(self.bend * LN_2 * log2(density));
+        let dye = self.black * exp(-LN_2 * log2(self.black / grey) * bent);
+        exp(-LN_10 * dye)
+    }
+}
 
 /// The scanner and the paper, set up for one stock.
 pub struct Print {
@@ -61,11 +86,21 @@ impl Print {
         let clear = array::from_fn(|row| {
             -(0..3).map(|layer| to_steps[row * 3 + layer] * fog[layer]).sum::<f64>() as f32
         });
-        let code = |step| (srgb(paper(f64::from(step) / steps)) * 255.0).round() as u8;
+        Ok(Self { to_steps: to_steps.map(|value| value as f32), clear, codes: COLOR.codes()? })
+    }
+
+    /// The same scan, printed in black and white on `paper`.
+    ///
+    /// Every channel prints the mean of all three, so they are equal to the last bit. Each layer has
+    /// crystals of its own, which would colour the grain if the channels were kept apart.
+    pub(super) fn in_black_and_white(&self, paper: &Paper) -> Result<Self> {
+        let mean = |channels: [f32; 3]| channels.iter().sum::<f32>() / 3.0;
+        let layers: [f32; 3] =
+            array::from_fn(|layer| mean(array::from_fn(|row| self.to_steps[row * 3 + layer])));
         Ok(Self {
-            to_steps: to_steps.map(|value| value as f32),
-            clear,
-            codes: collect((0..STEPS as i32 + 1).map(code))?,
+            to_steps: array::from_fn(|at| layers[at % 3]),
+            clear: [mean(self.clear); 3],
+            codes: paper.codes()?,
         })
     }
 
@@ -104,18 +139,6 @@ fn stops_held(transmittance: f64) -> f64 {
     -log2(transmittance)
 }
 
-/// How bright the paper is where the negative has this density, relative to grey's. A dense
-/// negative keeps light from the paper, which leaves it white.
-fn paper(density: f64) -> f64 {
-    if density <= 0.0 {
-        return exp(-LN_10 * BLACK);
-    }
-    let grey = -log2(GREY) * LOG10_2;
-    let bent = exp(BEND * LN_2 * log2(density));
-    let dye = BLACK * exp(-LN_2 * log2(BLACK / grey) * bent);
-    exp(-LN_10 * dye)
-}
-
 fn srgb(linear: f64) -> f64 {
     if linear <= 0.0031308 {
         linear * 12.92
@@ -127,7 +150,7 @@ fn srgb(linear: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::film::CLEAR;
+    use crate::film::{CLEAR, Look};
     use crate::stock::N500T;
 
     /// Prints film without grain, whose layers were exposed so many stops from grey.
@@ -186,6 +209,37 @@ mod tests {
             let others = (0..3).filter(|&other| other != layer).map(|other| print[other]);
             assert!(others.max().unwrap() < print[layer] / 3, "{print:?}");
         }
+    }
+
+    fn silver() -> Print {
+        let paper = Look::Silver.treatment().black_and_white.as_ref().unwrap();
+        Print::new(&N500T).unwrap().in_black_and_white(paper).unwrap()
+    }
+
+    #[test]
+    fn prints_black_and_white_without_a_tint() {
+        let silver = silver();
+        assert_eq!(print(&silver, [0.0; 3]), [118; 3]);
+        for at in 0..9 * 9 * 9 {
+            let stops = [at / 81, at / 9 % 9, at % 9].map(|step| f64::from(step) * 2.0 - 8.0);
+            let [red, green, blue] = print(&silver, stops);
+            assert!(red == green && green == blue, "{red} {green} {blue} at {stops:?}");
+        }
+    }
+
+    #[test]
+    fn sets_tones_further_apart_in_black_and_white_than_in_colour() {
+        let (color, silver) = (Print::new(&N500T).unwrap(), silver());
+        let grey = |paper: &Print, stops: i32| i32::from(print(paper, [f64::from(stops); 3])[1]);
+        assert!(grey(&silver, -16) < grey(&color, -16) - 5, "{}", grey(&silver, -16));
+        // Shadows as well as midtones, a stop at a time.
+        for stops in -4..2 {
+            let [silver, color] =
+                [&silver, &color].map(|paper| grey(paper, stops + 1) - grey(paper, stops));
+            assert!(silver > color, "{silver} and {color} from {stops}");
+        }
+        let ramp: Vec<_> = (-16..16).map(|stops| grey(&silver, stops)).collect();
+        assert!(ramp.is_sorted(), "{ramp:?}");
     }
 
     #[test]

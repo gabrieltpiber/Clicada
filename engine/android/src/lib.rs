@@ -7,6 +7,7 @@
 compile_error!("The engine needs panic = \"unwind\".");
 
 mod bitmap;
+mod film;
 mod java;
 
 use std::fs::File;
@@ -14,13 +15,14 @@ use std::mem::ManuallyDrop;
 use std::os::fd::FromRawFd;
 
 use camapp_engine::neutral::Neutral;
-use jni_sys::{JNIEnv, jint, jlong, jobject};
+use jni_sys::{JNI_FALSE, JNIEnv, jboolean, jint, jlong, jobject};
 
 use bitmap::Bitmap;
 use java::{Failure, Java};
 
-/// Refuses a DNG that can't be developed. Returns the size of its upright scan, with the width in
-/// the high half and the height in the low one.
+/// Refuses a DNG that can't be developed in `look`, an id of Look.kt, or is too small for film to
+/// have `grain`. The neutral scan ignores the latter. Returns the size of the upright scan, with the
+/// width in the high half and the height in the low one.
 ///
 /// # Safety
 ///
@@ -30,20 +32,28 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_measu
     env: *mut JNIEnv,
     _: jobject,
     dng: jint,
+    look: jint,
+    grain: jboolean,
 ) -> jlong {
     // SAFETY: the runtime passes the environment of the thread that is calling.
     let java = unsafe { Java::new(env) };
     java.answer(|| {
         // SAFETY: Kotlin keeps the file open until this returns, and leaves it alone meanwhile.
         let dng = unsafe { borrow(dng) }?;
-        let (width, height) = Neutral::open(&*dng)?.size();
+        let (width, height) = match film::look(look)? {
+            None => Neutral::open(&*dng)?.size(),
+            Some(look) => film::measure(&dng, look, grain != JNI_FALSE)?,
+        };
         Ok((width as jlong) << 32 | height as jlong)
     })
 }
 
-/// Develops a DNG into a new ARGB_8888 bitmap of its measured size. Runs `check_active`, a
-/// Runnable, before placing each band. Whatever that throws ends the development and reaches the
-/// caller.
+/// Develops a DNG in `look` into a new ARGB_8888 bitmap of its measured size. If film is to have
+/// `grain`, `seed` decides where its crystals lie. The neutral scan ignores both.
+///
+/// Runs `check_active`, a Runnable, before placing each band of a neutral scan. Film runs it before
+/// each band and row that it reads, and among the crystals. Whatever that throws ends the
+/// development and reaches the caller.
 ///
 /// # Safety
 ///
@@ -54,6 +64,9 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
     _: jobject,
     dng: jint,
     bitmap: jobject,
+    look: jint,
+    grain: jboolean,
+    seed: jlong,
     check_active: jobject,
 ) {
     // SAFETY: the runtime passes the environment of the thread that is calling.
@@ -61,15 +74,26 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
     java.answer(|| {
         // SAFETY: Kotlin keeps the file open until this returns, and leaves it alone meanwhile.
         let dng = unsafe { borrow(dng) }?;
-        let mut neutral = Neutral::open(&*dng)?;
-        // SAFETY: Kotlin declares a Bitmap, and shares it with nobody until this returns.
-        let mut bitmap = unsafe { Bitmap::new(&java, bitmap, neutral.size()) }?;
         // SAFETY: Kotlin declares a Runnable.
         let check_active = unsafe { java.runnable(check_active) }?;
-        neutral.develop(|band| {
-            check_active.run()?;
-            bitmap.place(&band)
-        })
+        match film::look(look)? {
+            None => {
+                let mut neutral = Neutral::open(&*dng)?;
+                // SAFETY: Kotlin declares a Bitmap, and shares it with nobody until this returns.
+                let mut bitmap = unsafe { Bitmap::new(&java, bitmap, neutral.size()) }?;
+                neutral.develop(|band| {
+                    check_active.run()?;
+                    bitmap.place(&band)
+                })
+            }
+            Some(look) => {
+                let film = film::open(&dng, look)?;
+                // SAFETY: as above.
+                let mut bitmap = unsafe { Bitmap::new(&java, bitmap, film::size(&film)) }?;
+                let seed = (grain != JNI_FALSE).then_some(seed as u64);
+                film::develop(film, seed, &check_active, &mut bitmap)
+            }
+        }
     });
 }
 

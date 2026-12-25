@@ -1,4 +1,4 @@
-//! Develops a DNG into an upright sRGB scan of a tungsten night negative.
+//! Develops a DNG into an upright sRGB scan of a night negative, in one of three [`Look`]s.
 //!
 //! Light goes through these stages, numbered as in the design:
 //!
@@ -11,6 +11,9 @@
 //!    to do without grain. (9)
 //! 7. [`Print`] scans the dye. (10)
 //!
+//! A look filters the light in [`exposure`], says in which layers halation glows in [`spread`], and
+//! can print in black and white. Everything else is the same for all of them.
+//!
 //! Only a window of rows is held at a time. Every pixel depends on the photo and the settings
 //! alone, never on how the frame was divided to get there.
 
@@ -20,6 +23,7 @@ mod grain;
 mod halation;
 mod lamps;
 mod latent;
+mod look;
 mod print;
 mod rows;
 mod scatter;
@@ -31,6 +35,7 @@ use std::result;
 pub use average::Average;
 pub use lamps::LampRecord;
 pub use latent::Latent;
+pub use look::Look;
 pub use print::Print;
 
 use crate::demosaic::{Colors, Demosaic};
@@ -42,6 +47,7 @@ use crate::stock::Stock;
 use crate::upright::Upright;
 pub use crate::upright::{Band, Pixel};
 use exposure::LayerExposure;
+use print::Paper;
 use rows::Run;
 use spread::{Optics, Scratch, Spread};
 use workers::share;
@@ -105,15 +111,24 @@ pub struct Film<S> {
     dng: Dng<S>,
     exposure: LayerExposure,
     optics: Optics,
+    /// The paper of a look in black and white.
+    black_and_white: Option<&'static Paper>,
 }
 
 impl<S: Source> Film<S> {
-    /// `stops` is the photographer's exposure compensation. Refuses whatever can't be developed.
+    /// [Opens](Self::open_with_look) a photo in the look of the stock itself, [`Look::Tungsten`].
     pub fn open(source: S, stops: f32) -> Result<Self> {
+        Self::open_with_look(source, stops, Look::Tungsten)
+    }
+
+    /// `stops` is the photographer's exposure compensation. Refuses whatever can't be developed.
+    pub fn open_with_look(source: S, stops: f32, look: Look) -> Result<Self> {
+        let look = look.treatment();
         let dng = Dng::open(source)?;
-        let exposure = LayerExposure::new(&dng.camera_color()?, dng.baseline_exposure, stops)?;
-        let optics = Optics::new(dng.crop.width, dng.crop.height)?;
-        Ok(Self { dng, exposure, optics })
+        let exposure = LayerExposure::new(&dng.camera_color()?, dng.baseline_exposure, stops)?
+            .through(&look.filter);
+        let optics = Optics::new(dng.crop.width, dng.crop.height, look.glow)?;
+        Ok(Self { dng, exposure, optics, black_and_white: look.black_and_white.as_ref() })
     }
 
     /// The whole frame, in the sensor's orientation. It is the DNG's default crop.
@@ -122,15 +137,23 @@ impl<S: Source> Film<S> {
     }
 
     /// The crystals of this photo on `stock`, to be handed to a [`Developer`](crate::grain::Developer).
-    /// The same seed always gives the same ones. Refuses tiny photos.
+    /// The same seed always gives the same ones. Refuses whatever [`check_grain`](Self::check_grain)
+    /// does.
     pub fn grain(&self, stock: &Stock, seed: u64) -> Result<Grain> {
+        self.check_grain()?;
+        let Area { width, height, .. } = self.dng.crop;
+        // The reader refuses frames too large for this.
+        Grain::new(stock, seed, width as u32, height as u32)
+    }
+
+    /// Refuses photos too tiny for [`grain`](Self::grain), before anyone goes looking for a seed.
+    pub fn check_grain(&self) -> Result<()> {
         let Area { width, height, .. } = self.dng.crop;
         ensure!(
             width.max(height) >= MIN_GRAIN_SIDE,
             "The photo is {width}x{height}. Film grain needs {MIN_GRAIN_SIDE} pixels on the long side."
         );
-        // The reader refuses frames too large for this.
-        Grain::new(stock, seed, width as u32, height as u32)
+        Ok(())
     }
 
     /// The width and height of the upright scan of `area`.
@@ -144,6 +167,9 @@ impl<S: Source> Film<S> {
 
     /// Develops an area of the frame in bands and hands each to `place`, as part of an upright scan
     /// of that area. Returns what was made up about the lamps in it.
+    ///
+    /// The same `print` serves every look. One in black and white keeps its scan, but brings a paper
+    /// of its own.
     ///
     /// If `place` or `check_active` fails, no further rows are developed. The film can be developed
     /// again.
@@ -174,7 +200,10 @@ impl<S: Source> Film<S> {
 
         let band_rows = band_rows.min(area.height);
         let upright = self.upright(area);
-        let Self { dng, exposure, optics } = self;
+        let Self { dng, exposure, optics, black_and_white } = self;
+        let black_and_white =
+            black_and_white.map(|paper| print.in_black_and_white(paper)).transpose()?;
+        let print = black_and_white.as_ref().unwrap_or(print);
         let mut workers = Vec::new();
         workers.try_reserve_exact(threads).map_err(Error::from)?;
         for _ in 0..threads {
