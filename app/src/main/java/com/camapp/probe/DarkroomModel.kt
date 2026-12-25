@@ -49,7 +49,10 @@ internal sealed interface Scan {
         val width: Int,
         val height: Int,
         val jpeg: ByteArray,
-    ) : Scan
+    ) : Scan {
+        /** Whether this very render was saved to Gallery. The user can have deleted it there since. */
+        var saved by mutableStateOf(false)
+    }
     class Failed(val reason: String) : Scan
 }
 
@@ -86,8 +89,9 @@ private class PhotoGone : IOException()
  * The [queue] develops the roll while no photo is open and the [phone] allows it. [render] turns an
  * original into a JPEG on a background thread, and calls its last parameter often, as that throws to
  * stop it. [openExport] opens the file that an original is copied to, and must empty it. [publish]
- * adds a JPEG to Gallery under the name it is given. [renderPart] is like [render], but makes the
- * pixels of a part of the photo for the [inspector].
+ * adds a JPEG to Gallery under the name it is given, unless the same file is there. [cleanPending]
+ * removes what a crash during that left behind, and is called once on a background thread. [renderPart]
+ * is like [render], but makes the pixels of a part of the photo for the [inspector].
  */
 internal class DarkroomModel(
     app: Application,
@@ -97,7 +101,8 @@ internal class DarkroomModel(
     private val render: (File, Recipe, checkActive: () -> Unit) -> ByteArray = ::renderJpeg,
     // Truncate, or replacing a longer file would leave its tail behind the DNG.
     private val openExport: (Uri) -> OutputStream? = { app.contentResolver.openOutputStream(it, "wt") },
-    private val publish: (String, ByteArray) -> Unit = { name, jpeg -> app.contentResolver.publishJpeg(name, jpeg) },
+    private val publish: (String, ByteArray) -> PublishResult = app.contentResolver::publishJpeg,
+    cleanPending: () -> Unit = { app.contentResolver.cleanPendingJpegs(app.packageName) },
     intake: Intake = Intake.of(queue),
     renderPart: (File, Recipe, Region, checkActive: () -> Unit) -> Bitmap = ::renderRegion,
 ) : AndroidViewModel(app) {
@@ -179,6 +184,7 @@ internal class DarkroomModel(
     val waitingToJoin: StateFlow<Set<File>> get() = desk.waitingToJoin
 
     init {
+        viewModelScope.launch(Dispatchers.IO) { cleanPending() }
         saved.get<String>(OPEN_FRAME)?.let { name ->
             val last = saved.get<String>(OPEN_RECIPE)?.let { Recipe.parse(it) }
             load {
@@ -548,7 +554,10 @@ internal class DarkroomModel(
         else "Imported. The original is safe." // What keeps it off the roll is up to waitingToJoin.
     }
 
-    /** Saves the very JPEG that [scan] previews, whatever the frame has moved on to since. */
+    /**
+     * Saves the very JPEG that [scan] previews, whatever the frame has moved on to since. Once it is in
+     * Gallery, saving it again only brings it back if it was deleted there.
+     */
     fun saveJpeg(negative: Negative, scan: Scan.Ready) = perform(
         origin = negative,
         Task.SaveJpeg,
@@ -557,10 +566,20 @@ internal class DarkroomModel(
             else "The ${scan.recipe.label} JPEG of ${negative.label} wasn't saved. Check free storage and try again."
         },
     ) {
-        withContext(Dispatchers.IO) {
-            desk.holding(negative.file) { publish(jpegName(negative, scan.recipe), scan.jpeg) } ?: throw PhotoGone()
+        val result = try {
+            withContext(Dispatchers.IO) {
+                desk.holding(negative.file) { publish(jpegName(negative, scan.recipe), scan.jpeg) } ?: throw PhotoGone()
+            }
+        } catch (e: Exception) {
+            scan.saved = false // It may have been, but its copy can be gone by now.
+            throw e
         }
-        "${scan.recipe.label} JPEG of ${negative.label} saved to the $GALLERY_FOLDER album in Gallery."
+        scan.saved = true
+        when (result) {
+            PublishResult.Published ->
+                "${scan.recipe.label} JPEG of ${negative.label} saved to the $GALLERY_FOLDER album in Gallery."
+            PublishResult.AlreadyThere -> "Already in the $GALLERY_FOLDER album in Gallery."
+        }
     }
 
     fun exportOriginal(negative: Negative, target: Uri) = perform(

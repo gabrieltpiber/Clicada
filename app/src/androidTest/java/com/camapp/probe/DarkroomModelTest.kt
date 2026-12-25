@@ -819,7 +819,7 @@ class DarkroomModelTest {
     private fun newDarkroom(
         saved: SavedStateHandle = this.saved,
         openExport: (Uri) -> OutputStream? = { app.contentResolver.openOutputStream(it, "wt") },
-    ) = DarkroomModel(app, saved, queue, FakePhone(), openExport = openExport)
+    ) = DarkroomModel(app, saved, queue, FakePhone(), openExport = openExport, cleanPending = {})
 
     /** Opens a darkroom that is closed again after the test. */
     private fun darkroom(open: () -> DarkroomModel = { newDarkroom() }): DarkroomModel =

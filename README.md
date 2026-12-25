@@ -51,7 +51,7 @@ Ortho takes the place of **Black Sun**, which you can no longer pick. A photo al
 
 **Look into the grain.** The films are smooth at first. **Crystal grain** develops the whole photo crystal by crystal, which can take minutes. To see grain sooner, switch from **Frame** to **Grain**: a microscope develops only a 256 × 256 pixel square. **Detail** shows a 512 × 512 square of the photo as it is. Tap the small overview or use the arrows to move from a bright window to a deep shadow, and tap **Neutral render** to see the same spot without film.
 
-**Take it with you.** **Save JPEG** puts the full-size photo in the CamApp album in Gallery, with its look in the file name, such as `_Tungsten` or `_Cyberpunk_Grain_Adjusted`. **Export DNG** copies the untouched original wherever you choose, including its metadata and any location in it.
+**Take it with you.** **Save JPEG** puts the full-size photo in the CamApp album in Gallery, with its look in the file name, such as `_Tungsten` or `_Cyberpunk_Grain_Adjusted`. The button then reads **Saved**, and tapping it again never makes a second copy, but brings the photo back if you deleted it in Gallery. **Export DNG** copies the untouched original wherever you choose, including its metadata and any location in it.
 
 > [!IMPORTANT]
 > Originals live only inside CamApp, and **uninstalling CamApp deletes them**. CamApp opts out of Android’s backup and device transfer. Other transfer tools may behave differently, so don’t count on one to move your photos or to leave them out. Export the originals you want to keep.
@@ -62,7 +62,7 @@ Ortho takes the place of **Black Sun**, which you can no longer pick. A photo al
 
 **Phones.** CamApp needs a 64-bit phone with Android 10 or later. The only permission it asks for is the camera. It uses a rear camera with Bayer RAW of up to 16 megapixels, without flash or a choice of lens. Without such a camera you may still get a preview, and the darkroom works.
 
-The Samsung Galaxy S23 is our first physical test target, but we have no results from one to share yet. Treat its camera support, speed and heat as unknown.
+Our first physical test phone is a Samsung Galaxy S23 (SM-S911B) with Android 17 (API 37). In a first field test it captured binned Bayer RAW photos of 4080 × 3060 pixels, and the darkroom developed them. Full calibration, sustained speed and heat benchmarks and the release checks are still in progress.
 
 **DNG files.** CamApp reads the kind of DNG that Android’s Camera2 writes: uncompressed 16-bit Bayer, stored in strips, up to 96 MiB and 16 megapixels. It turns down the rest and says why:
 
