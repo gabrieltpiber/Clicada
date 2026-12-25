@@ -3,7 +3,7 @@
 use std::array;
 
 use super::tiff::{Directory, Source, Tag};
-use crate::error::{Result, ensure, refuse};
+use crate::error::{Error, Result, ensure, refuse};
 
 /// 16-bit samples span 16 stops. Any more compensation would leave only black or only white.
 const MAX_EXPOSURE_STOPS: f64 = 16.0;
@@ -17,10 +17,18 @@ const MIN_INDEPENDENCE: f64 = 1e-6;
 /// Halvings that settle the light far beyond the precision of the matrices.
 const BISECTIONS: usize = 40;
 
-type Vector = [f64; 3];
+pub type Vector = [f64; 3];
 
 /// Row by row.
-type Matrix = [f64; 9];
+pub type Matrix = [f64; 9];
+
+/// How the camera sees colour under the light of a shot, before any white balance.
+pub struct CameraColor {
+    /// From XYZ to linear camera colour: the DNG specification's `AB * CC * CM`.
+    pub from_xyz: Matrix,
+    /// And back.
+    pub to_xyz: Matrix,
+}
 
 /// The kelvin that Adobe's DNG SDK gives an EXIF light source, so blends agree with its own.
 fn kelvin(light_source: u32) -> Option<f64> {
@@ -64,12 +72,9 @@ impl<S: Source> Directory<'_, S> {
         Ok(stops as f32)
     }
 
-    /// The matrix from white-balanced camera colour to XYZ relative to D50, blended for the light
-    /// that `neutral` was shot under when the camera was calibrated for two.
-    ///
-    /// AnalogBalance and CameraCalibration scale the neutral and the colour alike. While they are
-    /// diagonal they cancel out of the balanced colour, and only help to tell which light it was.
-    pub fn forward_matrix(&self, neutral: [f32; 3]) -> Result<[f32; 9]> {
+    /// The camera's calibration. If there are two, they are blended for the light that `neutral`
+    /// was shot under.
+    pub fn shot_calibration(&self, neutral: [f32; 3]) -> Result<ShotCalibration> {
         for tag in [Tag::CalibrationIlluminant3, Tag::ColorMatrix3, Tag::ForwardMatrix3] {
             if self.contains(tag) {
                 refuse!("The DNG has {tag}. Colour calibrated for three lights isn't supported.");
@@ -81,7 +86,12 @@ impl<S: Source> Directory<'_, S> {
         let forward_matrix = self.white_preserving(Tag::ForwardMatrix1)?;
         let second = [Tag::CalibrationIlluminant2, Tag::ColorMatrix2, Tag::ForwardMatrix2];
         if !second.iter().any(|&tag| self.contains(tag)) {
-            return Ok(forward_matrix.map(|value| value as f32));
+            // Only film needs this one, so the neutral render accepts a file where it is damaged.
+            let color_matrix = match self.numbers(Tag::ColorMatrix1) {
+                Err(Error::Refused(_)) => None,
+                read => read?,
+            };
+            return Ok(ShotCalibration { balance, response, color_matrix, forward_matrix });
         }
 
         let first = Calibration {
@@ -106,8 +116,12 @@ impl<S: Source> Directory<'_, S> {
             if first.mired < second.mired { (first, second) } else { (second, first) };
         let neutral = array::from_fn(|channel| f64::from(neutral[channel]) / balance[channel]);
         let warmth = warmth(&neutral, &cool, &warm)?;
-        let blended = mix(&cool.forward_matrix, &warm.forward_matrix, warmth);
-        Ok(blended.map(|value| value as f32))
+        Ok(ShotCalibration {
+            balance,
+            response: mix(&cool.response, &warm.response, warmth),
+            color_matrix: Some(mix(&cool.color_matrix, &warm.color_matrix, warmth)),
+            forward_matrix: mix(&cool.forward_matrix, &warm.forward_matrix, warmth),
+        })
     }
 
     fn mired(&self, tag: Tag) -> Result<f64> {
@@ -163,6 +177,42 @@ struct Calibration {
     forward_matrix: Matrix,
 }
 
+/// A camera's calibration for the light of one shot.
+pub struct ShotCalibration {
+    /// AnalogBalance.
+    balance: Vector,
+    response: Vector,
+    /// Can only be absent from a camera calibrated once, as two calibrations are not blended
+    /// without theirs.
+    color_matrix: Option<Matrix>,
+    forward_matrix: Matrix,
+}
+
+impl ShotCalibration {
+    /// The matrix from white-balanced camera colour to XYZ relative to D50.
+    ///
+    /// AnalogBalance and CameraCalibration scale the neutral and the colour alike. While they are
+    /// diagonal they cancel out of the balanced colour, and only help to tell which light it was.
+    pub fn forward_matrix(&self) -> [f32; 9] {
+        self.forward_matrix.map(|value| value as f32)
+    }
+
+    /// The camera's colour without white balance. Unlike the forward matrix, this takes a
+    /// ColorMatrix even from a camera calibrated once.
+    pub fn camera_color(&self) -> Result<CameraColor> {
+        let Some(color_matrix) = self.color_matrix else {
+            refuse!("The DNG has no usable {}, which film depends on.", Tag::ColorMatrix1)
+        };
+        let gain = |channel: usize| self.balance[channel] * self.response[channel];
+        let from_xyz: Matrix = array::from_fn(|at| gain(at / 3) * color_matrix[at]);
+        let column = |axis| {
+            solve(&from_xyz, &array::from_fn(|channel| if channel == axis { 1.0 } else { 0.0 }))
+        };
+        let columns = [column(0)?, column(1)?, column(2)?];
+        Ok(CameraColor { from_xyz, to_xyz: array::from_fn(|at| columns[at % 3][at / 3]) })
+    }
+}
+
 /// Where the light that makes `neutral` look white lies between `cool` at 0 and `warm` at 1. DNG 1.2
 /// and later define the scale as linear in inverse colour temperature, ending at the calibrations.
 ///
@@ -215,6 +265,12 @@ fn is_warmer(xyz: &Vector, mired: f64) -> Result<bool> {
     Ok(across + up > 0.0)
 }
 
+/// XYZ of a black body's light at `kelvin`, with a Y of 1.
+pub fn black_body_xyz(kelvin: f64) -> Vector {
+    let [u, v] = black_body(1e6 / kelvin);
+    [1.5 * u / v, 1.0, (4.0 - u - 10.0 * v) / (2.0 * v)]
+}
+
 /// CIE 1960 u and v of a black body, as approximated by Krystek (1985) from 1000 K to 15000 K.
 fn black_body(mired: f64) -> [f64; 2] {
     let t = 1e6 / mired;
@@ -239,7 +295,7 @@ fn mix<const N: usize>(from: &[f64; N], to: &[f64; N], position: f64) -> [f64; N
 fn solve(matrix: &Matrix, result: &Vector) -> Result<Vector> {
     let whole = determinant(matrix);
     let (rows, _) = matrix.as_chunks::<3>();
-    let largest = rows.iter().fold(1.0, |product, [a, b, c]| product * a.hypot(*b).hypot(*c));
+    let largest: f64 = rows.iter().map(|[a, b, c]| (a * a + b * b + c * c).sqrt()).product();
     ensure!(
         whole.abs() > largest * MIN_INDEPENDENCE,
         "The DNG's colour matrices can't be inverted."

@@ -4,6 +4,7 @@ mod cases;
 mod color;
 mod developing;
 mod file;
+mod film;
 mod golden;
 mod light;
 mod reading;
