@@ -1,18 +1,18 @@
-//! Develops a DNG into an upright sRGB scan of a night negative, in one of three [`Look`]s.
+//! Develops a DNG into an upright sRGB scan of a negative, in one of several [`Look`]s.
 //!
 //! Light goes through these stages, numbered as in the design:
 //!
 //! 1. The [`Dng`] reader linearises the mosaic and applies its gain maps. (1, 2)
 //! 2. The demosaic interpolates it. Noise reduction is still missing before this. (3, 4)
 //! 3. [`exposure`] turns camera colour into the light each layer takes. (5, 6)
-//! 4. [`spread`] carries light from place to place: lamps, scatter and halation. (7)
+//! 4. [`spread`] carries light from place to place: lamps, scatter, halation and mist. (7)
 //! 5. [`latent`] writes the result down in codes. (8)
 //! 6. A [`Develop`]er turns the codes into dye: the [grain](crate::grain) kernel, or [`Average`]
 //!    to do without grain. (9)
 //! 7. [`Print`] scans the dye. (10)
 //!
-//! A look filters the light in [`exposure`], says in which layers halation glows in [`spread`], and
-//! can print in black and white. Everything else is the same for all of them.
+//! A look balances and filters the light in [`exposure`], says how light glows in [`spread`], and
+//! brings its own papers to the [`Print`]. Everything else is the same for all of them.
 //!
 //! Only a window of rows is held at a time. Every pixel depends on the photo and the settings
 //! alone, never on how the frame was divided to get there.
@@ -30,6 +30,7 @@ mod scatter;
 mod spread;
 mod workers;
 
+use std::ops::RangeInclusive;
 use std::result;
 
 pub use average::Average;
@@ -47,7 +48,7 @@ use crate::stock::Stock;
 use crate::upright::Upright;
 pub use crate::upright::{Band, Pixel};
 use exposure::LayerExposure;
-use print::Paper;
+use print::Finish;
 use rows::Run;
 use spread::{Optics, Scratch, Spread};
 use workers::share;
@@ -62,6 +63,15 @@ const DARKEST: f32 = -0.5;
 /// fewer pixels, the more crystals in each. A tiny photo would take minutes between two checks for
 /// cancellation.
 const MIN_GRAIN_SIDE: usize = 1000;
+
+/// The lights a film can be balanced for, by colour temperature: from candles to open shade.
+const KELVIN: RangeInclusive<u32> = 2000..=7500;
+
+/// How strong the glow can be, where 1 is that of the look.
+const GLOW: RangeInclusive<f32> = 0.0..=2.0;
+
+/// How many stops brighter the scan can be.
+const LIFT: RangeInclusive<f32> = -2.0..=2.0;
 
 /// Turns exposure into dye.
 ///
@@ -111,8 +121,9 @@ pub struct Film<S> {
     dng: Dng<S>,
     exposure: LayerExposure,
     optics: Optics,
-    /// The paper of a look in black and white.
-    black_and_white: Option<&'static Paper>,
+    finish: &'static Finish,
+    /// Stops by which the scan is brighter.
+    lift: f32,
 }
 
 impl<S: Source> Film<S> {
@@ -121,14 +132,55 @@ impl<S: Source> Film<S> {
         Self::open_with_look(source, stops, Look::Tungsten)
     }
 
-    /// `stops` is the photographer's exposure compensation. Refuses whatever can't be developed.
+    /// [Opens](Self::open_adjusted) a photo in a look as it is. `stops` is the photographer's
+    /// exposure compensation.
     pub fn open_with_look(source: S, stops: f32, look: Look) -> Result<Self> {
+        Self::open_adjusted(source, stops, look, 0, 1.0, 0.0)
+    }
+
+    /// Opens a photo in a look that the photographer adjusts. Refuses whatever can't be developed.
+    ///
+    /// - `stops` is exposure compensation. It changes the negative, and with it the grain, the glow
+    ///   and how far shadows and highlights stay apart.
+    /// - `kelvin` is the colour temperature of the light in which grey looks grey, from 2000 to
+    ///   7500, or 0 for that of the look. The higher it is, the warmer the photo.
+    /// - `glow` is the strength of halation and mist, from 0 for none to 2 for twice that of the
+    ///   look.
+    /// - `lift` makes the scan so many stops brighter, from -2 to 2. The negative stays as it is, and
+    ///   so do the black and the white of the print.
+    pub fn open_adjusted(
+        source: S,
+        stops: f32,
+        look: Look,
+        kelvin: u32,
+        glow: f32,
+        lift: f32,
+    ) -> Result<Self> {
+        ensure!(
+            kelvin == 0 || KELVIN.contains(&kelvin),
+            "The film can only be balanced for light from {} K to {} K.",
+            KELVIN.start(),
+            KELVIN.end()
+        );
+        // Neither range contains NaN.
+        ensure!(GLOW.contains(&glow), "The glow can be at most {} times as strong.", GLOW.end());
+        ensure!(
+            LIFT.contains(&lift),
+            "The scan can be at most {} stops brighter or darker.",
+            LIFT.end()
+        );
         let look = look.treatment();
         let dng = Dng::open(source)?;
-        let exposure = LayerExposure::new(&dng.camera_color()?, dng.baseline_exposure, stops)?
-            .through(&look.filter);
-        let optics = Optics::new(dng.crop.width, dng.crop.height, look.glow)?;
-        Ok(Self { dng, exposure, optics, black_and_white: look.black_and_white.as_ref() })
+        let camera = dng.camera_color()?;
+        let asked_for = dng.baseline_exposure + look.finish.extra_stops();
+        let balanced = |kelvin| LayerExposure::new(&camera, kelvin, asked_for, stops);
+        let mut exposure = balanced(look.kelvin)?;
+        if kelvin != 0 {
+            exposure = balanced(kelvin)?.as_bright_as(&exposure);
+        }
+        let exposure = exposure.through(&look.filter);
+        let optics = Optics::new(dng.crop.width, dng.crop.height, look, f64::from(glow))?;
+        Ok(Self { dng, exposure, optics, finish: &look.finish, lift })
     }
 
     /// The whole frame, in the sensor's orientation. It is the DNG's default crop.
@@ -168,8 +220,8 @@ impl<S: Source> Film<S> {
     /// Develops an area of the frame in bands and hands each to `place`, as part of an upright scan
     /// of that area. Returns what was made up about the lamps in it.
     ///
-    /// The same `print` serves every look. One in black and white keeps its scan, but brings a paper
-    /// of its own.
+    /// The same `print` serves every look and every lift of the scan. It says which stock to print,
+    /// and a look can bring papers of its own.
     ///
     /// If `place` or `check_active` fails, no further rows are developed. The film can be developed
     /// again.
@@ -200,10 +252,9 @@ impl<S: Source> Film<S> {
 
         let band_rows = band_rows.min(area.height);
         let upright = self.upright(area);
-        let Self { dng, exposure, optics, black_and_white } = self;
-        let black_and_white =
-            black_and_white.map(|paper| print.in_black_and_white(paper)).transpose()?;
-        let print = black_and_white.as_ref().unwrap_or(print);
+        let Self { dng, exposure, optics, finish, lift } = self;
+        let finished = print.finished(finish, *lift)?;
+        let print = finished.as_ref().unwrap_or(print);
         let mut workers = Vec::new();
         workers.try_reserve_exact(threads).map_err(Error::from)?;
         for _ in 0..threads {

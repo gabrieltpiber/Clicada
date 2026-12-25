@@ -12,13 +12,6 @@ use crate::Scan;
 use crate::film::*;
 use crate::light::*;
 
-/// Develops a whole frame without grain. The stock and the print are the same for every look.
-fn print(mut film: Film<&[u8]>) -> Scan {
-    let cut = whole(&film);
-    let mut average = Average::new(&N500T).unwrap();
-    scan(&mut film, &cut, &mut average, &Print::new(&N500T).unwrap()).unwrap().0
-}
-
 fn picture(file: &[u8], look: Look) -> Scan {
     print(Film::open_with_look(file, 0.0, look).unwrap())
 }
@@ -31,9 +24,11 @@ fn is_grey([red, green, blue, _]: Pixel) -> bool {
 fn develops_in_tungsten_unless_told_otherwise() {
     let file = negative((120, 80), DAYLIGHT_5500).encode(noise);
     let usual = print(Film::open(&file[..], 0.0).unwrap()).pixels;
-    let [tungsten, midnight, silver] = LOOKS.map(|look| picture(&file, look).pixels);
-    assert!(usual == tungsten);
-    assert!(midnight != tungsten && silver != tungsten && silver != midnight);
+    let looks = Look::ALL.map(|look| picture(&file, look).pixels);
+    assert!(usual == looks[0]);
+    for (at, look) in looks.iter().enumerate() {
+        assert!(!looks[..at].contains(look), "{:?} is like another look", Look::ALL[at]);
+    }
 }
 
 #[test]
@@ -142,20 +137,172 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
     let lamp = |x: usize, y: usize| x.abs_diff(700) < 8 && y.abs_diff(200) < 8;
     let light = grey(TUNGSTEN_LIGHT, move |x, y| if lamp(x, y) { 90.0 } else { 0.002 });
     let file = negative((1500, 400), TUNGSTEN_LIGHT).encode(light);
-    for look in LOOKS {
+    for look in Look::ALL {
         let scan = picture(&file, look);
         // In the lamp, in the middle of its ring, and past the end of it.
         let [core, ring, night] = [700, 715, 800].map(|x| scan.pixels[200 * 1500 + x]);
         assert!(core.iter().all(|&code| code > 240), "{core:?} in {look:?}");
-        assert!(night[..3].iter().all(|&code| code < 20), "{night:?} in {look:?}");
+        // The black of the papers, which make a dark indigo in Night City.
+        let limits = match look {
+            Look::NightCity => [18, 23, 40],
+            Look::Daylight => [23, 23, 26],
+            _ => [20; 3],
+        };
+        let dark = night.iter().zip(limits).all(|(&code, limit)| code < limit);
+        assert!(dark, "{night:?} in {look:?}");
         let [red, green, blue] = [0, 1, 2].map(|channel| i32::from(ring[channel]));
         let glows = match look {
             Look::Tungsten => red > 2 * green && red > 2 * blue,
             Look::Midnight => blue > 2 * green && blue > 2 * red,
             Look::Silver => is_grey(ring) && ring[0] > night[0] + 10,
+            // Amber: far more green than in the red ring of Tungsten.
+            Look::NightCity => red > green + 40 && green > i32::from(night[1]) + 25 && green > blue,
+            // Hardly any, so that it does not show by day.
+            Look::Daylight => (5..30).contains(&(red - i32::from(night[0]))) && red > green,
         };
         assert!(glows, "{ring:?} in {look:?}");
     }
+}
+
+/// Whether each channel is at least so much brighter than the one after it.
+fn falls([first, second, third]: [u8; 3], [more, much_more]: [u8; 2]) -> bool {
+    first >= second.saturating_add(more) && second >= third.saturating_add(much_more)
+}
+
+const PINK: [f64; 2] = [0.42, 0.245];
+const BLUE: [f64; 2] = [0.168, 0.111];
+const MOONLIGHT: [f64; 2] = [0.31, 0.32];
+const LAMPLIGHT_2700: [f64; 2] = [0.4599, 0.4106];
+
+/// A street under white LEDs and a moonlit sky, with a pavement as bright as a grey card, a pink and
+/// a blue sign, a lit window and a lamp that clips.
+fn street() -> Vec<u8> {
+    let white = LED_4000.1;
+    let [wall, sky, pavement, pink, blue, window, lamp] = [
+        (white, 0.18 / 16.0),
+        (MOONLIGHT, 0.18 / 8.0),
+        (white, 0.18),
+        (PINK, 0.12),
+        (BLUE, 0.06),
+        (LAMPLIGHT_2700, 0.25),
+        (LAMPLIGHT_2700, 40.0),
+    ]
+    .map(|(color, strength)| colored(LED_4000, color, strength));
+    negative((900, 600), LED_4000).encode(move |x, y| {
+        let near = |at: usize, reach| x.abs_diff(at) < reach && y.abs_diff(300) < reach;
+        let light = if y < 150 {
+            sky
+        } else if y >= 450 {
+            pavement
+        } else if near(130, 30) {
+            pink
+        } else if near(250, 30) {
+            blue
+        } else if near(670, 30) {
+            window
+        } else if near(450, 6) {
+            lamp
+        } else {
+            wall
+        };
+        (light[x % 2 + y % 2] * 65535.0).round() as u16
+    })
+}
+
+/// The look's signature, and that it is not one tint over everything.
+#[test]
+fn paints_a_street_in_the_colours_of_night_city() {
+    let file = street();
+    let at = |scan: &Scan, x: usize, y: usize| {
+        let [red, green, blue, _] = scan.pixels[y * 900 + x];
+        [red, green, blue]
+    };
+    let city = picture(&file, Look::NightCity);
+
+    let [red, green, blue] = at(&city, 450, 60);
+    assert!(falls([blue, green, red], [25, 5]), "the sky is {red} {green} {blue}");
+    let [red, green, blue] = at(&city, 300, 420);
+    assert!(blue > red + 12 && blue > green + 8, "the wall is {red} {green} {blue}");
+    assert!((28..50).contains(&blue) && red < 28, "the wall is {red} {green} {blue}");
+
+    // Grey stays grey, and as bright as it was exposed.
+    let pavement = at(&city, 450, 560);
+    assert!(pavement.iter().all(|code| (112..=124).contains(code)), "{pavement:?}");
+
+    // Pink stays on the red side of purple, and blue does not wash out to lavender.
+    let [pink, blue] = [130, 250].map(|x| at(&city, x, 300));
+    assert!(pink[0] > pink[2] && pink[2] > pink[1] + 90, "the pink sign is {pink:?}");
+    assert!(blue[2] > 180 && blue[0].max(blue[1]) < 90, "the blue sign is {blue:?}");
+    let tungsten = picture(&file, Look::Tungsten);
+    let [plain_pink, plain_blue] = [130, 250].map(|x| at(&tungsten, x, 300));
+    assert!(plain_pink[2] > plain_pink[0] && plain_blue[0] > blue[0] + 25);
+
+    let window = at(&city, 670, 300);
+    assert!(falls(window, [25, 40]), "the window is {window:?}");
+    let core = at(&city, 450, 300);
+    assert!(core.iter().all(|&code| code > 228), "the lamp is {core:?}");
+    // Between its edge and the wall.
+    let glow = at(&city, 459, 300);
+    assert!(falls(glow, [25, 5]) && glow[0] > 80, "the lamp glows {glow:?}");
+}
+
+/// Grey under the light that a look is made for, from nine stops under a grey card until every
+/// channel has clipped.
+#[test]
+fn keeps_shadows_and_highlights_apart_in_the_new_looks() {
+    const STOP: usize = 70;
+    const WIDTH: usize = 14 * STOP;
+    let ramp = |x: usize, _| 0.18 * (x as f64 / STOP as f64 - 9.0).exp2();
+    for (look, light) in [(Look::NightCity, LED_4000), (Look::Daylight, DAYLIGHT_5500)] {
+        let file = negative((WIDTH, 12), light).encode(grey(light, ramp));
+        let scan = picture(&file, look);
+        let row = &scan.pixels[6 * WIDTH..7 * WIDTH];
+        // A step of a sample can move the darkest codes by one.
+        let rises = row.windows(2).all(|pair| (0..3).all(|at| pair[1][at] + 1 >= pair[0][at]));
+        assert!(rises, "{look:?} gets darker as light gets stronger");
+
+        let at = |stops: i32| row[((stops + 9) * STOP as i32) as usize];
+        for stops in -4..2 {
+            let (here, next) = (at(stops), at(stops + 1));
+            let apart = (0..3).all(|channel| next[channel] >= here[channel] + 5);
+            assert!(apart, "{here:?} and {next:?} at {stops} in {look:?}");
+        }
+        // The toe is lifted, but not to a fog. A blown window stays short of white.
+        let ([_, green, blue, _], blown) = (row[0], row[WIDTH - 1]);
+        assert!((16..=24).contains(&green) && blue < 45, "{:?} in {look:?}", row[0]);
+        assert!(blown[..3].iter().all(|code| (195..250).contains(code)), "{blown:?} in {look:?}");
+        // Highlights end close to neutral, on the warm side.
+        assert!(blown[0] >= blown[2] && blown[0] - blown[2] < 25, "{blown:?} in {look:?}");
+    }
+}
+
+/// Plain colours by day, for everyday photos.
+#[test]
+fn develops_daylight_in_natural_colours() {
+    let develop = |color, strength, look| {
+        let light = colored(DAYLIGHT_5500, color, strength);
+        let sample = move |x: usize, y: usize| (light[x % 2 + y % 2] * 65535.0).round() as u16;
+        let file = negative((40, 30), DAYLIGHT_5500).encode(sample);
+        let [red, green, blue, _] = picture(&file, look).pixels[15 * 40 + 20];
+        [red, green, blue]
+    };
+    let day = |color, strength| develop(color, strength, Look::Daylight);
+
+    let card = day(DAYLIGHT_5500.1, 0.18);
+    assert!(card.iter().all(|code| (108..=126).contains(code)), "a grey card is {card:?}");
+    assert!(card[0] >= card[1] && card[1] >= card[2], "a grey card is {card:?}");
+    let [red, green, blue] = day([0.255, 0.265], 0.36);
+    assert!(falls([blue, green, red], [15, 15]), "the sky is {red} {green} {blue}");
+    let [red, green, blue] = day([0.35, 0.44], 0.09);
+    assert!(falls([green, red, blue], [20, 10]), "grass is {red} {green} {blue}");
+    let skin = day([0.39, 0.36], 0.3);
+    assert!(falls(skin, [20, 10]) && skin[0] < 200, "skin is {skin:?}");
+
+    // Shadows are more open than on the night film, and as neutral as they can be.
+    let shade = day(DAYLIGHT_5500.1, 0.18 / 8.0);
+    let night = develop(DAYLIGHT_5500.1, 0.18 / 8.0, Look::Tungsten);
+    assert!(shade[1] > night[1] + 4, "shade is {shade:?} and was {night:?}");
+    assert!(shade.iter().max().unwrap() - shade.iter().min().unwrap() < 10, "{shade:?}");
 }
 
 /// With real crystals. Tungsten has a test of its own.
@@ -163,7 +310,7 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
 fn develops_the_same_grain_in_other_looks_however_the_frame_is_cut() {
     let file = negative((4000, 60), TUNGSTEN_LIGHT).encode(noise);
     let print = Print::new(&N500T).unwrap();
-    for look in [Look::Midnight, Look::Silver] {
+    for look in [Look::Midnight, Look::Silver, Look::NightCity, Look::Daylight] {
         let mut film = Film::open_with_look(&file[..], 0.0, look).unwrap();
         let grain = film.grain(&N500T, 2026).unwrap();
         // The lower right corner of the frame, at once and in parts.

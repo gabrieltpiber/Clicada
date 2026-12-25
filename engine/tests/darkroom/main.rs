@@ -1,5 +1,6 @@
 //! Takes whole DNG files through the engine.
 
+mod adjusting;
 mod cases;
 mod color;
 mod developing;

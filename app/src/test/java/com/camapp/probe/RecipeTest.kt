@@ -1,0 +1,66 @@
+package com.camapp.probe
+
+import com.camapp.probe.render.Adjustments
+import com.camapp.probe.render.Look
+import org.junit.Assert.*
+import org.junit.Test
+
+class RecipeTest {
+    private val tuned = Adjustments(stops = -1.3f, kelvin = 4300, glow = .25f, lift = 1.7f)
+
+    @Test fun startsAsPlainTungsten() {
+        assertEquals(Look.Tungsten, Recipe().look)
+        assertEquals("Tungsten", Recipe().label)
+    }
+
+    @Test fun namesWhatWasAddedToTheLook() {
+        assertEquals("Neutral", Recipe(Look.Neutral).label)
+        assertEquals("Night City with grain", Recipe(Look.NightCity, grain = true).label)
+        assertEquals("Silver with adjustments", Recipe(Look.Silver, adjustments = tuned).label)
+        assertEquals("Silver with grain and adjustments", Recipe(Look.Silver, grain = true, tuned).label)
+    }
+
+    @Test fun neutralTakesNeitherGrainNorAdjustments() {
+        assertEquals(Recipe(Look.Neutral), Recipe.of(Look.Neutral, grain = true, tuned))
+        assertThrows(IllegalArgumentException::class.java) { Recipe(Look.Neutral, grain = true) }
+        assertThrows(IllegalArgumentException::class.java) { Recipe(Look.Neutral, adjustments = tuned) }
+    }
+
+    @Test fun fallsBackToTheSameAdjustmentsWithoutGrainAndThenToNeutral() {
+        val smooth = Recipe(Look.Midnight, grain = true, tuned).simpler
+        assertEquals(Recipe(Look.Midnight, grain = false, tuned), smooth)
+        assertEquals(Recipe(Look.Neutral), smooth?.simpler)
+        assertNull(smooth?.simpler?.simpler)
+    }
+
+    @Test fun readsBackEveryRecipeItWrites() {
+        val recipes = Look.entries.map { Recipe(it) } +
+            Recipe(Look.NightCity, grain = true, tuned) +
+            Recipe(Look.Daylight, adjustments = Adjustments(stops = .1f + .2f))
+        for (recipe in recipes) assertEquals(recipe, Recipe.parse(recipe.format()))
+    }
+
+    /** What is already on phones has to stay readable, also after a field is added. */
+    @Test fun readsWhatEarlierVersionsWrote() {
+        val written = "look=Silver\ngrain=true\nstops=-0.5\nkelvin=3200\nglow=2.0\nlift=1.0"
+        assertEquals(Recipe(Look.Silver, grain = true, Adjustments(-.5f, 3200, 2f, 1f)), Recipe.parse(written))
+        assertEquals(Recipe(Look.Midnight), Recipe.parse("look=Midnight"))
+    }
+
+    @Test fun readsGrainOnlyAsItIsWritten() {
+        assertEquals(Recipe(Look.Silver, grain = true), Recipe.parse("look=Silver\ngrain=true"))
+        assertEquals(Recipe(Look.Silver), Recipe.parse("look=Silver\ngrain=false"))
+        assertEquals(Recipe(Look.Silver), Recipe.parse("look=Silver"))
+        for (damaged in listOf("", "tru", "TRUE", "1", "yes")) {
+            assertNull(damaged, Recipe.parse("look=Silver\ngrain=$damaged"))
+        }
+    }
+
+    /** A crash here would come back each time the photo or the app is reopened. */
+    @Test fun survivesWhatItNeverWrites() {
+        assertEquals(Recipe(Look.Neutral), Recipe.parse("look=Neutral\ngrain=true\nstops=1.0"))
+        val nonsense = listOf("", "\u0000\u0000", "look=Sepia", "stops=1.0", "look=Silver\nstops=NaN",
+            "look=Silver\nstops=99", "look=Silver\nkelvin=warm")
+        for (text in nonsense) assertNull(text, Recipe.parse(text))
+    }
+}

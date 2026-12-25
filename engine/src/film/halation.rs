@@ -1,6 +1,7 @@
-//! The glow of light that crosses the film and comes back from the far side of its base.
+//! The glow around light: what crosses the film and comes back from the far side of its base, and what
+//! a mist filter in front of the lens strays.
 //!
-//! The glow is wide and smooth, so it is worked out on square cells of a few pixels and drawn
+//! Such a glow is wide and smooth, so it is worked out on square cells of a few pixels and drawn
 //! smoothly between them. The cells are fixed to the frame's corner, and beyond its border the
 //! picture is mirrored pixel by pixel before it is cut into cells. The glow at a pixel is then a
 //! fixed sum in a fixed order, whatever part of the frame is asked for.
@@ -11,27 +12,43 @@ use super::rows::{Ring, Run, mirror, mirrored};
 use super::workers::share;
 use crate::error::{Result, collect, zeroed};
 
-/// The share of the light that reaches the film and ends up in the glow, in all layers together.
-const GLOWING: f64 = 0.02;
+/// Light that glows around every point it comes from.
+pub struct Halo {
+    /// The share of the light that ends up in the glow, in all layers together.
+    pub share: f64,
+    /// How the glow divides between the red, green and blue layer. Only the proportions count.
+    pub layers: [f64; 3],
+    pub shape: Shape,
+}
 
+/// Where the light of a glow goes, in micrometres of film.
+pub struct Shape {
+    /// There is no glow closer than this.
+    inner: f64,
+    /// How far away the glow has a quarter of the strength it would have in the middle.
+    falloff: f64,
+    /// The glow ends before this.
+    outer: f64,
+    /// The long side of the frame is at most this many cells, or as many as it has pixels.
+    max_cells: usize,
+}
+
+/// Halation: a ring of light that the base sends back.
+///
 /// Light turns back completely where it meets the base's far side at more than the critical angle.
-/// For a base 130 um thick with a refractive index of 1.48, it returns from here on.
-const INNER_RADIUS: f64 = 240.0;
+/// For a base 130 um thick with a refractive index of 1.48, it returns from 240 um on. Light that
+/// crosses the base twice at 45 degrees gets 260 um far. The end cuts off a few hundredths of the
+/// strength along the ring. A cell is 36 to 72 um wide, and the ring's inner edge is that soft.
+pub const BASE: Shape = Shape { inner: 240.0, falloff: 260.0, outer: 1000.0, max_cells: 1000 };
 
-/// How far light gets that crosses the base twice at 45 degrees.
-const TWICE_THE_BASE: f64 = 260.0;
+/// The veil of a mist filter: strongest at the light itself, and three times as wide as [`BASE`]. It
+/// has no edge that would need cells as fine, and coarse ones make it cheap.
+pub const MIST: Shape = Shape { inner: 0.0, falloff: 750.0, outer: 3000.0, max_cells: 250 };
 
-/// The glow ends before this, at a few hundredths of its strength along the ring.
-const OUTER_RADIUS: f64 = 1000.0;
-
-/// The long side of the frame is at most this many cells. One is then 36 to 72 um wide, or a single
-/// pixel if that is wider, and the ring's inner edge is that soft.
-const MAX_CELLS: usize = 1000;
-
-/// Points along each side of a cell at which the ring is sampled.
+/// Points along each side of a cell at which the glow is sampled.
 const SAMPLES: u32 = 8;
 
-/// The glow around every point of light, for one size of frame.
+/// One [`Halo`] around every point of light, for one size of frame.
 pub struct Halation {
     width: usize,
     height: usize,
@@ -51,29 +68,36 @@ pub struct Halation {
 }
 
 impl Halation {
-    /// `pitch` is the micrometres of film a pixel covers. `glow` says how the glow divides between
-    /// the layers. Only its proportions count.
-    pub fn new(width: usize, height: usize, pitch: f64, glow: [f64; 3]) -> Result<Self> {
-        let cell = width.max(height).div_ceil(MAX_CELLS);
+    /// `pitch` is the micrometres of film a pixel covers. The glow is `strength` times that of `halo`.
+    pub fn new(
+        width: usize,
+        height: usize,
+        pitch: f64,
+        halo: &Halo,
+        strength: f64,
+    ) -> Result<Self> {
+        let &Halo { share, layers, ref shape } = halo;
+        let cell = width.max(height).div_ceil(shape.max_cells);
         let side = cell as f64 * pitch;
         // Gathering light in cells and drawing between them can carry it up to three cells further.
-        let outer = (OUTER_RADIUS - 3.0 * side).max(0.0);
+        let outer = (shape.outer - 3.0 * side).max(0.0);
         let reach = (outer / side + 0.5) as usize;
         let mut weights = zeroed((reach + 1) * (reach + 1))?;
         let mut total = 0.0;
         for (at, weight) in weights.iter_mut().enumerate() {
             let (down, across) = (at / (reach + 1), at % (reach + 1));
-            *weight = ring([down, across], side, outer);
+            *weight = glowing([down, across], side, shape, outer);
             let twice = |offset| if offset > 0 { 2.0 } else { 1.0 };
             total += *weight * twice(down) * twice(across);
         }
         if total == 0.0 {
-            // Frames under 150 pixels, whose pixels are too wide to tell the ring from its middle.
+            // Tiny frames, whose pixels are too wide to tell the glow from its middle: under 150
+            // pixels for the ring of halation.
             (weights[0], total) = (1.0, 1.0);
         }
         let scale = 1.0 / (total * (cell * cell) as f64);
 
-        let layers: f64 = glow.iter().sum();
+        let whole: f64 = layers.iter().sum();
         let mut halation = Self {
             width,
             height,
@@ -81,7 +105,7 @@ impl Halation {
             reach,
             weights: collect(weights.iter().map(|weight: &f64| (weight * scale) as f32))?,
             // Each layer holds a third of the light of a grey picture.
-            shares: glow.map(|layer| (GLOWING * 3.0 * layer / layers) as f32),
+            shares: layers.map(|layer| (share * 3.0 * layer / whole * strength) as f32),
             columns: 0,
             between: Vec::new(),
         };
@@ -125,8 +149,8 @@ impl Halation {
         mirrored(cells.start * cell..cells.end * cell, self.height)
     }
 
-    /// The most rows of pixels that light can come from on either side: 1 mm of film, unless the
-    /// frame is so small that a pixel is wider.
+    /// The most rows of pixels that light can come from on either side: no further than the outer end
+    /// of the glow, unless the frame is so small that a pixel is wider.
     pub fn reach(&self) -> usize {
         (self.reach + 2) * self.cell
     }
@@ -168,10 +192,11 @@ impl Halation {
 ///
 /// A lit point sends light through the base in all directions alike. What comes back at an angle
 /// has crossed more base and meets the emulsion at a slant, which leaves the fourth power of the
-/// angle's cosine.
-fn ring(offset: [usize; 2], side: f64, outer: f64) -> f64 {
+/// angle's cosine. A mist gets the same curve, only wider, because its long tail looks right.
+fn glowing(offset: [usize; 2], side: f64, shape: &Shape, outer: f64) -> f64 {
+    let &Shape { inner, falloff, .. } = shape;
     let strength = |square: f64| {
-        let slant = 1.0 + square / (TWICE_THE_BASE * TWICE_THE_BASE);
+        let slant = 1.0 + square / (falloff * falloff);
         1.0 / (slant * slant)
     };
     // From the middle of the lit cell to points spread over the glowing one.
@@ -182,7 +207,7 @@ fn ring(offset: [usize; 2], side: f64, outer: f64) -> f64 {
     for (down, across) in (0..SAMPLES).flat_map(|down| (0..SAMPLES).map(move |x| (down, x))) {
         let [down, across] = [point(offset[0], down), point(offset[1], across)];
         let square = down * down + across * across;
-        if (INNER_RADIUS * INNER_RADIUS..outer * outer).contains(&square) {
+        if (inner * inner..outer * outer).contains(&square) {
             // Fades to nothing at the end instead of leaving an edge.
             sum += strength(square) - strength(outer * outer);
         }
@@ -202,14 +227,22 @@ pub struct Glow {
 }
 
 impl Glow {
-    /// For developing `rows` of the frame, at most `step` at a time.
-    pub fn new(halation: &Halation, rows: &Range<usize>, step: usize) -> Result<Self> {
+    /// For developing `rows` of the frame, at most `step` at a time. Light is added up to `ahead`
+    /// rows before the glow has reached it. That is at least its own [reach](Halation::reach), and
+    /// more if another glow of the same frame reaches further.
+    pub fn new(
+        halation: &Halation,
+        rows: &Range<usize>,
+        step: usize,
+        ahead: usize,
+    ) -> Result<Self> {
         let needed = halation.cell_rows(rows);
         let width = halation.columns * 3;
         let glow_rows = step / halation.cell + 3;
-        // The cells on both sides of those. Near the lower border, light is also added to its
-        // mirror image, which can lie as far past the border as the border is from the glow.
-        let held = glow_rows + 2 * (2 * halation.reach + 3);
+        // The cells above those, and as many below as light is added ahead. Near the lower border,
+        // light is also added to its mirror image. That lies at most as far past the border as the
+        // glow reaches, on both sides of it.
+        let held = glow_rows + 3 * (halation.reach + 2) + ahead.div_ceil(halation.cell);
         Ok(Self {
             cells: Ring::new(width, held.min(needed.len()))?,
             needed,
@@ -218,8 +251,9 @@ impl Glow {
         })
     }
 
-    /// Adds the light of row `y`, whose layers follow each other. Rows come in order.
-    pub fn add(&mut self, halation: &Halation, y: usize, light: &[f32]) {
+    /// Adds the light of row `y`, whose layers follow each other. Light under `least` counts as that
+    /// much. Rows come in order.
+    pub fn add(&mut self, halation: &Halation, y: usize, light: &[f32], least: f32) {
         let &Halation { width, height, cell, columns, .. } = halation;
         let before = halation.before();
         for (cells, light) in self.row.chunks_mut(columns).zip(light.chunks(width)) {
@@ -227,8 +261,10 @@ impl Glow {
                 let start = (column as isize - before as isize) * cell as isize;
                 let inside = usize::try_from(start).ok().and_then(|at| light.get(at..at + cell));
                 *sum = match inside {
-                    Some(pixels) => pixels.iter().sum(),
-                    None => (0..cell as isize).map(|at| light[mirror(start + at, width)]).sum(),
+                    Some(pixels) => pixels.iter().map(|light| light.max(least)).sum(),
+                    None => (0..cell as isize)
+                        .map(|at| light[mirror(start + at, width)].max(least))
+                        .sum(),
                 };
             }
         }
@@ -293,16 +329,35 @@ mod tests {
     use super::super::look::Look;
     use super::*;
 
-    /// A look says in which layers light glows, and not how much of it. What glows is missing from
-    /// the lamp or window it came from.
+    fn shares(halo: &Halo, strength: f64) -> [f64; 3] {
+        Halation::new(600, 400, 60.0, halo, strength).unwrap().shares.map(f64::from)
+    }
+
+    /// Tungsten, Midnight and Silver only differ in which layers light glows, and not in how much of
+    /// it. What glows is missing from the lamp or window it came from.
     #[test]
-    fn takes_equally_little_light_for_the_glow_of_any_look() {
+    fn takes_equally_little_light_for_the_glow_of_the_night_looks() {
         for look in [Look::Tungsten, Look::Midnight, Look::Silver] {
-            let halation = Halation::new(600, 400, 60.0, look.treatment().glow).unwrap();
-            let shares = halation.shares.map(f64::from);
+            let [halo] = look.treatment().halos else { panic!("{look:?} has more than one halo") };
+            let shares = shares(halo, 1.0);
             let mean = shares.iter().sum::<f64>() / 3.0;
-            assert!((mean / GLOWING - 1.0).abs() < 1e-6, "{shares:?} in {look:?}");
+            assert!((mean / 0.02 - 1.0).abs() < 1e-6, "{shares:?} in {look:?}");
             assert!(shares.iter().all(|&share| share < 0.05), "{shares:?} in {look:?}");
+        }
+    }
+
+    /// Even at twice the strength, lamps lose less than a stop. That leaves their cores white.
+    #[test]
+    fn leaves_most_of_the_light_where_it_fell() {
+        for look in Look::ALL {
+            for layer in 0..3 {
+                let halos = look.treatment().halos.iter();
+                let [once, twice] = [1.0, 2.0].map(|strength| {
+                    halos.clone().map(|halo| 1.0 - shares(halo, strength)[layer]).product::<f64>()
+                });
+                assert!(once < 1.0 && twice < once, "{once} and {twice} in {look:?}");
+                assert!(twice > 0.5, "only {twice} is left in {look:?}");
+            }
         }
     }
 }
