@@ -2,6 +2,7 @@ plugins {
     id("com.android.application") version "8.13.2"
     id("org.jetbrains.kotlin.android") version "2.2.21"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.21"
+    id("com.google.devtools.ksp") version "2.2.21-2.0.5"
 }
 
 android {
@@ -30,6 +31,9 @@ kotlin { jvmToolchain(21) }
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
 }
+
+// Room describes each version of the database here. Keep them in Git, as migrations are tested against them.
+ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 
 /** Builds the Rust engine. It is optimised even in a debug app, where it would be many times slower otherwise. */
 abstract class BuildEngine : DefaultTask() {
@@ -74,6 +78,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
+    implementation("androidx.room:room-runtime:2.8.4")
+    ksp("androidx.room:room-compiler:2.8.4")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.7.0")
 }
