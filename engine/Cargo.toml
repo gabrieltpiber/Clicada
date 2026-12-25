@@ -15,7 +15,8 @@ members = ["android"]
 opt-level = 3
 
 # The grain benchmark only. Std cannot read processor time, which is the honest figure on a busy machine.
-[dev-dependencies]
+# Android goes without, as libc's build script needs a linker for the PC. The benchmark reads /proc there.
+[target.'cfg(not(target_os = "android"))'.dev-dependencies]
 cpu-time = "1.0.0"
 
 # The Android side turns panics into exceptions.

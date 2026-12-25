@@ -5,7 +5,7 @@
 //!
 //! cargo ndk -t arm64-v8a build --release --example grain_bench
 //! adb push target/aarch64-linux-android/release/examples/grain_bench /data/local/tmp/
-//! adb shell /data/local/tmp/grain_bench 512 1,4,8
+//! adb shell /data/local/tmp/grain_bench 512 1,3,4,5,6,8
 //! ```
 //!
 //! A patch of `4000x3000` is the whole frame, which also shows the effect of heat. The checksums
@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 use camapp_engine::Error;
 use camapp_engine::grain::{Developer, Grain, Latent, Layer, Region};
 use camapp_engine::stock::{Emulsion, N500T, SLABS};
+#[cfg(not(target_os = "android"))]
 use cpu_time::ProcessTime;
+#[cfg(target_os = "android")]
+use proc_cpu_time::ProcessTime;
 
 const WIDTH: u32 = 4000;
 const HEIGHT: u32 = 3000;
@@ -48,6 +51,9 @@ fn main() -> Result<(), Error> {
         started.elapsed().as_secs_f64() * 1e3,
     );
     println!("crystals: developed ones, each counted once");
+    if cfg!(target_os = "android") {
+        println!("cpu: from /proc/self/stat in ticks of 10 ms, or 0 if that can't be read");
+    }
     println!();
     println!("threads exposure layer   wall s/MP   cpu s/MP  Mcrystals/s  12 MP wall s  checksum");
     for threads in threads.split(',').map(number) {
@@ -113,6 +119,40 @@ fn time(
 fn crystals_per_um2(emulsion: &Emulsion, stops: f64) -> f64 {
     let classes = emulsion.classes.iter().zip(SLABS);
     classes.map(|(class, slabs)| slabs as f64 * class.crystals * class.developed(stops)).sum()
+}
+
+/// Stands in for the cpu-time crate, which can't be built for Android without a linker for the PC.
+#[cfg(target_os = "android")]
+mod proc_cpu_time {
+    use std::time::Duration;
+
+    /// The kernel counts in USER_HZ, which is 100 on Android.
+    const TICK: Duration = Duration::from_millis(10);
+
+    /// Processor time of all threads so far, or none if it can't be read.
+    pub struct ProcessTime(Option<Duration>);
+
+    impl ProcessTime {
+        pub fn now() -> Self {
+            let stat = std::fs::read_to_string("/proc/self/stat");
+            Self(stat.ok().and_then(|stat| processor_time(&stat)))
+        }
+
+        /// Zero if either time couldn't be read.
+        pub fn elapsed(&self) -> Duration {
+            let times = Self::now().0.zip(self.0);
+            times.map_or(Duration::ZERO, |(now, then)| now.saturating_sub(then))
+        }
+    }
+
+    /// Adds up utime and stime, fields 14 and 15. The name in field 2 may itself have spaces and
+    /// brackets, so fields are counted from the last bracket, which field 3 follows.
+    fn processor_time(stat: &str) -> Option<Duration> {
+        let (_, fields) = stat.rsplit_once(')')?;
+        let mut fields = fields.split_ascii_whitespace().skip(14 - 3);
+        let mut ticks = || fields.next()?.parse::<u32>().ok();
+        Some(TICK * ticks()?.checked_add(ticks()?)?)
+    }
 }
 
 /// FNV-1a over the sums.
