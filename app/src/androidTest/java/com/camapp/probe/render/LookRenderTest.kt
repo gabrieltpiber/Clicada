@@ -22,7 +22,7 @@ class LookRenderTest {
     @get:Rule val folder = TemporaryFolder()
 
     private val films = Look.entries - Look.Neutral
-    private val blackAndWhite = listOf(Look.Silver, Look.BlackSun)
+    private val blackAndWhite = listOf(Look.Silver, Look.BlackSun, Look.Ortho)
 
     /** Film is developed the way the sensor lay, so turning the phone moves pixels and changes none. */
     @Test fun standsEveryFilmUpright() {
@@ -82,7 +82,7 @@ class LookRenderTest {
 
     /**
      * Most looks for the day share a balance, so only their colours, tones and grain can tell whether the
-     * engine mixed up their ids. Together with the test of black and white, it lets no two trade places.
+     * engine mixed up their ids. Together with the tests of black and white, it lets no two trade places.
      */
     @Test fun givesEveryLookForTheDayItsOwnCharacter() {
         val file = write(chart(orientation = 1))
@@ -111,10 +111,20 @@ class LookRenderTest {
 
         val grain = looks.associateWith { roughness(NeutralRenderer.render(sliver, it, grain = true)) }
         assertMost("grain", Look.Super16) { grain.getValue(it) }
+    }
 
-        // An orange filter holds back blue, which Silver lets through.
-        val filtered = listOf(Look.BlackSun, Look.Silver)
-        assertRises("Blue on $filtered", filtered.map { brightness(bluePatch(file, it)) })
+    /** Only the greys that red and blue turn into can tell these films apart. */
+    @Test fun givesEveryBlackAndWhiteFilmItsOwnGreysForRedAndBlue() {
+        val file = write(chart(orientation = 1))
+        // The orange filter of Black Sun holds back blue, and Ortho takes in the most of it.
+        val byBlue = listOf(Look.BlackSun, Look.Silver, Look.Ortho)
+        assertRises("Blue on $byBlue", byBlue.map { brightness(bluePatch(file, it)) })
+        val byRed = listOf(Look.Ortho, Look.Silver)
+        assertRises("Red on $byRed", byRed.map { brightness(redPatch(file, it)) })
+
+        // Both patches are equally strong, so only the film can set them this far apart.
+        val (red, blue) = listOf(redPatch(file, Look.Ortho), bluePatch(file, Look.Ortho))
+        assertTrue("${describe(red)} and ${describe(blue)}", brightness(blue) >= brightness(red) + 60)
     }
 
     /** Not even light of another colour may tint it, nor crystals, which every layer has of its own. */

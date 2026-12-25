@@ -39,10 +39,13 @@ import androidx.compose.ui.window.Dialog
 import com.camapp.probe.render.Look
 import kotlinx.coroutines.flow.first
 
-/** The film that photos start on, then its first companions and the plain scan, and then every other look. */
-private val picker: List<Look> =
+/**
+ * The film that photos start on, then its first companions and the plain scan, and then every other look
+ * on [offer][Look.offered].
+ */
+internal val pickerLooks: List<Look> =
     listOf(Look.Tungsten, Look.NightCity, Look.Daylight, Look.Midnight, Look.Silver, Look.Neutral)
-        .let { first -> first + (Look.entries - first) }
+        .let { first -> first + (Look.entries.filter { it.offered } - first) }
 
 /** What to expect of a look, in a few words. */
 private val Look.summary: String
@@ -61,6 +64,7 @@ private val Look.summary: String
         Look.Instant -> "Soft warm paper, lifted blacks"
         Look.Super16 -> "Earthy greens and reds, coarse grain"
         Look.BlackSun -> "Hard black and white through an orange filter, dark skies"
+        Look.Ortho -> "Black and white, darker reds, lighter blues"
     }
 
 /** How much of the looks before the chosen one stays in view when the row jumps to it. */
@@ -69,14 +73,16 @@ private val lookBack = 72.dp
 /**
  * All looks in one row that scrolls, and a button that stays beside it and lists them with a summary.
  * The row only moves if the chosen one isn't all in view, and keeps some of the looks before it there.
+ * If the chosen one is no longer on offer, none is selected and the row stays where it is.
  */
 @Composable
 internal fun FilmPicker(chosen: Look, choose: (Look) -> Unit) {
-    val place = picker.indexOf(chosen)
-    val strip = rememberLazyListState(initialFirstVisibleItemIndex = (place - 1).coerceAtLeast(0))
+    val place = pickerLooks.indexOf(chosen).takeIf { it >= 0 }
+    val strip = rememberLazyListState(initialFirstVisibleItemIndex = ((place ?: 0) - 1).coerceAtLeast(0))
     val before = with(LocalDensity.current) { lookBack.roundToPx() }
     var listing by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(place) {
+        if (place == null) return@LaunchedEffect
         // There is nothing to go by before the first layout.
         val layout = snapshotFlow { strip.layoutInfo }.first { it.visibleItemsInfo.isNotEmpty() }
         val option = layout.visibleItemsInfo.find { it.index == place }
@@ -95,7 +101,7 @@ internal fun FilmPicker(chosen: Look, choose: (Look) -> Unit) {
             PaddingValues(start = gutter, end = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(picker) { look ->
+            items(pickerLooks) { look ->
                 Option(look == chosen, { choose(look) }) {
                     Text(
                         look.label,
@@ -120,7 +126,7 @@ internal fun FilmPicker(chosen: Look, choose: (Look) -> Unit) {
     }
 }
 
-/** Every look with its summary, from the first one on. The title shares a row with Close to leave height for them. */
+/** Every look on offer with its summary. The title shares a row with Close to leave height for them. */
 @Composable
 private fun LookList(chosen: Look, dismiss: () -> Unit, choose: (Look) -> Unit) = Dialog(dismiss) {
     val colors = MaterialTheme.colorScheme
@@ -143,7 +149,7 @@ private fun LookList(chosen: Look, dismiss: () -> Unit, choose: (Look) -> Unit) 
                 Modifier.weight(1f, fill = false).selectableGroup(),
                 contentPadding = PaddingValues(bottom = 8.dp),
             ) {
-                items(picker) { look ->
+                items(pickerLooks) { look ->
                     Option(look == chosen, { choose(look) }, Modifier.fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                             Text(

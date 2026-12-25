@@ -10,6 +10,8 @@ internal enum class Look(
      */
     val kelvin: Int?,
     label: String? = null,
+    /** Whether photos can still get this look. Those that were saved with it develop in it either way. */
+    val offered: Boolean = true,
 ) {
     /** A plain scan in the camera's own white balance. */
     Neutral(0, kelvin = null),
@@ -26,7 +28,8 @@ internal enum class Look(
     Lagoon(10, kelvin = 5000),
     Instant(11, kelvin = 5500),
     Super16(12, kelvin = 5000, "Super 16"),
-    BlackSun(13, kelvin = 5500, "Black Sun");
+    BlackSun(13, kelvin = 5500, "Black Sun", offered = false),
+    Ortho(14, kelvin = 5500);
 
     /** What people get to read, also in the file names of JPEGs. */
     val label: String = label ?: name

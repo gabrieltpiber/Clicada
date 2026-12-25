@@ -34,6 +34,7 @@ import java.io.OutputStream
 
 private const val OPEN_FRAME = "open"
 private const val OPEN_RECIPE = "recipe"
+private const val ORIGINAL_UNAVAILABLE = "Original unavailable. It is no longer on this phone."
 
 // Shared by the whole process, because a copy or the current step of a render can outlive the screen
 // that started it. The next one has to wait for it, whether it is for the editor or for the queue.
@@ -121,6 +122,13 @@ internal class DarkroomModel(
     /** The recipe of the film that the open frame is compared with, or null outside a comparison. */
     val compared: Recipe? get() = film?.recipe
     val comparing: Boolean get() = film != null
+
+    /**
+     * What the open photo would change to if the user confirms it, as its own look is no longer
+     * [offered][Look.offered] and couldn't be picked again. Survives rotation, but not process death.
+     */
+    var replacement by mutableStateOf<Recipe?>(null)
+        private set
 
     /** The neutral scan of the open negative, once there is one. With it, comparing again is instant. */
     private var neutral: Scan.Ready? = null
@@ -275,11 +283,17 @@ internal class DarkroomModel(
     /**
      * Opens a frame, or changes the recipe of the open one, and renders it. Whatever was still
      * rendering is dropped. Asking again for what is already there or on its way changes nothing.
-     * Another recipe ends a comparison, but trying its failed render again doesn't.
+     * Another recipe ends a comparison, but trying its failed render again doesn't. It may have to be
+     * confirmed first, see [replacement].
      */
     fun develop(negative: Negative, recipe: Recipe) {
-        cancelOpening()
-        start(negative, recipe)
+        val open = frame
+        if (open != null && open.negative == negative && open.recipe != recipe) {
+            revise { recipe }
+        } else {
+            cancelOpening()
+            start(negative, recipe)
+        }
     }
 
     /** The work of [develop]. The [opening] job ends with it, so this must not cancel that. */
@@ -308,7 +322,10 @@ internal class DarkroomModel(
         saved[OPEN_RECIPE] = recipe.format()
     }
 
-    /** Changes the look of the open frame. Grain and adjustments stay between films, but not through Neutral. */
+    /**
+     * Changes the look of the open frame. Grain and adjustments stay between films, but not through
+     * Neutral. It may have to be confirmed first, see [replacement].
+     */
     fun choose(look: Look) = revise { Recipe.of(look, it.grain, it.adjustments) }
 
     /** Turns grain on or off in the open frame. Does nothing to a neutral render. */
@@ -319,22 +336,60 @@ internal class DarkroomModel(
 
     fun resetAdjustments() = adjust(Adjustments())
 
+    /** Goes ahead with the [replacement], unless the original has gone missing since. */
+    fun confirmReplacement() {
+        val next = replacement ?: return
+        replacement = null
+        if (hasOriginal()) switchTo(next)
+    }
+
+    fun cancelReplacement() {
+        replacement = null
+    }
+
+    /**
+     * Whether the original of the open photo is still there, and says so if it isn't. Then its last scan
+     * is all that is left, and has to stay. Looks at the file, as the queue only notices on a restart.
+     */
+    private fun hasOriginal(): Boolean {
+        val negative = frame?.negative ?: return false
+        if (negative.file.isFile) return true
+        if (!busy) statuses += negative to Notice(ORIGINAL_UNAVAILABLE, failed = true)
+        return false
+    }
+
     /**
      * Starts from the current recipe, as the screen may not have caught up with the last change.
-     * During a comparison that is the film's, not the Neutral it is compared with. Either way the
-     * comparison ends, without rendering the film again if it is about to change.
+     * During a comparison that is the film's, not the Neutral it is compared with. If its look couldn't
+     * be picked again, another one only becomes the [replacement].
      */
     private fun revise(change: (Recipe) -> Recipe) {
+        val current = (film ?: frame ?: return).recipe
+        val next = change(current)
+        if (current.look.offered || next.look == current.look) {
+            switchTo(next)
+        } else {
+            replacement = next.takeIf { hasOriginal() }
+        }
+    }
+
+    /**
+     * Changes the recipe of the open frame. That ends a comparison, without rendering the film again if
+     * it is about to change.
+     */
+    private fun switchTo(next: Recipe) {
         val open = frame ?: return
         val base = film ?: open
-        val next = change(base.recipe)
         when {
             comparing && next == open.recipe -> keepNeutral(open)
             comparing && next == base.recipe -> {
                 cancelOpening()
                 compare()
             }
-            else -> develop(base.negative, next)
+            else -> {
+                cancelOpening()
+                start(base.negative, next)
+            }
         }
     }
 
@@ -393,6 +448,7 @@ internal class DarkroomModel(
     private fun show(negative: Negative, recipe: Recipe, finished: Scan.Ready?) {
         development?.cancel()
         dismissNotice()
+        replacement = null // It was meant for what was there until now.
         val ready = listOfNotNull(finished, neutral).find { it.recipe == recipe }
         if (ready != null) {
             finish(negative, ready)
@@ -468,6 +524,7 @@ internal class DarkroomModel(
     /** Drops what is only true of the negative that was open until now. */
     private fun forgetFrame() {
         film = null
+        replacement = null
         neutral = null
         remembered = null
         unremembered = null
@@ -510,7 +567,7 @@ internal class DarkroomModel(
         origin = negative,
         Task.ExportOriginal,
         failure = {
-            if (it is PhotoGone) "Original unavailable. It is no longer on this phone."
+            if (it is PhotoGone) ORIGINAL_UNAVAILABLE
             else "The copy of ${negative.label} failed and may be incomplete. The original is still here."
         },
     ) {

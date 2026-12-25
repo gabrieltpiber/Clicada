@@ -103,7 +103,7 @@ impl Lab {
 }
 
 #[test]
-fn adds_eight_looks_after_the_first_five() {
+fn keeps_every_look_in_its_place() {
     assert_eq!(LOOKS.map(|(look, _)| look), Look::ALL);
 }
 
@@ -257,6 +257,31 @@ fn prints_black_sun_with_dark_skies_behind_paler_foliage() {
     // Dark is not the same as black.
     assert!(deep_sky > black + 10, "a deep sky is {deep_sky} on {black}");
     assert!(light - shadow > silver[5] - silver[4], "{print:?} is softer than {silver:?}");
+}
+
+/// Film that hardly sees red, which is more than a darker print of Silver or Black Sun: reds sink
+/// while blues rise, and grey stays where it is.
+#[test]
+fn prints_ortho_with_dark_reds_under_pale_skies() {
+    /// The red primary of sRGB, about as pure as paint gets.
+    const PURE_RED: Surface = ([0.64, 0.33], 0.1);
+    let surfaces = [SKY, BLUE, RED, PURE_RED, SKIN[1], grey_at(0.0), grey_at(2.0), NO_LIGHT];
+    let print = photograph(Look::Ortho, surfaces);
+    assert!(print.iter().all(|[red, green, blue]| red == green && green == blue), "{print:?}");
+    let [sky, deep_sky, red, pure_red, skin, card, cloud, black] = print.map(|[tone, ..]| tone);
+    for other in [Look::Silver, Look::BlackSun] {
+        let usual = photograph(other, surfaces).map(|[tone, ..]| tone);
+        let what = format!("{print:?} after {usual:?} in {other:?}");
+        assert!(sky > usual[0] + 15 && deep_sky > usual[1] + 35, "{what}");
+        assert!(red + 40 < usual[2] && pure_red + 60 < usual[3], "{what}");
+        assert!(skin + 10 < usual[4] && card.abs_diff(usual[5]) < 6, "{what}");
+    }
+    // The sky is as bright to the eye as the card, and the blue less bright than the red.
+    assert!(sky > card + 10 && deep_sky > red + 35, "{print:?}");
+    // Clouds still stand out from the sky, and skin from the reds in it. Even the purest red is not
+    // lost in the black.
+    assert!(cloud > sky + 30 && skin > red + 40, "{print:?}");
+    assert!(red > pure_red + 10 && pure_red > black + 15, "{print:?}");
 }
 
 /// Develops with real crystals and keeps the light that gets through the green layer.

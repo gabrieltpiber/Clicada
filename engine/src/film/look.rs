@@ -43,6 +43,9 @@ pub enum Look {
     /// Black and white through an orange filter: blue skies go dark, leaves keep their tone, and lamps
     /// have a wide white glow. All of it is visible light. The photo holds no infrared to print.
     BlackSun,
+    /// Black and white on film that hardly sees red: lips and red cloth go dark, blue skies pale, and
+    /// lamps glow white.
+    Ortho,
 }
 
 /// What sets a look apart from the others.
@@ -78,7 +81,7 @@ impl Treatment {
 }
 
 impl Look {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Tungsten,
         Self::Midnight,
         Self::Silver,
@@ -92,6 +95,7 @@ impl Look {
         Self::Instant,
         Self::Super16,
         Self::BlackSun,
+        Self::Ortho,
     ];
 
     /// Whether it prints greys alone, whatever the colour of the light.
@@ -114,6 +118,7 @@ impl Look {
             Self::Instant => &INSTANT,
             Self::Super16 => &SUPER_16,
             Self::BlackSun => &BLACK_SUN,
+            Self::Ortho => &ORTHO,
         }
     }
 }
@@ -448,4 +453,25 @@ static BLACK_SUN: Treatment = Treatment {
     halos: &[Halo { share: 0.05, layers: [1.0, 1.0, 1.0], shape: BASE }],
     coarseness: 1.0,
     finish: Finish::BlackAndWhite(Paper { black: 3.2, bend: 1.48, base: 0.0 }),
+};
+
+#[rustfmt::skip]
+static ORTHO: Treatment = Treatment {
+    kelvin: 5500,
+    // Green and blue make the picture, so red paint goes dark, and a blue sky comes out paler than a
+    // grey card.
+    //
+    // The little red is there for detail. The green and the blue layer lose light to the red channel
+    // of a camera whose channels overlap. Without any red, strong reds would come to less than no
+    // light and print as one flat black. By day, this much makes up for that with the colour matrices
+    // of a Galaxy S23, and of the cameras in the tests.
+    filter: [
+        0.12, 0.5, 0.38,
+        0.12, 0.5, 0.38,
+        0.12, 0.5, 0.38,
+    ],
+    halos: &[Halo { share: 0.03, layers: [1.0, 1.0, 1.0], shape: BASE }],
+    coarseness: 1.0,
+    // A little softer in the dark than Silver, as that is where reds and deep skin end up.
+    finish: Finish::BlackAndWhite(Paper { black: 2.7, bend: 1.62, base: 0.0 }),
 };

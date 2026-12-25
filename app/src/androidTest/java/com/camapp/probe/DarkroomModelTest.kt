@@ -132,7 +132,10 @@ class DarkroomModelTest {
     @Test fun developsEachLook() {
         val negative = openNegative()
         for (look in Look.entries) {
-            onMain { model.choose(look) }
+            onMain {
+                model.choose(look)
+                model.confirmReplacement() // Only Black Sun asks before it is left.
+            }
             val scan = awaitScan(Recipe(look))
             assertArrayEquals("$look", render(negative, Recipe(look)), scan.jpeg)
         }
@@ -209,6 +212,33 @@ class DarkroomModelTest {
         restart()
         onMain { model.develop(negative) }
         awaitScan(silver.recipe)
+    }
+
+    /** The picker no longer has it, but nothing else may treat such a photo differently. */
+    @Test fun aPhotoSavedInBlackSunStaysInIt() {
+        val negative = importNegative(ChartDng.encode(orientation = 1))
+        requeue(Recipe(Look.BlackSun))
+        onMain { model.develop(negative) }
+        val film = awaitScan(Recipe(Look.BlackSun))
+        assertArrayEquals(render(negative, film.recipe), film.jpeg)
+
+        onMain { model.compare() }
+        awaitScan(Recipe(Look.Neutral))
+        onMain {
+            model.compare()
+            assertSame(film, model.frame?.scan)
+            model.adjust(tuned)
+        }
+        val adjusted = awaitScan(Recipe(Look.BlackSun, adjustments = tuned))
+        onMain { model.saveJpeg(negative, adjusted) }
+        assertSucceeded()
+        val name = "${negative.file.nameWithoutExtension}_Black Sun_Adjusted.jpg"
+        assertArrayEquals(adjusted.jpeg, publishedJpeg(name))
+
+        await { (queuedRecipe() == adjusted.recipe.format()).takeIf { it } }
+        restart()
+        onMain { model.develop(negative) }
+        assertArrayEquals(adjusted.jpeg, awaitScan(adjusted.recipe).jpeg)
     }
 
     @Test fun eachPhotoHasItsOwnRecipe() {

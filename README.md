@@ -27,9 +27,11 @@ Each film look is a development recipe. The films all start from the same simula
 | **Lagoon** | Cyan shadows and warm faces |
 | **Instant** | Soft, warm paper and lifted blacks |
 | **Super 16** | Earthy greens and reds. **Crystal grain** is almost three times as coarse, as on a frame only 12.52 mm wide |
-| **Black Sun** | High-contrast black and white through an orange filter, which darkens blue skies |
+| **Ortho** | Black and white that prints reds darker and blues lighter than Silver |
 
-The recipes are our own designs. The names describe a mood, and none reproduces an exact process or a film you can buy. Black Sun works only with the visible light in your photo, so leaves don’t glow as they would in infrared.
+The recipes are our own designs. The names describe a mood, and none reproduces an exact process or a film you can buy.
+
+Ortho takes the place of **Black Sun**, which you can no longer pick. A photo already saved in Black Sun stays in it, and you can still compare, adjust and export it. CamApp asks before it switches such a photo to another look, because there is no way back.
 
 ## From shot to print
 

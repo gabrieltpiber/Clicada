@@ -1,0 +1,15 @@
+package com.camapp.probe
+
+import com.camapp.probe.render.Look
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class FilmPickerTest {
+    /** Both the row and the list of all looks show these. */
+    @Test fun offersOrthoInPlaceOfBlackSun() {
+        val labels = listOf("Tungsten", "Cyberpunk", "Daylight", "Midnight", "Silver", "Neutral", "Ochre",
+            "Three-Strip", "Portrait", "Bleach Bypass", "Lagoon", "Instant", "Super 16", "Ortho")
+        assertEquals(labels, pickerLooks.map { it.label })
+        assertEquals(listOf(Look.BlackSun), Look.entries - pickerLooks)
+    }
+}
