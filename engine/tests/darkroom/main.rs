@@ -7,6 +7,7 @@ mod file;
 mod film;
 mod golden;
 mod light;
+mod looks;
 mod reading;
 mod refusals;
 

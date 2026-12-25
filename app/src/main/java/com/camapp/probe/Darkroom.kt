@@ -14,14 +14,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -105,45 +110,109 @@ private fun RollEntry(negative: Negative, open: () -> Unit) {
 private fun OpenFrame(model: DarkroomModel, frame: Frame) {
     val negative = frame.negative
     val ready = frame.scan as? Scan.Ready
+    val shown = frame.finished.takeIf { frame.scan !is Scan.Failed }
     val export = rememberLauncherForActivityResult(CreateDocument("image/x-adobe-dng")) { uri ->
         if (uri != null) model.exportOriginal(negative, uri)
     }
     Workbench(model, negative.label, model::closeFrame,
         hint = listOfNotNull(
-            ready?.let { "Neutral render, ${it.width} × ${it.height}." },
-            "An exported original keeps all its metadata, which can include location.",
+            shown?.let { "${it.recipe.label}, ${it.width} × ${it.height}." },
+            "An exported DNG keeps all its metadata, which can include location.",
         ).joinToString(" "),
         content = { modifier ->
-            Box(modifier.background(Color.Black), Alignment.Center) { ScanView(frame) { model.develop(negative) } }
+            Box(modifier.background(Color.Black), Alignment.Center) {
+                ScanView(frame, shown) { model.develop(negative, it) }
+            }
         },
+        settings = { DevelopControls(frame.recipe, model::choose, model::setGrain) },
         actions = {
-            Button(
-                { if (ready != null) model.saveJpeg(negative, ready) },
-                Modifier.fillMaxWidth(),
-                enabled = ready != null && !model.busy,
-            ) { Text("Save JPEG") }
-            OutlinedButton(
-                { export.launchOr(negative.file.name, model::pickerMissing) },
-                Modifier.fillMaxWidth(),
-                enabled = !model.busy,
-            ) { Text("Export original   ·   ${negative.megabytes}") }
+            val save: @Composable (Modifier) -> Unit = { modifier ->
+                Button(
+                    { if (ready != null) model.saveJpeg(negative, ready) },
+                    modifier,
+                    enabled = ready != null && !model.busy,
+                    contentPadding = tightPadding,
+                ) { Text("Save JPEG") }
+            }
+            val exportOriginal: @Composable (Modifier) -> Unit = { modifier ->
+                OutlinedButton(
+                    { export.launchOr(negative.file.name, model::pickerMissing) },
+                    modifier,
+                    enabled = !model.busy,
+                    contentPadding = tightPadding,
+                ) { Text("Export DNG · ${negative.megabytes}") }
+            }
+            TextRoom { room ->
+                if (room >= sideBySide) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        save(Modifier.weight(2f))
+                        exportOriginal(Modifier.weight(3f))
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        save(Modifier.fillMaxWidth())
+                        exportOriginal(Modifier.fillMaxWidth())
+                    }
+                }
+            }
         })
 }
 
+/** [shown] is the photo to look at meanwhile. It can come from an earlier recipe, and then says so. */
 @Composable
-private fun ScanView(frame: Frame, retry: () -> Unit) {
+private fun BoxScope.ScanView(frame: Frame, shown: Scan.Ready?, develop: (Recipe) -> Unit) {
+    val recipe = frame.recipe
+    if (shown != null) {
+        Image(shown.preview, "${shown.recipe.label} render of ${frame.negative.label}", Modifier.fillMaxSize())
+    }
     when (val scan = frame.scan) {
-        Scan.Developing -> Message("Developing…", "You can export the original while you wait.") {
-            CircularProgressIndicator()
+        is Scan.Ready -> {}
+        Scan.Developing -> if (shown != null) {
+            DevelopingBanner(recipe, shown.recipe, Modifier.align(Alignment.BottomCenter))
+        } else {
+            Message(
+                developing(recipe),
+                if (recipe.grain) "This can take minutes. Turn grain off or close the photo to stop."
+                else "You can export the original while you wait.",
+            ) { CircularProgressIndicator() }
         }
-        is Scan.Ready -> Image(scan.preview, "Neutral render of ${frame.negative.label}", Modifier.fillMaxSize())
         is Scan.Failed -> Message("Couldn't develop this photo", "${scan.reason} The original is still here.") {
-            OutlinedButton(retry) { Text("Try again") }
+            recipe.simpler?.let { simpler ->
+                Button({ develop(simpler) }) {
+                    Text(if (recipe.grain) "Develop without grain" else "Develop ${simpler.label}")
+                }
+            }
+            OutlinedButton({ develop(recipe) }) { Text("Try again") }
         }
     }
 }
 
-/** A title, the work itself, and below or beside it a status line with the actions. */
+@Composable
+private fun DevelopingBanner(recipe: Recipe, shown: Recipe, modifier: Modifier) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = .75f))
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
+    ) {
+        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        Column {
+            Text(developing(recipe), style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Still showing ${shown.label}.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+private fun developing(recipe: Recipe) = "Developing ${recipe.label}…"
+
+/** A title, the work itself, and below or beside it its settings and a status line with the actions. */
 @Composable
 private fun Workbench(
     model: DarkroomModel,
@@ -151,24 +220,32 @@ private fun Workbench(
     back: () -> Unit,
     hint: String,
     content: @Composable (Modifier) -> Unit,
+    settings: @Composable ColumnScope.() -> Unit = {},
     actions: @Composable ColumnScope.() -> Unit,
 ) {
     val controls: @Composable (Modifier) -> Unit = { modifier ->
-        Column(modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
+        Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(8.dp)) {
+            settings()
             StatusLine(model.status, hint)
             actions()
         }
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         ScreenHeader(title, back)
-        if (LocalConfiguration.current.orientation == ORIENTATION_LANDSCAPE) {
-            Row(Modifier.weight(1f)) {
-                content(Modifier.weight(1f).fillMaxHeight())
-                controls(Modifier.width(280.dp).fillMaxHeight().verticalScroll(rememberScrollState()))
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            if (LocalConfiguration.current.orientation == ORIENTATION_LANDSCAPE) {
+                Row(Modifier.fillMaxSize()) {
+                    content(Modifier.weight(1f).fillMaxHeight())
+                    controls(Modifier.width(280.dp).fillMaxHeight())
+                }
+            } else {
+                // Large text makes the controls scroll instead of squeezing out the photo.
+                val tallest = maxHeight * .6f
+                Column(Modifier.fillMaxSize()) {
+                    content(Modifier.weight(1f).fillMaxWidth())
+                    controls(Modifier.fillMaxWidth().heightIn(max = tallest))
+                }
             }
-        } else {
-            content(Modifier.weight(1f).fillMaxWidth())
-            controls(Modifier.fillMaxWidth())
         }
     }
 }
@@ -226,5 +303,8 @@ private fun <I> ActivityResultLauncher<I>.launchOr(input: I, missing: () -> Unit
         missing()
     }
 }
+
+/** Lets both actions of an open frame share a row on a phone. */
+private val tightPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
 
 private val Negative.megabytes get() = "%.1f MB".format(size / 1e6)

@@ -22,7 +22,8 @@ internal enum class Patch(val red: Double, val green: Double, val blue: Double) 
  *     Red   Green
  *     Blue  Grey
  *
- * The crop origin is odd on both axes, so taking the Bayer phase from the crop swaps red and blue.
+ * The crop origin is odd on both axes, so taking the Bayer phase from the crop swaps red and blue. A
+ * chart can be made larger by odd factors, which keep it so.
  */
 internal object ChartDng {
     const val CROP_WIDTH = 80
@@ -33,7 +34,6 @@ internal object ChartDng {
     private const val CROP_LEFT = 13
     private const val CROP_TOP = 7
     private const val ROWS_PER_STRIP = 2
-    private const val STRIP_BYTES = WIDTH * ROWS_PER_STRIP * 2
     private const val BLACK = 64
     private const val WHITE = 1023
 
@@ -43,23 +43,40 @@ internal object ChartDng {
     /** The camera's response to white. The patches are scaled by it, so rendering must undo it. */
     private val neutral = doubleArrayOf(0.5, 1.0, 0.625)
 
-    /** Encodes the chart after [edit] has changed its TIFF fields, keyed by tag. */
-    fun encode(orientation: Int, edit: MutableMap<Int, Field>.() -> Unit = {}): ByteArray {
-        val file = ByteBuffer.allocate(PIXELS_AT + WIDTH * HEIGHT * 2).order(ByteOrder.LITTLE_ENDIAN)
+    /**
+     * Encodes the chart after [edit] has changed its TIFF fields, keyed by tag. It is [across] times
+     * as wide and [down] times as high as [CROP_WIDTH] and [CROP_HEIGHT] say.
+     */
+    fun encode(
+        orientation: Int,
+        across: Int = 1,
+        down: Int = 1,
+        edit: MutableMap<Int, Field>.() -> Unit = {},
+    ): ByteArray {
+        require(across % 2 == 1 && down % 2 == 1) { "The crop origin would be even" }
+        val width = WIDTH * across
+        val height = HEIGHT * down
+        val file = ByteBuffer.allocate(PIXELS_AT + width * height * 2).order(ByteOrder.LITTLE_ENDIAN)
         file.put("II".toByteArray()).putShort(42).putInt(DIRECTORY_AT)
-        file.putDirectory(fields(orientation).apply(edit))
+        file.putDirectory(fields(orientation, across, down).apply(edit))
         file.position(PIXELS_AT)
-        for (y in 0 until HEIGHT) for (x in 0 until WIDTH) file.putShort(sample(x, y).toShort())
+        for (y in 0 until height) for (x in 0 until width) {
+            file.putShort(sample(patchAt(x / across, y / down), x, y).toShort())
+        }
         return file.array()
     }
 
-    private fun sample(x: Int, y: Int): Int {
+    /** The patch at a place on the chart before it is made larger. */
+    private fun patchAt(x: Int, y: Int): Patch {
         val right = x >= CROP_LEFT + CROP_WIDTH / 2
-        val patch = if (y < CROP_TOP + CROP_HEIGHT / 2) {
+        return if (y < CROP_TOP + CROP_HEIGHT / 2) {
             if (right) Patch.Green else Patch.Red
         } else {
             if (right) Patch.Grey else Patch.Blue
         }
+    }
+
+    private fun sample(patch: Patch, x: Int, y: Int): Int {
         val level = when (x % 2 + y % 2) {
             0 -> patch.red * neutral[0]
             1 -> patch.green * neutral[1]
@@ -68,20 +85,23 @@ internal object ChartDng {
         return (BLACK + level * (WHITE - BLACK)).roundToInt()
     }
 
-    private fun fields(orientation: Int): SortedMap<Int, Field> {
-        val strips = HEIGHT / ROWS_PER_STRIP
+    private fun fields(orientation: Int, across: Int, down: Int): SortedMap<Int, Field> {
+        val width = WIDTH * across
+        val height = HEIGHT * down
+        val strips = height / ROWS_PER_STRIP
+        val stripBytes = width * ROWS_PER_STRIP * 2
         return sortedMapOf(
             Tag.NEW_SUBFILE_TYPE to longs(0),
-            Tag.IMAGE_WIDTH to longs(WIDTH),
-            Tag.IMAGE_LENGTH to longs(HEIGHT),
+            Tag.IMAGE_WIDTH to longs(width),
+            Tag.IMAGE_LENGTH to longs(height),
             Tag.BITS_PER_SAMPLE to shorts(16),
             Tag.COMPRESSION to shorts(1),
             Tag.PHOTOMETRIC_INTERPRETATION to shorts(32803), // Colour filter array.
-            Tag.STRIP_OFFSETS to longs(*IntArray(strips) { PIXELS_AT + it * STRIP_BYTES }),
+            Tag.STRIP_OFFSETS to longs(*IntArray(strips) { PIXELS_AT + it * stripBytes }),
             Tag.ORIENTATION to shorts(orientation),
             Tag.SAMPLES_PER_PIXEL to shorts(1),
             Tag.ROWS_PER_STRIP to longs(ROWS_PER_STRIP),
-            Tag.STRIP_BYTE_COUNTS to longs(*IntArray(strips) { STRIP_BYTES }),
+            Tag.STRIP_BYTE_COUNTS to longs(*IntArray(strips) { stripBytes }),
             Tag.PLANAR_CONFIGURATION to shorts(1),
             Tag.CFA_REPEAT_PATTERN_DIM to shorts(2, 2),
             Tag.CFA_PATTERN to bytes(0, 1, 1, 2),
@@ -94,8 +114,8 @@ internal object ChartDng {
             Tag.BLACK_LEVEL to rationals(64.0, 64.0, 64.0, 64.0),
             Tag.WHITE_LEVEL to longs(WHITE),
             Tag.DEFAULT_SCALE to rationals(1.0, 1.0),
-            Tag.DEFAULT_CROP_ORIGIN to longs(CROP_LEFT, CROP_TOP),
-            Tag.DEFAULT_CROP_SIZE to longs(CROP_WIDTH, CROP_HEIGHT),
+            Tag.DEFAULT_CROP_ORIGIN to longs(CROP_LEFT * across, CROP_TOP * down),
+            Tag.DEFAULT_CROP_SIZE to longs(CROP_WIDTH * across, CROP_HEIGHT * down),
             // XYZ to linear sRGB at D65, each row scaled by the neutral.
             Tag.COLOR_MATRIX_1 to signedRationals(
                 1.6202, -0.7686, -0.2493,
@@ -104,7 +124,7 @@ internal object ChartDng {
             ),
             Tag.AS_SHOT_NEUTRAL to rationals(*neutral),
             Tag.CALIBRATION_ILLUMINANT_1 to shorts(21), // D65.
-            Tag.ACTIVE_AREA to longs(0, 0, HEIGHT, WIDTH),
+            Tag.ACTIVE_AREA to longs(0, 0, height, width),
             // Linear sRGB to XYZ at D50: once balanced, this camera's primaries are sRGB's.
             Tag.FORWARD_MATRIX_1 to signedRationals(
                 0.4361, 0.3851, 0.1431,
