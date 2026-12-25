@@ -11,12 +11,14 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -73,7 +75,7 @@ class FrameQueueTest {
         /** What is on disk if the app dies while it develops the next frame. */
         suspend fun snapshotWhileDeveloping(): File {
             lateinit var disk: File
-            assertTrue(queue.developNext {
+            assertEquals(DevelopmentOutcome.Developed, queue.developNext {
                 disk = snapshot()
                 photo()
             })
@@ -99,7 +101,7 @@ class FrameQueueTest {
         assertTrue(File(app.originals, "CAM_4_1.part").exists())
 
         val order = mutableListOf<Long>()
-        while (app.queue.developNext { order += it.number; photo() }) Unit
+        while (app.queue.developNext { order += it.number; photo() } == DevelopmentOutcome.Developed) Unit
         assertEquals(listOf(1L, 2L, 3L), order)
     }
 
@@ -135,8 +137,8 @@ class FrameQueueTest {
         val app = Run()
         app.register("CAM_1_1.dng")
         val jpeg = photo(width = 1200, height = 800)
-        assertTrue(app.develop(jpeg))
-        assertFalse(app.develop())
+        assertEquals(DevelopmentOutcome.Developed, app.develop(jpeg))
+        assertEquals(DevelopmentOutcome.Idle, app.develop())
 
         for (run in listOf(app, Run(app.snapshot()))) {
             val frame = run.frame(1)
@@ -146,7 +148,7 @@ class FrameQueueTest {
             assertArrayEquals(jpeg, scan.jpeg.readBytes())
             val thumbnail = BitmapFactory.decodeFile(scan.thumbnail.path)
             assertEquals(512 to 341, thumbnail.width to thumbnail.height)
-            assertFalse(run.queue.developNext { throw AssertionError("Developed it again") })
+            assertEquals(DevelopmentOutcome.Idle, run.queue.developNext { throw AssertionError("Developed it again") })
         }
     }
 
@@ -155,11 +157,10 @@ class FrameQueueTest {
         val failures = listOf(
             IllegalArgumentException("This photo is too small.") to "too small",
             IOException("EIO") to "couldn't be read",
-            OutOfMemoryError() to "free memory",
         )
         for (index in 1..failures.size + 1) app.register("CAM_${index}_1.dng")
-        for ((failure, _) in failures) assertTrue(app.queue.developNext { throw failure })
-        assertTrue(app.develop())
+        for ((failure, _) in failures) assertEquals(DevelopmentOutcome.Failed, app.queue.developNext { throw failure })
+        assertEquals(DevelopmentOutcome.Developed, app.develop())
 
         failures.forEachIndexed { index, (_, reason) ->
             val frame = app.frame(index + 1L)
@@ -167,8 +168,33 @@ class FrameQueueTest {
             assertTrue(frame.failure, reason in frame.failure.orEmpty())
             assertTrue(frame.original.exists())
         }
-        assertEquals(Stage.Ready, app.frame(4).stage)
-        assertFalse(app.develop())
+        assertEquals(Stage.Ready, app.frame(3).stage)
+        assertEquals(DevelopmentOutcome.Idle, app.develop())
+    }
+
+    @Test fun aRenderThatRunsOutOfMemoryLetsTheOthersGoFirst() = test {
+        val app = Run()
+        app.register("CAM_1_1.dng")
+        app.register("CAM_2_1.dng")
+        assertEquals(DevelopmentOutcome.OutOfMemory, app.queue.developNext { throw OutOfMemoryError() })
+        assertEquals(Stage.Waiting to null, app.frame(1).run { stage to failure })
+
+        val order = mutableListOf<Long>()
+        while (app.queue.developNext { order += it.number; photo() } == DevelopmentOutcome.Developed) Unit
+        assertEquals(listOf(2L, 1L), order)
+    }
+
+    /** The render is over before it can be stopped, but nobody wants its scan any more. */
+    @Test fun aRenderThatFinishesTooLateHasNotDevelopedItsFrame() = test {
+        val app = Run()
+        app.register("CAM_1_1.dng")
+        val outcome = app.queue.developNext {
+            withContext(NonCancellable) { app.queue.develop(1, COOL) }
+            photo()
+        }
+        assertEquals(DevelopmentOutcome.Stopped, outcome)
+        assertEquals(Stage.Waiting to null, app.frame(1).run { stage to scan })
+        assertEquals(emptyList<File>(), app.scans.listFiles().orEmpty().toList())
     }
 
     @Test fun aRetryGoesToTheEndOfTheQueueButNotOfTheStrip() = test {
@@ -180,7 +206,7 @@ class FrameQueueTest {
         assertEquals(listOf(3L, 2L, 1L), app.strip().map { it.number })
         assertNull(app.frame(1).failure)
         val order = mutableListOf<Long>()
-        while (app.queue.developNext { order += it.number; photo() }) Unit
+        while (app.queue.developNext { order += it.number; photo() } == DevelopmentOutcome.Developed) Unit
         assertEquals(listOf(2L, 3L, 1L), order)
     }
 
@@ -204,7 +230,7 @@ class FrameQueueTest {
         val third = Run(second.snapshotWhileDeveloping())
         assertEquals(Stage.Failed, third.frame(1).stage)
         assertNotNull(third.frame(1).failure)
-        assertTrue(third.queue.developNext { assertEquals(2L, it.number); photo() })
+        assertEquals(DevelopmentOutcome.Developed, third.queue.developNext { assertEquals(2L, it.number); photo() })
 
         // A retry starts counting from zero.
         third.queue.develop(1, WARM)
@@ -223,14 +249,14 @@ class FrameQueueTest {
         scan.copyRecursively(File(finished.scans, scan.name))
         assertEquals(Stage.Ready, finished.frame(1).stage)
         assertArrayEquals(app.frame(1).scan!!.jpeg.readBytes(), finished.frame(1).scan!!.jpeg.readBytes())
-        assertFalse(finished.develop())
+        assertEquals(DevelopmentOutcome.Idle, finished.develop())
 
         // Before the rename it doesn't count, however complete it looks.
         val partial = Run(unfinished.copy())
         scan.copyRecursively(File(partial.scans, "${scan.name}.part"))
         assertEquals(Stage.Waiting, partial.frame(1).stage)
         assertEquals(emptyList<File>(), partial.scans.listFiles().orEmpty().toList())
-        assertTrue(partial.develop())
+        assertEquals(DevelopmentOutcome.Developed, partial.develop())
     }
 
     @Test fun developsAgainWhenAScanIsDamaged() = test {
@@ -251,7 +277,7 @@ class FrameQueueTest {
             val next = Run(snapshot)
             assertEquals(Stage.Waiting, next.frame(1).stage)
             assertNull(next.frame(1).scan)
-            assertTrue(next.develop())
+            assertEquals(DevelopmentOutcome.Developed, next.develop())
             assertEquals(Stage.Ready, next.frame(1).stage)
         }
     }
@@ -260,18 +286,18 @@ class FrameQueueTest {
         val app = Run()
         app.register("CAM_1_1.dng")
         assertFalse(app.queue.paused.first())
-        assertTrue(app.queue.developNext {
+        assertEquals(DevelopmentOutcome.Stopped, app.queue.developNext {
             app.queue.setPaused(true)
             awaitCancellation()
         })
         assertEquals(Stage.Waiting, app.frame(1).stage)
-        assertFalse(app.develop())
+        assertEquals(DevelopmentOutcome.Idle, app.develop())
 
         val next = Run(app.snapshot())
         assertTrue(next.queue.paused.first())
-        assertFalse(next.develop())
+        assertEquals(DevelopmentOutcome.Idle, next.develop())
         next.queue.setPaused(false)
-        assertTrue(next.develop())
+        assertEquals(DevelopmentOutcome.Developed, next.develop())
         assertEquals(Stage.Ready, next.frame(1).stage)
     }
 
@@ -299,7 +325,7 @@ class FrameQueueTest {
     @Test fun aRenderThatFailsBecauseItWasStoppedHasNotFailed() = test {
         val app = Run()
         app.register("CAM_1_1.dng")
-        assertTrue(app.queue.developNext {
+        assertEquals(DevelopmentOutcome.Stopped, app.queue.developNext {
             app.queue.setPaused(true)
             try {
                 awaitCancellation()
@@ -321,7 +347,7 @@ class FrameQueueTest {
         assertEquals(warm, app.frame(1).scan)
         app.queue.develop(1, WARM)
         assertEquals(Stage.Ready, app.frame(1).stage)
-        assertFalse(app.develop())
+        assertEquals(DevelopmentOutcome.Idle, app.develop())
 
         app.queue.develop(1, COOL)
         app.develop()
@@ -333,14 +359,14 @@ class FrameQueueTest {
     @Test fun changingTheRecipeDropsTheRenderInProgress() = test {
         val app = Run()
         app.register("CAM_1_1.dng")
-        assertTrue(app.queue.developNext {
+        assertEquals(DevelopmentOutcome.Stopped, app.queue.developNext {
             app.queue.develop(1, WARM) // Already on its way.
             assertEquals(Stage.Developing, app.frame(1).stage)
             app.queue.develop(1, COOL)
             awaitCancellation()
         })
         assertNull(app.frame(1).scan)
-        assertTrue(app.queue.developNext { assertEquals(COOL, it.recipe); photo() })
+        assertEquals(DevelopmentOutcome.Developed, app.queue.developNext { assertEquals(COOL, it.recipe); photo() })
         assertEquals(COOL, app.frame(1).scan!!.recipe)
     }
 
@@ -360,12 +386,12 @@ class FrameQueueTest {
         }
 
         // Also while it is being developed.
-        assertTrue(app.queue.developNext {
+        assertEquals(DevelopmentOutcome.Stopped, app.queue.developNext {
             app.queue.delete(it.number)
             awaitCancellation()
         })
         assertEquals(emptyList<QueueFrame>(), app.strip())
-        assertFalse(app.develop())
+        assertEquals(DevelopmentOutcome.Idle, app.develop())
     }
 
     @Test fun finishesADeletionOnTheNextLaunch() = test {
@@ -401,7 +427,7 @@ class FrameQueueTest {
         app.register("CAM_2_1.dng")
         app.register("CAM_3_1.dng")
         app.queue.delete(3)
-        assertTrue(app.develop())
+        assertEquals(DevelopmentOutcome.Developed, app.develop())
         assertEquals(listOf(2L), app.strip().map { it.number })
         assertTrue(original.exists())
 
@@ -488,7 +514,7 @@ class FrameQueueTest {
         val warm = started.map { it.await() }.first()
 
         app.queue.develop(1, COOL)
-        assertTrue(app.develop())
+        assertEquals(DevelopmentOutcome.Developed, app.develop())
         assertEquals(COOL, app.frame(1).scan!!.recipe)
         assertEquals(COOL, app.queue.withScan(1) { it.recipe })
         for (index in exports.indices) {
@@ -518,7 +544,7 @@ class FrameQueueTest {
 
         next.queue.develop(1, COOL)
         next.queue.develop(2, COOL)
-        assertFalse(next.develop())
+        assertEquals(DevelopmentOutcome.Idle, next.develop())
         assertEquals(WARM to Stage.Ready, next.frame(1).run { recipe to stage })
         assertEquals(Stage.Failed, next.frame(2).stage)
         assertNull(next.queue.withOriginal(1) { it })
@@ -546,7 +572,7 @@ class FrameQueueTest {
         assertEquals(COOL, next.frame(1).recipe)
         assertEquals(WARM, next.frame(1).scan!!.recipe)
         assertEquals(WARM, next.frame(2).recipe)
-        repeat(2) { assertTrue(next.develop()) }
+        repeat(2) { assertEquals(DevelopmentOutcome.Developed, next.develop()) }
         assertEquals(COOL, next.frame(1).scan!!.recipe)
         assertTrue(next.strip().all { it.stage == Stage.Ready })
 
@@ -577,7 +603,7 @@ class FrameQueueTest {
         // The worker only looks for frames that wait, so the strip itself has to say so.
         assertEquals(Stage.Waiting, app.frame(1).stage)
         assertEquals(emptyList<File>(), app.scans.listFiles().orEmpty().toList())
-        assertTrue(app.develop())
+        assertEquals(DevelopmentOutcome.Developed, app.develop())
         assertEquals(Stage.Ready, app.frame(1).stage)
     }
 
@@ -589,7 +615,7 @@ class FrameQueueTest {
         assertNotNull(runCatching { app.develop() }.exceptionOrNull())
         sql.execSQL("DROP TRIGGER broken")
 
-        assertTrue(app.queue.developNext {
+        assertEquals(DevelopmentOutcome.Developed, app.queue.developNext {
             app.register("CAM_2_1.dng")
             assertEquals(Stage.Developing, app.frame(1).stage)
             photo()
