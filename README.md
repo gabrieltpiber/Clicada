@@ -16,9 +16,21 @@ Imagine a portrait outside a late-night diner. The light through the window warm
 
 ## Where we are
 
-The first debug build tests RAW capture. It includes a camera preview, a sensor report and a private collection of DNG originals. Open **Originals** to export a photo before uninstalling. Film development, DNG import and the grain viewer are still ahead.
+The debug build has a RAW camera and a first darkroom. The camera shows a preview and a sensor report, and saves each shot as a private DNG original.
 
-The Samsung Galaxy S23 is our first physical test target. The probe uses the rear camera’s advertised Bayer RAW sizes up to 16 megapixels. Phones without a compatible mode can still show a preview.
+Open **Darkroom** to see those originals. It works without camera permission, and you can import a DNG stored on the phone. Open a photo to develop a neutral render, then save it as a full-size JPEG to the CamApp album in Gallery. You can also export the untouched DNG. Originals are deleted when you uninstall CamApp, so export the ones you want to keep.
+
+The darkroom has limits for now:
+
+- It reads uncompressed 16-bit Bayer DNGs up to 96 MiB and 16 megapixels, stored in strips. It turns down other layouts and damaged files, and says why.
+- The DNG needs an as-shot neutral and forward matrices, as Camera2 writes them. If the camera was calibrated for two lights, CamApp blends the matrices for the light of the shot. It turns down colour calibrated for three lights or a custom light, and calibrations that mix channels.
+- It applies black and white levels, gain maps, white balance and baseline exposure. It leaves out other corrections the DNG marks as optional. Camera2 marks lens distortion and hot pixels that way, so both can show. It also ignores profile looks, such as tone curves and hue tables. If the DNG requires a correction CamApp doesn’t have, it turns the file down.
+- It imports one file and develops one photo at a time. A finished render isn’t kept, so reopening a photo develops it again.
+- You can’t zoom into a photo or delete one inside the app.
+
+Film development, the queue and the grain viewer are still ahead.
+
+The Samsung Galaxy S23 is our first physical test target. The camera uses the rear camera’s advertised Bayer RAW sizes up to 16 megapixels. Phones without a compatible mode can still show a preview and use the darkroom.
 
 ## Build the probe
 

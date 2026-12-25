@@ -30,12 +30,20 @@ import kotlinx.coroutines.*
 
 private val amber = Color(0xFFFFB76A)
 private val ink = Color(0xFF101112)
+private val paper = Color(0xFFE9E7E4)
+private val colors = darkColorScheme(
+    primary = amber, onPrimary = ink,
+    background = ink, onBackground = paper,
+    surface = ink, onSurface = paper, onSurfaceVariant = Color(0xFFB5B2AE),
+    surfaceContainerHigh = Color(0xFF1F2123),
+    outline = Color(0xFF8A8783), outlineVariant = Color(0xFF626468),
+)
 
 class MainActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
     private var allowed by mutableStateOf(false)
     private var quadrant = 0
-    private val exports by viewModels<ExportModel>()
+    private val darkroom by viewModels<DarkroomModel>()
     private val orientation by lazy {
         object : OrientationEventListener(this) {
             override fun onOrientationChanged(angle: Int) {
@@ -64,27 +72,26 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK)
         )
-        val negatives = Negatives(noBackupFilesDir)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = amber, background = ink)) {
+            MaterialTheme(colorScheme = colors) {
                 Surface(Modifier.fillMaxSize(), color = ink) {
-                    Probe(negatives)
+                    Probe()
                 }
             }
         }
     }
 
     @Composable
-    private fun Probe(negatives: Negatives) {
+    private fun Probe() {
         var denied by rememberSaveable { mutableStateOf(false) }
         val permission = rememberLauncherForActivityResult(RequestPermission()) {
             allowed = it
             denied = !it
         }
-        var roll by rememberSaveable { mutableStateOf(false) }
+        var inDarkroom by rememberSaveable { mutableStateOf(false) }
         var info by rememberSaveable { mutableStateOf(false) }
         var attempt by remember { mutableIntStateOf(0) }
-        val active = resumed && allowed && !roll
+        val active = resumed && allowed && !inDarkroom
         var status by remember(active, attempt) { mutableStateOf<CameraStatus>(CameraStatus.Opening) }
         var profile by remember(allowed, attempt) { mutableStateOf<CameraProfile?>(null) }
         var last by remember(active, attempt) { mutableStateOf<String?>(null) }
@@ -102,13 +109,15 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        if (inDarkroom) {
+            Darkroom(darkroom) { inDarkroom = false }
+            return
+        }
         Column(Modifier.safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("CamApp", fontSize = 22.sp, modifier = Modifier.weight(1f))
+            ScreenHeader("CamApp") {
                 TextButton({ info = true }, enabled = allowed && profile != null) { Text("Sensor") }
-                TextButton({ roll = true }, enabled = status != CameraStatus.Capturing && status != CameraStatus.Writing) {
-                    Text("Originals")
+                TextButton({ inDarkroom = true }, enabled = status != CameraStatus.Capturing && status != CameraStatus.Writing) {
+                    Text("Darkroom")
                 }
             }
             Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black), Alignment.Center) {
@@ -118,7 +127,8 @@ class MainActivity : ComponentActivity() {
                     !allowed -> CameraPrompt(denied,
                         { permission.launch(CAMERA) },
                         { startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            "package:$packageName".toUri())) })
+                            "package:$packageName".toUri())) },
+                        { inDarkroom = true })
                     failure != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(failure.message, Modifier.padding(16.dp))
                         Button({ attempt++ }) { Text("Reopen camera") }
@@ -126,7 +136,7 @@ class MainActivity : ComponentActivity() {
                     active && camera != null -> key(camera, attempt) {
                         AndroidView(factory = { context ->
                             Viewfinder(context, camera, { texture ->
-                                connection.attach(context, camera, texture, negatives,
+                                connection.attach(context, camera, texture, darkroom.negatives,
                                     onStatus = { status = it }, onMessage = { last = it })
                             }, connection::detach)
                         }, modifier = Modifier.fillMaxSize())
@@ -173,12 +183,11 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (info) SensorDialog(profile) { info = false }
-        if (roll) Originals(negatives, exports) { roll = false }
     }
 }
 
 @Composable
-private fun CameraPrompt(denied: Boolean, request: () -> Unit, settings: () -> Unit) {
+private fun CameraPrompt(denied: Boolean, request: () -> Unit, settings: () -> Unit, darkroom: () -> Unit) {
     Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState())) {
         Text("RAW CAMERA", color = amber, fontFamily = FontFamily.Monospace)
         Text("Keep the negative", fontSize = 28.sp, modifier = Modifier.padding(vertical = 12.dp))
@@ -186,6 +195,9 @@ private fun CameraPrompt(denied: Boolean, request: () -> Unit, settings: () -> U
             else "Shoot a DNG on this phone. Originals stay private until you export them. Uninstalling removes private copies.")
         Button(request, Modifier.padding(top = 20.dp)) { Text("Use camera") }
         if (denied) TextButton(settings) { Text("Open settings") }
+        Text("You can also import a DNG from this phone. The darkroom doesn't need the camera.",
+            Modifier.padding(top = 20.dp))
+        OutlinedButton(darkroom, Modifier.padding(top = 8.dp)) { Text("Open darkroom") }
     }
 }
 
