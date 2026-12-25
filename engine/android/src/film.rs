@@ -53,6 +53,7 @@ pub fn recipe(
         11 => Look::Instant,
         12 => Look::Super16,
         13 => Look::BlackSun,
+        14 => Look::Ortho,
         _ => return Err(Failure::Misused(c"The engine doesn't know this look.")),
     };
     // Java has no unsigned numbers.

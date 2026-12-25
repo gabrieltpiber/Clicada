@@ -25,6 +25,13 @@ class RecipesTest {
         assertNull(recipes.find(File("CAM_2_1.dng")))
     }
 
+    /** The picker no longer offers it, so a photo that lost it here could never get it back. */
+    @Test fun findsBlackSunWithItsAdjustments() {
+        val written = "look=BlackSun\ngrain=false\nstops=-0.5\nkelvin=5000\nglow=2.0\nlift=1.0"
+        File(directory, "CAM_1_1.recipe").writeText(written)
+        assertEquals(written, recipes.find(original))
+    }
+
     @Test fun findsNothingInADamagedFile() {
         File(directory, "CAM_1_1.recipe").writeBytes(ByteArray(64) { -1 })
         assertNull(recipes.find(original))

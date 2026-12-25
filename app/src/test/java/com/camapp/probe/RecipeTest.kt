@@ -58,10 +58,20 @@ class RecipeTest {
         assertEquals(written, recipe?.format())
     }
 
+    /** Ortho took its place in the picker, but not in what was already saved. */
+    @Test fun reopensBlackSunAsItself() {
+        val written = "look=BlackSun\ngrain=true\nstops=-0.5\nkelvin=5500\nglow=2.0\nlift=1.0"
+        val recipe = Recipe.parse(written)
+        assertEquals(Recipe(Look.BlackSun, grain = true, Adjustments(-.5f, 5500, 2f, 1f)), recipe)
+        assertEquals("Black Sun with grain and adjustments", recipe?.label)
+        assertEquals(written, recipe?.format())
+    }
+
     @Test fun namesJpegsAfterTheLabelOfTheLook() {
         val negative = Negative(File("CAM_1_1.dng"), modified = 1, size = 1)
         val names = listOf("Neutral", "Tungsten", "Midnight", "Silver", "Cyberpunk", "Daylight", "Ochre",
-            "Three-Strip", "Portrait", "Bleach Bypass", "Lagoon", "Instant", "Super 16", "Black Sun")
+            "Three-Strip", "Portrait", "Bleach Bypass", "Lagoon", "Instant", "Super 16", "Black Sun",
+            "Ortho")
         assertEquals(names.map { "CAM_1_1_$it.jpg" }, Look.entries.map { jpegName(negative, Recipe(it)) })
         assertEquals(
             "CAM_1_1_Cyberpunk_Grain_Adjusted.jpg",

@@ -255,7 +255,7 @@ fn product(matrix: &[f64; 9], vector: &[f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 pub mod tests {
-    use super::super::look::Look;
+    use super::super::look::{Look, Treatment};
     use super::*;
 
     /// The balance of the film in most of these tests.
@@ -367,14 +367,18 @@ pub mod tests {
     #[test]
     fn adds_up_every_channel_for_black_and_white() {
         for camera in [camera(GREEN_FIRST), camera(RED_FIRST), overlapping_camera()] {
-            let exposure = LayerExposure::new(&camera, TUNGSTEN_KELVIN, 0.0, 0.0).unwrap();
-            let exposure = exposure.through(&Look::Silver.treatment().filter);
-            let [red, green, blue] = [0, 3, 6].map(|row| &exposure.to_layers[row..row + 3]);
-            assert!(red == green && green == blue, "{:?}", exposure.to_layers);
-            assert!(red.iter().all(|&weight| weight > 0.0), "{red:?}");
-            // Balanced grey stays where it is.
-            let grey = f64::from(red.iter().sum::<f32>()) * GREY;
-            assert!((grey - 1.0).abs() < 1e-5, "{grey}");
+            // Not Black Sun, which is there to hold blue back.
+            for look in [Look::Silver, Look::Ortho] {
+                let Treatment { kelvin, filter, .. } = look.treatment();
+                let exposure = LayerExposure::new(&camera, *kelvin, 0.0, 0.0).unwrap();
+                let exposure = exposure.through(filter);
+                let [red, green, blue] = [0, 3, 6].map(|row| &exposure.to_layers[row..row + 3]);
+                assert!(red == green && green == blue, "{:?} in {look:?}", exposure.to_layers);
+                assert!(red.iter().all(|&weight| weight > 0.0), "{red:?} in {look:?}");
+                // Balanced grey stays where it is.
+                let grey = f64::from(red.iter().sum::<f32>()) * GREY;
+                assert!((grey - 1.0).abs() < 1e-5, "{grey} in {look:?}");
+            }
         }
     }
 
