@@ -19,8 +19,26 @@ type Tried = result::Result<(), Error>;
 /// Published CIE 1931 x and y of black bodies.
 pub const TUNGSTEN_LIGHT: (f64, [f64; 2]) = (3200.0, [0.4234, 0.3990]);
 pub const DAYLIGHT_5500: (f64, [f64; 2]) = (5500.0, [0.3325, 0.3411]);
+pub const DAYLIGHT_5000: (f64, [f64; 2]) = (5000.0, [0.3451, 0.3516]);
 /// Close to the white LEDs of a street.
 pub const LED_4000: (f64, [f64; 2]) = (4000.0, [0.3805, 0.3768]);
+
+/// Every look in the order of [`Look::ALL`], and the light it is made for.
+pub const LOOKS: [(Look, (f64, [f64; 2])); 13] = [
+    (Look::Tungsten, TUNGSTEN_LIGHT),
+    (Look::Midnight, TUNGSTEN_LIGHT),
+    (Look::Silver, TUNGSTEN_LIGHT),
+    (Look::NightCity, LED_4000),
+    (Look::Daylight, DAYLIGHT_5500),
+    (Look::Ochre, DAYLIGHT_5500),
+    (Look::ThreeStrip, DAYLIGHT_5500),
+    (Look::Portrait, DAYLIGHT_5500),
+    (Look::BleachBypass, DAYLIGHT_5500),
+    (Look::Lagoon, DAYLIGHT_5000),
+    (Look::Instant, DAYLIGHT_5500),
+    (Look::Super16, DAYLIGHT_5000),
+    (Look::BlackSun, DAYLIGHT_5500),
+];
 
 /// The balance, glow and lift of a look as it is.
 pub const USUAL: (u32, f32, f32) = (0, 1.0, 0.0);

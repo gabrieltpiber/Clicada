@@ -1,9 +1,15 @@
 //! Film stocks as crystal populations. The grain develops them, and the print is set up for them.
 
+use std::ops::RangeInclusive;
+
 use crate::math::exp;
 
 /// Slabs in each crystal class of a layer, fastest first: 16 in all.
 pub const SLABS: [usize; 3] = [2, 4, 10];
+
+/// How many times as coarse as a stock its grain can be made. No frame that a look borrows is anywhere
+/// near an eighth as long as the film.
+const COARSER: RangeInclusive<f64> = 1.0..=8.0;
 
 /// A film stock: one emulsion for each colour layer, in [`Layer`](crate::grain::Layer) order.
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +40,30 @@ pub struct CrystalClass {
     pub spread: f64,
     /// Share that develops with no light at all.
     pub fog: f64,
+}
+
+impl Stock {
+    /// The same emulsion with dye clouds `by` times as wide, and fewer crystals, so that they cover
+    /// as much of the film. It turns light into the same density. At 1 it is this very stock.
+    ///
+    /// This is the grain that the stock itself has on film `by` times as small, once its picture is
+    /// enlarged to the same size: disks strewn at random look alike at any scale.
+    ///
+    /// # Panics
+    ///
+    /// If `by` is not between 1 and 8.
+    pub(crate) fn coarser(&self, by: f64) -> Self {
+        // The range does not contain NaN.
+        assert!(COARSER.contains(&by), "no grain is {by} times as coarse");
+        let class = |class: CrystalClass| CrystalClass {
+            radius: class.radius * by,
+            crystals: class.crystals / (by * by),
+            ..class
+        };
+        let layers =
+            self.layers.map(|layer| Emulsion { classes: layer.classes.map(class), ..layer });
+        Self { layers }
+    }
 }
 
 impl CrystalClass {
@@ -141,3 +171,20 @@ pub static N500T: Stock = Stock {
         },
     ],
 };
+
+#[cfg(test)]
+mod tests {
+    use std::panic;
+
+    use super::*;
+
+    #[test]
+    fn refuses_grain_that_no_film_has() {
+        for by in [1.0, 8.0] {
+            assert_eq!(N500T.coarser(by).layers[0].classes[0].radius, 3.363 * by);
+        }
+        for by in [0.0, -0.0, -2.0, 0.999, 8.001, f64::MAX, f64::INFINITY, f64::NAN] {
+            assert!(panic::catch_unwind(|| N500T.coarser(by)).is_err(), "{by}");
+        }
+    }
+}

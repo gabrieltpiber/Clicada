@@ -6,15 +6,6 @@ use crate::Scan;
 use crate::film::*;
 use crate::light::*;
 
-/// Every look, and the light it is made for.
-const LOOKS: [(Look, (f64, [f64; 2])); 5] = [
-    (Look::Tungsten, TUNGSTEN_LIGHT),
-    (Look::Midnight, TUNGSTEN_LIGHT),
-    (Look::Silver, TUNGSTEN_LIGHT),
-    (Look::NightCity, LED_4000),
-    (Look::Daylight, DAYLIGHT_5500),
-];
-
 fn adjusted(
     file: &[u8],
     stops: f32,
@@ -82,7 +73,7 @@ fn turns_a_photo_warmer_with_the_balance() {
         let mut last: Option<i32> = None;
         for kelvin in [2700, 3200, 4000, 5500, 7500] {
             let [red, green, blue] = card(LED_4000, 0.0, look, (kelvin, 1.0, 0.0));
-            if look == Look::Silver {
+            if look.is_black_and_white() {
                 assert!(red == green && green == blue, "{red} {green} {blue} at {kelvin} K");
                 continue;
             }
@@ -109,16 +100,26 @@ fn glows_as_strongly_as_it_is_told() {
         let brightest = |scan: &Scan, x: usize| *at(scan, x)[..3].iter().max().unwrap();
         let ring = [&none, &once, &twice].map(|scan| brightest(scan, 715));
         assert!(ring.windows(2).all(|ring| ring[1] > ring[0] + 4), "{ring:?} in {look:?}");
+        // No lamp can be whiter than the paper, and that of Instant is cream.
+        let white = if look == Look::Instant { 225 } else { 235 };
         for scan in [&none, &once, &twice] {
-            assert!(at(scan, 700).iter().all(|&code| code > 235), "the lamp faded in {look:?}");
+            assert!(at(scan, 700).iter().all(|&code| code > white), "the lamp faded in {look:?}");
         }
-        // Past the end of the ring there is mist, but only in Night City.
+        // Past the end of the ring there is mist, but only in Night City and Instant.
         let veil = at(&twice, 752);
-        if look == Look::NightCity {
-            assert!(veil[0] > night[0] + 3, "{veil:?} on {night:?}");
-        } else {
-            let dark = veil.iter().zip(night).all(|(veil, night)| veil.abs_diff(night) <= 1);
-            assert!(dark, "{veil:?} on {night:?} in {look:?}");
+        match look {
+            Look::NightCity => assert!(veil[0] > night[0] + 3, "{veil:?} on {night:?}"),
+            // Its pale black hides most of the mist, so look for that on the negative.
+            Look::Instant => {
+                for layer in codes(adjusted(&file, 0.0, look, (0, 2.0, 0.0))) {
+                    let [veil, night] = [752, 1400].map(|x| layer[200 * 1500 + x]);
+                    assert!(veil > night + 1024, "{veil} on {night}, in codes of 1/2048 stop");
+                }
+            }
+            _ => {
+                let dark = veil.iter().zip(night).all(|(veil, night)| veil.abs_diff(night) <= 1);
+                assert!(dark, "{veil:?} on {night:?} in {look:?}");
+            }
         }
     }
 }
@@ -138,7 +139,7 @@ fn lifts_the_scan_and_not_the_negative() {
         assert!(cards.windows(2).all(brighter), "{cards:?} in {look:?}");
         let blacks = lifts.map(|lift| middle(&print(adjusted(&black, 0.0, look, (0, 1.0, lift)))));
         assert!(blacks.iter().all(|black| *black == blacks[0]), "{blacks:?} in {look:?}");
-        if look == Look::Silver {
+        if look.is_black_and_white() {
             let grey = |[red, green, blue]: &[u8; 3]| red == green && green == blue;
             assert!(cards.iter().all(grey), "{cards:?}");
         }

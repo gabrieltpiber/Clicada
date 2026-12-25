@@ -77,23 +77,27 @@ fn prints_midnight_cold_and_keeps_its_highlights_apart() {
 
 /// Each layer has crystals of its own, which must not colour the grain either.
 #[test]
-fn prints_silver_without_any_colour() {
+fn prints_black_and_white_without_any_colour() {
     let file = negative((4000, 40), DAYLIGHT_5500).encode(noise);
-    let mut film = Film::open_with_look(&file[..], 0.0, Look::Silver).unwrap();
     let print = Print::new(&N500T).unwrap();
-    let grain = film.grain(&N500T, 2026).unwrap();
-    let area = Area { left: 1000, top: 5, width: 60, height: 30 };
-    let cut = Cut { area, band_rows: 16, threads: 2 };
     let mut average = Average::new(&N500T).unwrap();
-    let (smooth, _) = scan(&mut film, &cut, &mut average, &print).unwrap();
-    let mut crystals = Developer::new(&grain, 2).unwrap();
-    let (grainy, _) = scan(&mut film, &cut, &mut crystals, &print).unwrap();
-    assert!(smooth.pixels != grainy.pixels);
-    for scan in [smooth, grainy] {
-        assert!(scan.pixels.iter().all(|&pixel| is_grey(pixel)));
-        let tones = scan.pixels.iter().map(|pixel| pixel[0]);
-        let (darkest, brightest) = (tones.clone().min().unwrap(), tones.max().unwrap());
-        assert!(brightest - darkest > 100, "only {darkest} to {brightest}");
+    let looks: Vec<_> = Look::ALL.into_iter().filter(|look| look.is_black_and_white()).collect();
+    assert_eq!(looks, [Look::Silver, Look::BlackSun]);
+    for look in looks {
+        let mut film = Film::open_with_look(&file[..], 0.0, look).unwrap();
+        let grain = film.grain(&N500T, 2026).unwrap();
+        let area = Area { left: 1000, top: 5, width: 60, height: 30 };
+        let cut = Cut { area, band_rows: 16, threads: 2 };
+        let (smooth, _) = scan(&mut film, &cut, &mut average, &print).unwrap();
+        let mut crystals = Developer::new(&grain, 2).unwrap();
+        let (grainy, _) = scan(&mut film, &cut, &mut crystals, &print).unwrap();
+        assert!(smooth.pixels != grainy.pixels, "{look:?} has no grain");
+        for scan in [smooth, grainy] {
+            assert!(scan.pixels.iter().all(|&pixel| is_grey(pixel)), "{look:?} has a colour");
+            let tones = scan.pixels.iter().map(|pixel| pixel[0]);
+            let (darkest, brightest) = (tones.clone().min().unwrap(), tones.max().unwrap());
+            assert!(brightest - darkest > 100, "only {darkest} to {brightest} in {look:?}");
+        }
     }
 }
 
@@ -141,12 +145,20 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
         let scan = picture(&file, look);
         // In the lamp, in the middle of its ring, and past the end of it.
         let [core, ring, night] = [700, 715, 800].map(|x| scan.pixels[200 * 1500 + x]);
-        assert!(core.iter().all(|&code| code > 240), "{core:?} in {look:?}");
-        // The black of the papers, which make a dark indigo in Night City.
+        // No lamp can be whiter than the paper, and that of Instant is cream.
+        let white = if look == Look::Instant { 230 } else { 240 };
+        assert!(core.iter().all(|&code| code > white), "{core:?} in {look:?}");
+        // The black of the papers: a dark indigo in Night City, and a pale grey in Instant.
         let limits = match look {
             Look::NightCity => [18, 23, 40],
             Look::Daylight => [23, 23, 26],
-            _ => [20; 3],
+            Look::Tungsten | Look::Midnight | Look::Silver => [20; 3],
+            Look::Ochre => [22, 22, 18],
+            Look::ThreeStrip | Look::BleachBypass | Look::BlackSun => [10; 3],
+            Look::Portrait => [26; 3],
+            Look::Lagoon => [14, 30, 32],
+            Look::Instant => [42, 45, 47],
+            Look::Super16 => [22, 25, 25],
         };
         let dark = night.iter().zip(limits).all(|(&code, limit)| code < limit);
         assert!(dark, "{night:?} in {look:?}");
@@ -159,6 +171,20 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
             Look::NightCity => red > green + 40 && green > i32::from(night[1]) + 25 && green > blue,
             // Hardly any, so that it does not show by day.
             Look::Daylight => (5..30).contains(&(red - i32::from(night[0]))) && red > green,
+            // White, and stronger than in Silver.
+            Look::BlackSun => is_grey(ring) && ring[0] > night[0] + 20,
+            // The most in red and the least in blue, on top of whatever tint the dark has.
+            Look::Ochre
+            | Look::ThreeStrip
+            | Look::Portrait
+            | Look::BleachBypass
+            | Look::Lagoon
+            | Look::Instant
+            | Look::Super16 => {
+                let [red, green, blue] =
+                    [0, 1, 2].map(|channel| i32::from(ring[channel]) - i32::from(night[channel]));
+                red > green && green >= blue && red > 5
+            }
         };
         assert!(glows, "{ring:?} in {look:?}");
     }
@@ -253,7 +279,8 @@ fn keeps_shadows_and_highlights_apart_in_the_new_looks() {
     const STOP: usize = 70;
     const WIDTH: usize = 14 * STOP;
     let ramp = |x: usize, _| 0.18 * (x as f64 / STOP as f64 - 9.0).exp2();
-    for (look, light) in [(Look::NightCity, LED_4000), (Look::Daylight, DAYLIGHT_5500)] {
+    // Tungsten, Midnight and Silver have tests of their own.
+    for (look, light) in LOOKS.into_iter().skip(3) {
         let file = negative((WIDTH, 12), light).encode(grey(light, ramp));
         let scan = picture(&file, look);
         let row = &scan.pixels[6 * WIDTH..7 * WIDTH];
@@ -267,12 +294,16 @@ fn keeps_shadows_and_highlights_apart_in_the_new_looks() {
             let apart = (0..3).all(|channel| next[channel] >= here[channel] + 5);
             assert!(apart, "{here:?} and {next:?} at {stops} in {look:?}");
         }
-        // The toe is lifted, but not to a fog. A blown window stays short of white.
+        // A blown window stays short of white, and never turns cold.
         let ([_, green, blue, _], blown) = (row[0], row[WIDTH - 1]);
-        assert!((16..=24).contains(&green) && blue < 45, "{:?} in {look:?}", row[0]);
         assert!(blown[..3].iter().all(|code| (195..250).contains(code)), "{blown:?} in {look:?}");
-        // Highlights end close to neutral, on the warm side.
-        assert!(blown[0] >= blown[2] && blown[0] - blown[2] < 25, "{blown:?} in {look:?}");
+        assert!(blown[0] >= blown[2], "{blown:?} in {look:?}");
+        if matches!(look, Look::NightCity | Look::Daylight) {
+            // The toe is lifted, but not to a fog.
+            assert!((16..=24).contains(&green) && blue < 45, "{:?} in {look:?}", row[0]);
+            // Highlights end close to neutral.
+            assert!(blown[0] - blown[2] < 25, "{blown:?} in {look:?}");
+        }
     }
 }
 
@@ -310,7 +341,7 @@ fn develops_daylight_in_natural_colours() {
 fn develops_the_same_grain_in_other_looks_however_the_frame_is_cut() {
     let file = negative((4000, 60), TUNGSTEN_LIGHT).encode(noise);
     let print = Print::new(&N500T).unwrap();
-    for look in [Look::Midnight, Look::Silver, Look::NightCity, Look::Daylight] {
+    for look in Look::ALL.into_iter().filter(|&look| look != Look::Tungsten) {
         let mut film = Film::open_with_look(&file[..], 0.0, look).unwrap();
         let grain = film.grain(&N500T, 2026).unwrap();
         // The lower right corner of the frame, at once and in parts.

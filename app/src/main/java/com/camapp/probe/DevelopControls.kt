@@ -14,11 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -28,7 +24,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,17 +36,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.camapp.probe.render.Look
 
 /** The space between the controls and the edges of the screen. */
 internal val gutter = 16.dp
 
 /** Lets two buttons share a row on a phone. */
 internal val tightPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-
-/** The film that photos start on, then the others, and last the plain scan. */
-private val picker =
-    listOf(Look.Tungsten, Look.NightCity, Look.Daylight, Look.Midnight, Look.Silver, Look.Neutral)
 
 /**
  * Changes the [recipe] of the open photo. It stays enabled during development, since a change is how to
@@ -133,37 +123,6 @@ internal fun Option(
         Alignment.CenterHorizontally,
         content,
     )
-}
-
-/** All looks in one row that scrolls. The chosen one scrolls into view when it changes. */
-@Composable
-private fun FilmPicker(chosen: Look, choose: (Look) -> Unit) {
-    val place = picker.indexOf(chosen)
-    val strip = rememberLazyListState(initialFirstVisibleItemIndex = place)
-    LaunchedEffect(place) {
-        val layout = strip.layoutInfo
-        val end = layout.viewportEndOffset - layout.afterContentPadding
-        val visible = layout.visibleItemsInfo.any { it.index == place && it.offset >= 0 && it.offset + it.size <= end }
-        if (!visible) strip.animateScrollToItem(place)
-    }
-    LazyRow(
-        Modifier.fillMaxWidth().selectableGroup(),
-        strip,
-        PaddingValues(horizontal = gutter),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        items(picker) { look ->
-            val colors = MaterialTheme.colorScheme
-            Option(look == chosen, { choose(look) }) {
-                Text(
-                    look.label,
-                    Modifier.padding(horizontal = 16.dp),
-                    color = if (look == chosen) colors.primary else colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelLarge,
-                )
-            }
-        }
-    }
 }
 
 /** Opens and closes the adjustment panel. It says so when there are adjustments that nobody can see. */

@@ -21,9 +21,9 @@ use crate::dng::MAX_SIDE;
 use crate::error::Result;
 use crate::stock::{self, CrystalClass, SLABS, Stock};
 use block::Block;
-pub(crate) use film::FILM_LENGTH;
 pub use film::Region;
 use film::{CELL, SAMPLES, Scale};
+pub(crate) use film::{FILM_LENGTH, SUPER16_COARSENESS};
 use tables::{Counts, Development, Stamps, Transmittance};
 
 /// A colour layer of the film. The discriminant is part of every crystal's identity.
@@ -288,9 +288,9 @@ mod tests {
 
     /// The kernel sees only its window, with a value nobody may read between the rows. The
     /// reference can look anywhere in the frame, so a window that is too small shows.
-    fn assert_matches_reference(width: u32, height: u32, region: Region) {
+    fn assert_matches_reference(stock: &Stock, width: u32, height: u32, region: Region) {
         const GAP: u32 = 3;
-        let grain = Grain::new(&N500T, 0xfeed_beef_0123_4567, width, height).unwrap();
+        let grain = Grain::new(stock, 0xfeed_beef_0123_4567, width, height).unwrap();
         let mut developer = Developer::new(&grain, 2).unwrap();
         for layer in LAYERS {
             let window = grain.window(layer, region);
@@ -302,24 +302,44 @@ mod tests {
             let latent = Latent::new(window, &codes, (window.width + GAP) as usize);
             let mut sums = vec![u32::MAX; region.pixels()];
             developer.develop(layer, &latent, region, &mut sums, || Ok::<(), ()>(())).unwrap();
-            let expected = reference::develop(&grain, &N500T, layer, uneven, region);
+            let expected = reference::develop(&grain, stock, layer, uneven, region);
             assert!(sums == expected, "{layer:?} {region:?} of {width} x {height}");
         }
     }
 
     #[test]
     fn matches_the_reference_across_blocks() {
-        assert_matches_reference(4000, 3000, Region { x: 1957, y: 811, width: 70, height: 69 });
+        let region = Region { x: 1957, y: 811, width: 70, height: 69 };
+        assert_matches_reference(&N500T, 4000, 3000, region);
     }
 
     #[test]
     fn matches_the_reference_at_the_corners() {
-        assert_matches_reference(4080, 3060, Region { x: 0, y: 0, width: 13, height: 9 });
-        assert_matches_reference(4080, 3060, Region { x: 4071, y: 3049, width: 9, height: 11 });
+        for region in [
+            Region { x: 0, y: 0, width: 13, height: 9 },
+            Region { x: 4071, y: 3049, width: 9, height: 11 },
+        ] {
+            assert_matches_reference(&N500T, 4080, 3060, region);
+        }
     }
 
     #[test]
     fn matches_the_reference_where_clouds_are_widest() {
-        assert_matches_reference(1953, 8192, Region { x: 1933, y: 4000, width: 20, height: 66 });
+        let region = Region { x: 1933, y: 4000, width: 20, height: 66 };
+        assert_matches_reference(&N500T, 1953, 8192, region);
+    }
+
+    /// The clouds of Super 16 are almost three times as wide. They take up to four words of samples in
+    /// a row, and reach past a corner from much further away.
+    #[test]
+    fn matches_the_reference_on_a_coarser_stock() {
+        let coarse = N500T.coarser(SUPER16_COARSENESS);
+        for (width, height, region) in [
+            (4000, 3000, Region { x: 1957, y: 811, width: 70, height: 69 }),
+            (4080, 3060, Region { x: 4071, y: 3049, width: 9, height: 11 }),
+            (1953, 8192, Region { x: 0, y: 4000, width: 20, height: 66 }),
+        ] {
+            assert_matches_reference(&coarse, width, height, region);
+        }
     }
 }

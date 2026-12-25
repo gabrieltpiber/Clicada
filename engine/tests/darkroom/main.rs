@@ -2,6 +2,7 @@
 
 mod adjusting;
 mod cases;
+mod collection;
 mod color;
 mod developing;
 mod file;

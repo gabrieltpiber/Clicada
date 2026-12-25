@@ -27,7 +27,7 @@ const UNMIX: [f64; 9] = [
 const GREY: f64 = 0.18;
 
 /// The paper for colour. It prints grey with about 1.2 times the contrast of the scene.
-const COLOR: Paper = Paper { black: 2.35, bend: 1.7 };
+const COLOR: Paper = Paper { black: 2.35, bend: 1.7, base: 0.0 };
 
 /// The print that every look in colour starts from.
 #[rustfmt::skip]
@@ -82,19 +82,27 @@ pub struct Paper {
     pub black: f64,
     /// The bend of its curve. More of it deepens the shadows and brightens the highlights.
     pub bend: f64,
+    /// Density of the paper itself, under any dye. White has none. Cream has the most in blue.
+    pub base: f64,
 }
 
 impl Paper {
     /// How bright the paper is where the negative has this density, relative to grey's. A dense
-    /// negative keeps light from the paper, which leaves it white.
+    /// negative keeps light from the paper, which leaves it [white](Self::white).
     fn brightness(&self, density: f64) -> f64 {
         if density <= 0.0 {
             return exp(-LN_10 * self.black);
         }
-        let grey = -log2(GREY) * LOG10_2;
+        // Grey and black are as dense as on white paper, so the dye makes up for the base.
+        let [grey, black] = [-log2(GREY) * LOG10_2, self.black].map(|density| density - self.base);
         let bent = exp(self.bend * LN_2 * log2(density));
-        let dye = self.black * exp(-LN_2 * log2(self.black / grey) * bent);
-        exp(-LN_10 * dye)
+        let dye = black * exp(-LN_2 * log2(black / grey) * bent);
+        exp(-LN_10 * (self.base + dye))
+    }
+
+    /// How bright the paper is without any dye.
+    fn white(&self) -> f64 {
+        exp(-LN_10 * self.base)
     }
 }
 
@@ -109,26 +117,26 @@ fn codes(papers: &[Paper; 3], lift: f32) -> Result<Vec<[u8; 3]>> {
             codes.iter_mut().for_each(|codes| codes[channel] = codes[same]);
             continue;
         }
-        let black = paper.brightness(0.0);
+        let ends = [paper.brightness(0.0), paper.white()];
         for (step, codes) in codes.iter_mut().enumerate() {
-            let brightness = lifted(paper.brightness(step as f64 / steps), black, gain);
+            let brightness = lifted(paper.brightness(step as f64 / steps), ends, gain);
             codes[channel] = (srgb(brightness) * 255.0).round() as u8;
         }
     }
     Ok(codes)
 }
 
-/// Makes the scan of a paper `gain` times as bright, where 1 is its white.
+/// Makes the scan of a paper `gain` times as bright.
 ///
-/// Shadows get all of that, grey nearly all, and what is brighter ever less. White and the `black`
-/// of the paper stay where they are, so lamps and the dark keep their character.
-fn lifted(brightness: f64, black: f64, gain: f64) -> f64 {
+/// Shadows get all of that, grey nearly all, and what is brighter ever less. The `black` and the
+/// `white` of the paper stay where they are, so lamps and the dark keep their character.
+fn lifted(brightness: f64, [black, white]: [f64; 2], gain: f64) -> f64 {
     if gain == 1.0 {
         return brightness;
     }
-    let above = (brightness - black) / (1.0 - black);
+    let above = (brightness - black) / (white - black);
     let raised = above * gain / (1.0 + (gain * gain - 1.0) * above * above).sqrt();
-    black + (1.0 - black) * raised
+    black + (white - black) * raised
 }
 
 /// The scanner and the paper, set up for one stock.
@@ -376,12 +384,15 @@ mod tests {
     fn finishes_a_print_alike_whatever_it_was_before() {
         let plain = Print::new(&N500T).unwrap();
         let parts = |print: &Print| (print.to_steps, print.clear, print.codes.clone());
-        for (before, after) in Look::ALL.into_iter().flat_map(|a| Look::ALL.map(|b| (a, b))) {
+        let used = Look::ALL.map(|look| (look, finished(look, 1.0)));
+        for after in Look::ALL {
             let finish = &after.treatment().finish;
             for lift in [0.0, 0.5] {
-                let twice = finished(before, 1.0).finished(finish, lift).unwrap().unwrap();
-                let once = finished(after, lift);
-                assert!(parts(&twice) == parts(&once), "{after:?} after {before:?}");
+                let once = parts(&finished(after, lift));
+                for (before, used) in &used {
+                    let twice = used.finished(finish, lift).unwrap().unwrap();
+                    assert!(parts(&twice) == once, "{after:?} after {before:?}");
+                }
             }
         }
         // Back to where it started, after which there is nothing left to do.
@@ -395,6 +406,12 @@ mod tests {
         for look in Look::ALL {
             let steps = [-2.0, -1.0, 0.0, 1.0, 2.0]
                 .map(|lift| ramp(look, lift).map(|(_, print)| print).collect::<Vec<_>>());
+            let papers = match &look.treatment().finish {
+                Finish::Plain => PLAIN.papers,
+                Finish::Graded(grade) => grade.papers,
+                Finish::BlackAndWhite(paper) => [*paper; 3],
+            };
+            let white = papers.map(|paper| (srgb(paper.white()) * 255.0).round() as u8);
             for prints in steps.windows(2) {
                 let (darker, lighter) = (&prints[0], &prints[1]);
                 assert_eq!(darker[0], lighter[0], "the black moved in {look:?}");
@@ -403,10 +420,13 @@ mod tests {
                     |stops: usize| (darker[(16 + stops) * 100], lighter[(16 + stops) * 100]);
                 for channel in 0..3 {
                     let (darker, lighter) = above(0);
-                    assert!(lighter[channel] > darker[channel] + 20, "grey in {look:?}");
-                    // A white lamp stays white, however dark the scan.
+                    // A paper whose black is pale leaves grey less room below it.
+                    assert!(lighter[channel] > darker[channel] + 15, "grey in {look:?}");
+                    // A white lamp stays as white as its paper, however dark the scan.
                     let (darker, lighter) = above(15);
-                    assert!(darker[channel] > 225 && lighter[channel] >= darker[channel]);
+                    let least = white[channel].saturating_sub(30);
+                    assert!(darker[channel] > least, "{darker:?} in {look:?}");
+                    assert!((darker[channel]..=white[channel]).contains(&lighter[channel]));
                 }
             }
         }
@@ -417,18 +437,36 @@ mod tests {
         let black = COLOR.brightness(0.0);
         for lift in [-2.0, -1.0, 1.0, 2.0] {
             let gain = exp(LN_2 * lift);
-            let stops = |brightness| log2(lifted(brightness, black, gain) / brightness);
+            let ends = [black, 1.0];
+            let stops = |brightness| log2(lifted(brightness, ends, gain) / brightness);
             let (shadow, grey) = (stops(GREY / 16.0), stops(GREY));
             assert!((grey / lift - 1.0).abs() < 0.2, "{grey} instead of {lift}");
             // The black of the paper takes its share of a shadow and stays as it is.
             assert!((0.4..1.0).contains(&(shadow / lift)), "{shadow} of {lift}");
-            assert_eq!(lifted(black, black, gain), black);
-            assert!((lifted(1.0, black, gain) - 1.0).abs() < 1e-12);
+            assert_eq!(lifted(black, ends, gain), black);
+            assert!((lifted(1.0, ends, gain) - 1.0).abs() < 1e-12);
             // The opposite lift takes it back.
             for brightness in [0.01, GREY, 0.5, 0.95] {
-                let back = lifted(lifted(brightness, black, gain), black, 1.0 / gain);
+                let back = lifted(lifted(brightness, ends, gain), ends, 1.0 / gain);
                 assert!((back - brightness).abs() < 1e-9, "{back} from {brightness}");
             }
+        }
+    }
+
+    /// The base takes light from the highlights alone, and no lift brings it back.
+    #[test]
+    fn prints_highlights_no_brighter_than_the_paper_itself() {
+        let cream = Paper { base: 0.05, ..COLOR };
+        assert_eq!(COLOR.white(), 1.0);
+        assert_eq!(cream.brightness(0.0), COLOR.brightness(0.0));
+        assert!((cream.brightness(1.0) - GREY).abs() < 1e-9);
+        let white = cream.white();
+        assert!((white - 10f64.powf(-0.05)).abs() < 1e-9);
+        let lamp = cream.brightness(HIGHEST);
+        assert!(lamp <= white && lamp > white * 0.99, "{lamp} on {white}");
+        for gain in [0.25, 4.0] {
+            let lifted = lifted(white, [cream.brightness(0.0), white], gain);
+            assert!((lifted - white).abs() < 1e-12, "{lifted} instead of {white}");
         }
     }
 

@@ -13,6 +13,10 @@ use crate::dng::MAX_SIDE;
 
 /// Long side of the virtual film in micrometres.
 pub const FILM_LENGTH: u32 = 36_000;
+/// How many times as long as a Super 16 frame that is. The frame is 12.52 mm long, so enlarging it to
+/// the same picture makes its grain that much coarser.
+pub const SUPER16_COARSENESS: f64 = FILM_LENGTH as f64 / 12_520.0;
+/// Film units in a micrometre.
 pub const UNITS_PER_UM: f64 = 2048.0;
 /// Side of a crystal cell in micrometres.
 pub const CELL: f64 = 32.0;

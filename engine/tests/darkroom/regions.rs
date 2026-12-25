@@ -94,13 +94,20 @@ fn develops_neutral_regions_like_the_whole_scan() {
 
 /// The glow is worked out in cells of two pixels here, and the mist of Night City in cells of five
 /// that reach a hundred pixels far.
+///
+/// The first five looks go through every orientation. The film collection only brings other numbers
+/// to the same stages, so to save time each of its looks takes one upright orientation and one on
+/// its side. Every orientation still gets two of them.
 #[test]
 fn develops_film_regions_like_the_whole_scan() {
     let print = Print::new(&N500T).unwrap();
     let mut average = Average::new(&N500T).unwrap();
     for orientation in 1..=8 {
         let file = turned_negative((1203, 211), orientation);
-        for look in Look::ALL {
+        for (at, look) in Look::ALL.into_iter().enumerate() {
+            if at >= 5 && at % 4 != usize::from(orientation) % 4 {
+                continue;
+            }
             let mut film = Film::open_adjusted(&file[..], 0.5, look, 0, 2.0, 0.5).unwrap();
             let cut = whole(&film);
             let (whole, lamps) = scan(&mut film, &cut, &mut average, &print).unwrap();
@@ -114,13 +121,14 @@ fn develops_film_regions_like_the_whole_scan() {
 }
 
 /// On a strip as long as a real frame, as every pixel of a smaller one holds more crystals. Crystals
-/// take long, so the test above is the one that goes through every look and orientation.
+/// take long, so the test above is the one that goes through every look.
 #[test]
 fn develops_the_grain_of_a_region_like_the_whole_scan() {
     let print = Print::new(&N500T).unwrap();
     for orientation in [1, 3, 6, 8] {
         let file = turned_negative((4000, 40), orientation);
-        for look in [Look::Tungsten, Look::NightCity, Look::Silver] {
+        // The crystals of Super 16 are larger, and reach a region from further away.
+        for look in [Look::Tungsten, Look::NightCity, Look::Silver, Look::Super16] {
             let mut film = Film::open_with_look(&file[..], 0.0, look).unwrap();
             let grain = film.grain(&N500T, 2026).unwrap();
             let mut developer = Developer::new(&grain, 3).unwrap();
