@@ -13,7 +13,7 @@ Everything develops on the phone, without an account or an upload. CamApp is an 
 | Look | What you get |
 | --- | --- |
 | **Tungsten** | Our night film, with warm light and red halos around lamps |
-| **Night City** | Film with indigo shadows, amber lamps and a wide glow |
+| **Cyberpunk** | Film with indigo shadows, amber lamps and a wide glow |
 | **Daylight** | Film for the day, with natural colours and hardly any glow |
 | **Midnight** | Film with a cool blue glow |
 | **Silver** | Black and white film |
@@ -39,7 +39,7 @@ The films are our own designs. None copies a film you can buy.
 
 **Look into the grain.** The films are smooth at first. **Crystal grain** develops the whole photo crystal by crystal, which can take minutes. To see grain sooner, switch from **Frame** to **Grain**: a microscope develops only a 256 × 256 pixel square. **Detail** shows a 512 × 512 square of the photo as it is. Tap the small overview or use the arrows to move from a bright window to a deep shadow, and tap **Neutral render** to see the same spot without film.
 
-**Take it with you.** **Save JPEG** puts the full-size photo in the CamApp album in Gallery, with its look in the file name, such as `_Tungsten` or `_NightCity_Grain_Adjusted`. **Export DNG** copies the untouched original wherever you choose, including its metadata and any location in it.
+**Take it with you.** **Save JPEG** puts the full-size photo in the CamApp album in Gallery, with its look in the file name, such as `_Tungsten` or `_Cyberpunk_Grain_Adjusted`. **Export DNG** copies the untouched original wherever you choose, including its metadata and any location in it.
 
 > [!IMPORTANT]
 > Originals live only inside CamApp, and **uninstalling CamApp deletes them**. CamApp opts out of Android’s backup and device transfer. Other transfer tools may behave differently, so don’t count on one to move your photos or to leave them out. Export the originals you want to keep.
