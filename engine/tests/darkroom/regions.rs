@@ -97,7 +97,7 @@ fn develops_neutral_regions_like_the_whole_scan() {
 ///
 /// The first five looks go through every orientation. The film collection only brings other numbers
 /// to the same stages, so to save time each of its looks takes one upright orientation and one on
-/// its side. Every orientation still gets two of them.
+/// its side. Every orientation still gets at least two of them.
 #[test]
 fn develops_film_regions_like_the_whole_scan() {
     let print = Print::new(&N500T).unwrap();

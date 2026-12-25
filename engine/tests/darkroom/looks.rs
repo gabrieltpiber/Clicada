@@ -82,7 +82,7 @@ fn prints_black_and_white_without_any_colour() {
     let print = Print::new(&N500T).unwrap();
     let mut average = Average::new(&N500T).unwrap();
     let looks: Vec<_> = Look::ALL.into_iter().filter(|look| look.is_black_and_white()).collect();
-    assert_eq!(looks, [Look::Silver, Look::BlackSun]);
+    assert_eq!(looks, [Look::Silver, Look::BlackSun, Look::Ortho]);
     for look in looks {
         let mut film = Film::open_with_look(&file[..], 0.0, look).unwrap();
         let grain = film.grain(&N500T, 2026).unwrap();
@@ -152,7 +152,7 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
         let limits = match look {
             Look::NightCity => [18, 23, 40],
             Look::Daylight => [23, 23, 26],
-            Look::Tungsten | Look::Midnight | Look::Silver => [20; 3],
+            Look::Tungsten | Look::Midnight | Look::Silver | Look::Ortho => [20; 3],
             Look::Ochre => [22, 22, 18],
             Look::ThreeStrip | Look::BleachBypass | Look::BlackSun => [10; 3],
             Look::Portrait => [26; 3],
@@ -167,6 +167,8 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
             Look::Tungsten => red > 2 * green && red > 2 * blue,
             Look::Midnight => blue > 2 * green && blue > 2 * red,
             Look::Silver => is_grey(ring) && ring[0] > night[0] + 10,
+            // Weaker by lamplight, as this film is made for the day.
+            Look::Ortho => is_grey(ring) && ring[0] > night[0] + 6,
             // Amber: far more green than in the red ring of Tungsten.
             Look::NightCity => red > green + 40 && green > i32::from(night[1]) + 25 && green > blue,
             // Hardly any, so that it does not show by day.
