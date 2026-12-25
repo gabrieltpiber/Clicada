@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "com.camapp.probe"
     compileSdk = 36
+    ndkVersion = "29.0.14206865"
     defaultConfig {
         applicationId = "com.camapp.probe"
         minSdk = 29
@@ -14,6 +15,9 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // What the engine is built for: 64-bit phones and emulators. Libraries bring native code for
+        // more, and the app would install where it can't run.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -25,6 +29,44 @@ android {
 kotlin { jvmToolchain(21) }
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+}
+
+/** Builds the Rust engine. It is optimised even in a debug app, where it would be many times slower otherwise. */
+abstract class BuildEngine : DefaultTask() {
+    @get:Internal abstract val directory: DirectoryProperty
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val sources: ConfigurableFileCollection
+    @get:Input abstract val abis: SetProperty<String>
+    @get:Input abstract val minSdk: Property<Int>
+    @get:Input abstract val ndkVersion: Property<String>
+    @get:Internal abstract val ndk: DirectoryProperty
+    @get:OutputDirectory abstract val libraries: DirectoryProperty
+    @get:Inject abstract val processes: ExecOperations
+    @get:Inject abstract val fileSystem: FileSystemOperations
+
+    @TaskAction fun build() {
+        // Libraries of an ABI or a name that is no longer built would still end up in the app.
+        fileSystem.delete { delete(libraries) }
+        processes.exec {
+            workingDir(directory)
+            environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
+            commandLine("cargo", "ndk", "--platform", minSdk.get(), "--output-dir", libraries.get().asFile.path)
+            abis.get().sorted().forEach { args("--target", it) }
+            args("build", "--release", "--locked", "--package", "camapp-engine-android")
+        }
+    }
+}
+
+val buildEngine = tasks.register<BuildEngine>("buildEngine") {
+    directory = rootProject.layout.projectDirectory.dir("engine")
+    sources.from(fileTree(directory) { include("Cargo.*", "src/**", "android/Cargo.toml", "android/src/**") })
+    abis = android.defaultConfig.ndk.abiFilters
+    minSdk = android.defaultConfig.minSdk
+    ndkVersion = android.ndkVersion
+    ndk = androidComponents.sdkComponents.ndkDirectory
+}
+
+androidComponents.onVariants { variant ->
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(buildEngine, BuildEngine::libraries)
 }
 
 dependencies {

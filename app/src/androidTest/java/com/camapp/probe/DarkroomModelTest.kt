@@ -10,6 +10,7 @@ import android.provider.MediaStore.Images.Media
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.platform.app.InstrumentationRegistry
 import com.camapp.probe.render.ChartDng
+import com.camapp.probe.render.Tag
 import java.io.File
 import org.junit.After
 import org.junit.Assert.*
@@ -87,13 +88,19 @@ class DarkroomModelTest {
     }
 
     @Test fun explainsWhyAFileWasRefused() {
-        source.writeText("This is not a negative. ".repeat(100))
-        onMain { model.importDng(Uri.fromFile(source)) }
+        val refusals = mapOf(
+            "isn't a DNG" to "This is not a negative. ".repeat(100).toByteArray(),
+            "no ForwardMatrix1" to ChartDng.encode(orientation = 1) { remove(Tag.FORWARD_MATRIX_1) },
+        )
+        for ((reason, bytes) in refusals) {
+            source.writeBytes(bytes)
+            onMain { model.importDng(Uri.fromFile(source)) }
 
-        val notice = await { model.status as? Notice }
-        assertTrue(notice.failed)
-        assertTrue(notice.text, "isn't a DNG" in notice.text)
-        assertEquals(emptyList<File>(), originals.listFiles().orEmpty().toList())
+            val notice = await { model.status as? Notice }
+            assertTrue(notice.failed)
+            assertTrue(notice.text, reason in notice.text)
+            assertEquals(emptyList<File>(), originals.listFiles().orEmpty().toList())
+        }
     }
 
     // Results arrive on the main thread, so whatever follows a call in the same onMain block is

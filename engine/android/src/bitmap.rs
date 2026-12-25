@@ -1,0 +1,130 @@
+//! Writes pixels straight into an `android.graphics.Bitmap`.
+
+use std::ffi::{c_int, c_void};
+use std::{ptr, slice};
+
+use camapp_engine::neutral::Band;
+use jni_sys::{JNIEnv, jobject};
+
+use crate::java::{Failure, Java};
+
+const RGBA_8888: i32 = 1;
+const PIXEL_BYTES: usize = 4;
+
+/// `AndroidBitmapInfo` of the NDK's bitmap.h.
+#[repr(C)]
+#[derive(Default)]
+struct Info {
+    width: u32,
+    height: u32,
+    /// Bytes from one row to the next.
+    stride: u32,
+    format: i32,
+    flags: u32,
+}
+
+#[link(name = "jnigraphics")]
+unsafe extern "C" {
+    fn AndroidBitmap_getInfo(env: *mut JNIEnv, bitmap: jobject, info: *mut Info) -> c_int;
+    fn AndroidBitmap_lockPixels(
+        env: *mut JNIEnv,
+        bitmap: jobject,
+        address: *mut *mut c_void,
+    ) -> c_int;
+    fn AndroidBitmap_unlockPixels(env: *mut JNIEnv, bitmap: jobject) -> c_int;
+}
+
+pub struct Bitmap<'a> {
+    java: &'a Java,
+    object: jobject,
+    stride: usize,
+    /// Bytes from the first pixel to the end of the last.
+    length: usize,
+}
+
+impl<'a> Bitmap<'a> {
+    /// Fails unless the bitmap has this size, which isn't empty, and four bytes per pixel.
+    ///
+    /// # Safety
+    ///
+    /// `object` must be null or a reference to a bitmap, valid for as long as the result. Nothing
+    /// else may use the bitmap meanwhile.
+    pub unsafe fn new(
+        java: &'a Java,
+        object: jobject,
+        (width, height): (usize, usize),
+    ) -> Result<Self, Failure> {
+        const UNFIT: Failure = Failure::Misused(c"The bitmap doesn't fit the scan.");
+        if object.is_null() {
+            return Err(UNFIT);
+        }
+        let mut info = Info::default();
+        // SAFETY: the environment and the object are valid, and `info` has the layout of bitmap.h.
+        let result = unsafe { AndroidBitmap_getInfo(java.env, object, &mut info) };
+        let size = (info.width as usize, info.height as usize);
+        if result != 0 || info.format != RGBA_8888 || size != (width, height) {
+            return Err(UNFIT);
+        }
+        let stride = info.stride as usize;
+        // No slice may be longer than `isize::MAX`.
+        let length = width
+            .checked_mul(PIXEL_BYTES)
+            .filter(|&row| row > 0 && row <= stride)
+            .and_then(|row| stride.checked_mul(height.checked_sub(1)?)?.checked_add(row))
+            .filter(|&length| isize::try_from(length).is_ok());
+        let Some(length) = length else { return Err(UNFIT) };
+        Ok(Self { java, object, stride, length })
+    }
+
+    /// Copies a finished band to its place. The bitmap is only locked meanwhile, so no Java code
+    /// ever runs while it is.
+    pub fn place(&mut self, band: &Band) -> Result<(), Failure> {
+        let (java, stride) = (self.java, self.stride);
+        let mut locked = Locked::new(self)?;
+        let pixels = locked.pixels();
+        for (y, line) in (band.top..).zip(band.pixels.chunks_exact(band.width)) {
+            let at = y * stride + band.left * PIXEL_BYTES;
+            let line = line.as_flattened();
+            pixels[at..at + line.len()].copy_from_slice(line);
+        }
+        drop(locked);
+        // Unlocking tells Java that the pixels changed.
+        if java.has_thrown() { Err(Failure::Thrown) } else { Ok(()) }
+    }
+}
+
+/// A bitmap whose pixels stay where they are until this is dropped, even by a panic.
+/// Locks are counted, so holding the bitmap exclusively is what rules out a second one.
+struct Locked<'a, 'b> {
+    bitmap: &'a mut Bitmap<'b>,
+    address: *mut u8,
+}
+
+impl<'a, 'b> Locked<'a, 'b> {
+    fn new(bitmap: &'a mut Bitmap<'b>) -> Result<Self, Failure> {
+        const UNLOCKABLE: Failure = Failure::Misused(c"The bitmap can't be locked.");
+        let mut address = ptr::null_mut();
+        // SAFETY: the environment and the object are valid.
+        let result =
+            unsafe { AndroidBitmap_lockPixels(bitmap.java.env, bitmap.object, &mut address) };
+        if result != 0 {
+            return Err(UNLOCKABLE);
+        }
+        // From here on, whatever happens unlocks it.
+        let locked = Self { bitmap, address: address.cast() };
+        if address.is_null() { Err(UNLOCKABLE) } else { Ok(locked) }
+    }
+
+    fn pixels(&mut self) -> &mut [u8] {
+        // SAFETY: a locked bitmap has this many bytes from its first pixel to its last, all of them
+        // initialized. Nothing else uses them until this is dropped.
+        unsafe { slice::from_raw_parts_mut(self.address, self.bitmap.length) }
+    }
+}
+
+impl Drop for Locked<'_, '_> {
+    fn drop(&mut self) {
+        // SAFETY: the environment and the object are valid, and this balances the lock.
+        unsafe { AndroidBitmap_unlockPixels(self.bitmap.java.env, self.bitmap.object) };
+    }
+}

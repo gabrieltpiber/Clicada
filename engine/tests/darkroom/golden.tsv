@@ -1,0 +1,458 @@
+orientation 1, RGGB, II	45x67 ad569f21fac1ee86
+orientation 2, RGGB, II	45x67 40ef8723ee9bc183
+orientation 3, RGGB, II	45x67 6d133de09ceb6fa1
+orientation 4, RGGB, II	45x67 9febb4a6d3e2ad70
+orientation 5, RGGB, II	67x45 e4bf95e2ab72635e
+orientation 6, RGGB, II	67x45 4f09975f80add434
+orientation 7, RGGB, II	67x45 38af73d93a61a790
+orientation 8, RGGB, II	67x45 f83a32479213ca67
+orientation 1, GRBG, II	45x67 ebf201037a472779
+orientation 2, GRBG, II	45x67 74d2e660382fbfe7
+orientation 3, GRBG, II	45x67 b6d11686f20f87a8
+orientation 4, GRBG, II	45x67 c7481312133a1dbd
+orientation 5, GRBG, II	67x45 0fc8f9eedde1feb4
+orientation 6, GRBG, II	67x45 aa5ffc4f624b4e2a
+orientation 7, GRBG, II	67x45 f21d88be6b446d01
+orientation 8, GRBG, II	67x45 60cb456d118e4b65
+orientation 1, GBRG, II	45x67 d612ce874ebbd865
+orientation 2, GBRG, II	45x67 3c77072fd6dfd446
+orientation 3, GBRG, II	45x67 a30602eb2fdb6f69
+orientation 4, GBRG, II	45x67 582edcfb00a27bb7
+orientation 5, GBRG, II	67x45 1e2549c79d69dcf9
+orientation 6, GBRG, II	67x45 1464f2ea62ce59d5
+orientation 7, GBRG, II	67x45 e1f48ae17e50bee2
+orientation 8, GBRG, II	67x45 cb642b48e7e62482
+orientation 1, BGGR, II	45x67 972f57b2965f071f
+orientation 2, BGGR, II	45x67 0256886091fe74f5
+orientation 3, BGGR, II	45x67 d9865f917f663334
+orientation 4, BGGR, II	45x67 86df82a8f5a656c4
+orientation 5, BGGR, II	67x45 506f8ea488d29d09
+orientation 6, BGGR, II	67x45 e2317517ae23aad8
+orientation 7, BGGR, II	67x45 31b322c722f4ff6e
+orientation 8, BGGR, II	67x45 c85a7e3396c66f33
+orientation 1, RGGB, MM	45x67 a7bf6e871ea1b66b
+orientation 2, RGGB, MM	45x67 4140bf2c0206d962
+orientation 3, RGGB, MM	45x67 4b7f12024d4d5bb3
+orientation 4, RGGB, MM	45x67 bfc8d6a6de7c8cc0
+orientation 5, RGGB, MM	67x45 ba9b74e5f6c5b673
+orientation 6, RGGB, MM	67x45 fcb49aa8dcf994ff
+orientation 7, RGGB, MM	67x45 7d4fd71980ae34a9
+orientation 8, RGGB, MM	67x45 63334bc656ea840f
+orientation 1, GRBG, MM	45x67 c4c908b9cdf6ddb6
+orientation 2, GRBG, MM	45x67 aff3668bdb310817
+orientation 3, GRBG, MM	45x67 30d67ceb6e1a983c
+orientation 4, GRBG, MM	45x67 5702a1217ac74211
+orientation 5, GRBG, MM	67x45 fe518e5df4812f4f
+orientation 6, GRBG, MM	67x45 180f7bcc0646e406
+orientation 7, GRBG, MM	67x45 80acd62406f6f3cb
+orientation 8, GRBG, MM	67x45 10083335bb1f3617
+orientation 1, GBRG, MM	45x67 6137b706f4ad27ff
+orientation 2, GBRG, MM	45x67 a5214b835087609c
+orientation 3, GBRG, MM	45x67 00f6d1eb92b17fa0
+orientation 4, GBRG, MM	45x67 873bd9e28d9b3551
+orientation 5, GBRG, MM	67x45 04e54c0b597b1f8e
+orientation 6, GBRG, MM	67x45 43e8ccb6a45b0b02
+orientation 7, GBRG, MM	67x45 d7a04abb07ad5058
+orientation 8, GBRG, MM	67x45 2f8d6b120c860009
+orientation 1, BGGR, MM	45x67 29661cf27d37ce79
+orientation 2, BGGR, MM	45x67 1790d76784d9fc83
+orientation 3, BGGR, MM	45x67 eafd26389232d00b
+orientation 4, BGGR, MM	45x67 5e99b2116465f5e6
+orientation 5, BGGR, MM	67x45 16ceebe114a8f359
+orientation 6, BGGR, MM	67x45 20b52e2aaa367863
+orientation 7, BGGR, MM	67x45 884aedef0b0d108d
+orientation 8, BGGR, MM	67x45 64f53150747b94a0
+crop 0, orientation 1	53x77 dab03f6539835a6f
+crop 0, orientation 6	77x53 8e438c7e9ff8a8ff
+crop 1, orientation 1	1x1 662b1a8f450bd2a4
+crop 1, orientation 6	1x1 662b1a8f450bd2a4
+crop 2, orientation 1	1x1 20ae3a5fc9f4b9ac
+crop 2, orientation 6	1x1 20ae3a5fc9f4b9ac
+crop 3, orientation 1	1x77 5dcb54a9ccea975e
+crop 3, orientation 6	77x1 9ae441f4f38ad452
+crop 4, orientation 1	53x1 00d5468a43da6c9a
+crop 4, orientation 6	1x53 00d5468a43da6c9a
+crop 5, orientation 1	32x32 4bf5723dbd482417
+crop 5, orientation 6	32x32 93df6e82775e9c57
+crop 6, orientation 1	32x33 a9b76bd31c1cd08c
+crop 6, orientation 6	33x32 7ad2cbd932879570
+crop 7, orientation 1	20x42 e080fba893af39ed
+crop 7, orientation 6	42x20 c13f59d2e6fe445d
+crop 8, orientation 1	41x34 66a1fd3e39a28049
+crop 8, orientation 6	34x41 308f77ed6bff81b5
+area 0 0 83 61	83x61 25f848ba4ce7ed80
+area 0 1 83 61	83x60 91137aaf9b424f42
+area 1 0 82 60	81x60 016c79bea3228939
+area 5 9 7 11	2x2 f4394060324b33ec
+area 81 59 83 61	2x2 d6607508f5a1e855
+black one	67x45 9add007d8fb7e115
+black by row	67x45 e3ecfe05b40ba33d
+black by column	67x45 33738d2e3779a74f
+black in thirds	67x45 0e09228e6c622fc3
+black below zero	67x45 b0b065249d4a1854
+black just below white	67x45 e2c5411c263320e2
+white Some(67)	67x45 13cfb4badde07475
+white Some(1023)	67x45 0d085ebe7afd0ded
+white Some(65535)	67x45 0ee883dc9c245ad8
+white Some(2147483647)	67x45 0da58e7009538e68
+white None	67x45 0ee883dc9c245ad8
+gain map one gain	67x45 6dcf869b9b1b05b7
+gain map one row	67x45 31ea730b8b04b49b
+gain map one column	67x45 ff204927f9153b1c
+gain map finer than the sites	67x45 cd1c5e01e9955443
+gain map short of the edges	67x45 06b84eb23a4b6097
+gain map beyond the edges	67x45 983c40886dc960d2
+gain map tiny spacing	67x45 4fb8e05166606780
+gain map on some sites	67x45 4c5552f5558f842f
+gain map in a pitch past the edge	67x45 a0e4e78f16c4aca1
+gain map outside	67x45 5b2ccffbadc9296a
+gain map in turn	67x45 d40bd97b2d08744c
+gain map of the largest float	67x45 b2f00babd4346a84
+gain map all black	67x45 0da58e7009538e68
+gain map among optional corrections	67x45 bf21929a6a3e7e78
+one light 0	12x16 1bbfa13f3d712888
+one light 1	12x16 6939958cd7b1abf6
+one light 2	12x16 454e64cc428a55af
+one light 3	12x16 98e2122f6794483b
+one light 4	12x16 f88c4d4c1fee3e79
+one light 5	12x16 db207f76bd089e8f
+one light 6	12x16 2090a00082a5eb4f
+one light 7	12x16 87eaab010d18449d
+exposure -256/16	12x16 97f10fd16b920125
+exposure -219/16	12x16 97f10fd16b920125
+exposure -182/16	12x16 93b60f41646414ef
+exposure -145/16	12x16 96daa243b2cd5c95
+exposure -108/16	12x16 edb352f0ed761e60
+exposure -71/16	12x16 e7f20ed22f52c195
+exposure -34/16	12x16 8494925418de1f84
+exposure 3/16	12x16 750bcb254790affc
+exposure 40/16	12x16 266e582e73f2c665
+exposure 77/16	12x16 764f3b4b8db7f771
+exposure 114/16	12x16 764f3b4b8db7f771
+exposure 151/16	12x16 764f3b4b8db7f771
+exposure 188/16	12x16 764f3b4b8db7f771
+exposure 225/16	12x16 764f3b4b8db7f771
+two lights 0	12x16 5cf330b9fd370649
+two lights 1	12x16 17376a67280793c1
+two lights 2	12x16 21e554a6c9985b04
+two lights 3	12x16 541ff6d74d65c3cd
+two lights 4	12x16 352f5c2b9ee2f16d
+two lights 5	12x16 9a6a6b0661858b52
+two lights 6	12x16 4a2e64169de85fcd
+two lights 7	12x16 395bf8dd09dda160
+two lights 8	12x16 bea7987f998da502
+two lights 9	12x16 8fb779ed030f17a4
+two lights 10	12x16 7b768290b2bbba34
+two lights 11	12x16 39e85cc3390582fa
+two lights 12	12x16 b9d60a639c27be00
+two lights 13	12x16 07130636580b17cb
+two lights 14	12x16 0adefe9e6ac35d29
+two lights 15	12x16 c1251bc971dd1ff5
+two lights 16	12x16 dd44dbb26adde3f1
+two lights 17	12x16 aae2719b14b186b4
+two lights 18	12x16 ff0db00a4283aa97
+two lights 19	12x16 cd06803121be6c1f
+two lights 20	12x16 6fb15b45f7e11e8e
+two lights 21	12x16 2f949b09a1f961b1
+two lights 22	12x16 b2e87ed417ad4553
+two lights 23	12x16 af6fa593fcd61100
+two lights 24	12x16 a741b689381aae8b
+two lights 25	12x16 4d1699c8d46fc154
+two lights 26	12x16 bb05fa5d0a982bbc
+two lights 27	12x16 2d2cbb6b0220e024
+two lights 28	12x16 a900cd400f179d50
+two lights 29	12x16 4455499b2defd2c3
+two lights 30	12x16 701eeff93165a570
+two lights 31	12x16 467fb2816f0e01e8
+two lights 32	12x16 23472f20798a99ad
+two lights 33	12x16 361e26cd3fc2774b
+two lights 34	12x16 c0db96aa53f0fc25
+two lights 35	12x16 1c2cf5d51f5a59c7
+two lights 36	12x16 4de813d055419885
+two lights 37	12x16 8b193234aa91ada4
+two lights 38	12x16 0c0ab83f0b33a24c
+two lights 39	12x16 9e3d9059dee63a29
+two lights 40	12x16 f219927bb1c9b87c
+two lights 41	12x16 47c68673470edd59
+two lights 42	12x16 b75f0f9b031c0991
+two lights 43	12x16 652d5f8e7dbebc7b
+two lights 44	12x16 4b6d39e633b82b33
+two lights 45	12x16 88431e606cda3c8c
+two lights 46	12x16 8a17b0d8e4c400c8
+two lights 47	12x16 6dabf97c10226d8d
+two lights 48	12x16 fda460857d845fc0
+two lights 49	refused: CalibrationIlluminant1 and CalibrationIlluminant2 have the same colour temperature.
+two lights 50	refused: CalibrationIlluminant1 and CalibrationIlluminant2 have the same colour temperature.
+two lights 51	refused: CalibrationIlluminant1 and CalibrationIlluminant2 have the same colour temperature.
+two lights 52	12x16 d72c7150d98f02c2
+two lights 53	12x16 fe919700aa6edb33
+two lights 54	12x16 c338de390b183b4a
+two lights 55	12x16 5cb503d0c03c39e3
+two lights 56	12x16 50c4a20ebb60cbb5
+two lights 57	12x16 35011cd99e122425
+two lights 58	12x16 e2cdb2297925ce40
+two lights 59	12x16 f5183aa0f51502df
+two lights 60	12x16 7797cce4fd6f9175
+two lights 61	12x16 8bcbf4e73fe81092
+two lights 62	12x16 d1d4364daa5f44b3
+two lights 63	12x16 f54117b19f6a7ecf
+two lights 64	12x16 20020602d493233a
+two lights 65	12x16 0c51ed6a983892f6
+two lights 66	refused: CalibrationIlluminant1 and CalibrationIlluminant2 have the same colour temperature.
+two lights 67	12x16 adb5fb32b9234c37
+two lights 68	12x16 881b31b1d07d8860
+two lights 69	12x16 3d6860f59ede32fa
+two lights 70	12x16 d36ce8f39e28b97c
+two lights 71	12x16 94ba66aa499a4448
+two lights 72	12x16 744352033577dd36
+two lights 73	refused: CalibrationIlluminant1 and CalibrationIlluminant2 have the same colour temperature.
+two lights 74	12x16 e1b9b6df97f27326
+two lights 75	12x16 d3da88aa15fe4429
+two lights 76	12x16 99919178d1b13a94
+two lights 77	12x16 19b5238194944463
+two lights 78	refused: CalibrationIlluminant1 and CalibrationIlluminant2 have the same colour temperature.
+two lights 79	12x16 af83cb22953abe6d
+two lights 80	12x16 f3476968d0a7e6b2
+two lights 81	12x16 5a55c2adeb24bae4
+two lights 82	12x16 c7f736ff4f4ffc92
+two lights 83	12x16 91177a54adad82af
+two lights 84	12x16 afaa42316c26b7ec
+two lights 85	12x16 2b7e7f50a7e4367a
+two lights 86	12x16 396a0ba4bea0fbd8
+two lights 87	12x16 52eb68537997a23b
+two lights 88	12x16 7008b29cb37633e8
+two lights 89	12x16 61a2c30c3d3cd734
+two lights 90	12x16 7a562631b3c1c5d7
+two lights 91	12x16 0119f71995fdbb01
+two lights 92	12x16 3f314c9a1b249975
+two lights 93	12x16 8217ecba9415fbee
+two lights 94	12x16 f08082ea1ef6b4b1
+two lights 95	12x16 ee1518710327d8a0
+signatures alike	12x16 871dc401e6cb6b4c
+signatures alike up to the terminator	12x16 871dc401e6cb6b4c
+signatures different	12x16 86781255f02b1b80
+signatures missing its terminator	12x16 871dc401e6cb6b4c
+signatures unreadable	12x16 871dc401e6cb6b4c
+signatures cut inside a letter	12x16 871dc401e6cb6b4c
+1 rows per strip	30x40 5e4ca95e8204af27
+2 rows per strip	30x40 5e4ca95e8204af27
+6 rows per strip	30x40 5e4ca95e8204af27
+29 rows per strip	30x40 5e4ca95e8204af27
+30 rows per strip	30x40 5e4ca95e8204af27
+64 rows per strip	30x40 5e4ca95e8204af27
+one strip as the largest number	30x40 6c27e7c1029b7fa8
+no strip size	30x40 6c27e7c1029b7fa8
+sizes of other types	30x40 167157c373658208
+everything stated	30x40 6c27e7c1029b7fa8
+behind a preview	30x40 6c27e7c1029b7fa8
+behind a preview, MM	30x40 6c27e7c1029b7fa8
+full size	3044x4064 11f1886c4f33815f
+refusal 0, Compressed	refused: Compressed DNGs aren't supported.
+refusal 1, 16-bit	refused: Only DNGs with 16-bit integer samples are supported.
+refusal 2, 16-bit	refused: Only DNGs with 16-bit integer samples are supported.
+refusal 3, single plain mosaic	refused: Only DNGs with a single plain mosaic are supported.
+refusal 4, single plain mosaic	refused: Only DNGs with a single plain mosaic are supported.
+refusal 5, single plain mosaic	refused: Only DNGs with a single plain mosaic are supported.
+refusal 6, no Bayer mosaic	refused: The DNG has no Bayer mosaic. Embedded previews aren't used in its place.
+refusal 7, Bayer mosaics	refused: Only 2x2 red, green and blue Bayer mosaics are supported.
+refusal 8, Bayer mosaics	refused: Only 2x2 red, green and blue Bayer mosaics are supported.
+refusal 9, Bayer mosaics	refused: Only 2x2 red, green and blue Bayer mosaics are supported.
+refusal 10, Bayer mosaics	refused: Only 2x2 red, green and blue Bayer mosaics are supported.
+refusal 11, Bayer mosaics	refused: Only 2x2 red, green and blue Bayer mosaics are supported.
+refusal 12, LinearizationTable	refused: The DNG needs LinearizationTable, which isn't supported.
+refusal 13, BlackLevelDeltaH	refused: The DNG needs BlackLevelDeltaH, which isn't supported.
+refusal 14, BlackLevelDeltaV	refused: The DNG needs BlackLevelDeltaV, which isn't supported.
+refusal 15, beyond 2x2	refused: Black levels that repeat beyond 2x2 aren't supported.
+refusal 16, square pixels	refused: DNGs without square pixels aren't supported.
+refusal 17, Embedded previews	refused: The DNG has no Bayer mosaic. Embedded previews aren't used in its place.
+refusal 18, WhiteLevel isn't above BlackLevel	refused: WhiteLevel isn't above BlackLevel.
+refusal 19, Orientation	refused: Orientation is out of range.
+refusal 20, Orientation	refused: Orientation is out of range.
+refusal 21, 8193x6	refused: The mosaic is 8193x6. At most 8192 pixels a side and 16 megapixels are supported.
+refusal 22, 8000x2001	refused: The mosaic is 8000x2001. At most 8192 pixels a side and 16 megapixels are supported.
+refusal 23, 0x6	refused: The mosaic is 0x6. At most 8192 pixels a side and 16 megapixels are supported.
+refusal 24, ImageWidth	refused: ImageWidth is out of range.
+refusal 25, no ImageLength	refused: The DNG has no ImageLength.
+refusal 26, ActiveArea	refused: ActiveArea lies outside the mosaic.
+refusal 27, ActiveArea	refused: ActiveArea is smaller than 2x2 pixels.
+refusal 28, ActiveArea	refused: ActiveArea is smaller than 2x2 pixels.
+refusal 29, ActiveArea	refused: ActiveArea is smaller than 2x2 pixels.
+refusal 30, ActiveArea	refused: ActiveArea is out of range.
+refusal 31, ActiveArea	refused: ActiveArea is out of range.
+refusal 32, smaller than 2x2	refused: ActiveArea is smaller than 2x2 pixels.
+refusal 33, smaller than 2x2	refused: ActiveArea is smaller than 2x2 pixels.
+refusal 34, crop	refused: The default crop lies outside the active area.
+refusal 35, crop	refused: The default crop lies outside the active area.
+refusal 36, crop	refused: The default crop lies outside the active area.
+refusal 37, crop	refused: The default crop lies outside the active area.
+refusal 38, crop	refused: The default crop lies outside the active area.
+refusal 39, crop	refused: The default crop lies outside the active area.
+refusal 40, ImageWidth	refused: ImageWidth is out of range.
+refusal 41, ImageLength	refused: ImageLength is out of range.
+refusal 42, CFAPattern	refused: CFAPattern is out of range.
+refusal 43, BlackLevelRepeatDim	refused: BlackLevelRepeatDim is out of range.
+refusal 44, ImageWidth has an unexpected type	refused: ImageWidth has an unexpected type.
+refusal 45, SubIFDs	refused: SubIFDs is out of range.
+refusal 46, SubIFDs	refused: SubIFDs is out of range.
+refusal 47, SubIFDs	refused: SubIFDs is out of range.
+refusal 48, incomplete	refused: The DNG is incomplete.
+refusal 49, incomplete	refused: The DNG is incomplete.
+refusal 50, too many images	refused: The DNG holds too many images.
+refusal 51, too many images	refused: The DNG holds too many images.
+refusal 52, StripOffsets	refused: StripOffsets has 1 values instead of 3.
+refusal 53, Tiled DNGs	refused: The DNG has no StripOffsets. Tiled DNGs aren't supported.
+refusal 54, no StripByteCounts	refused: The DNG has no StripByteCounts.
+refusal 55, outside the file	refused: The DNG is incomplete: strip 2 lies outside the file.
+refusal 56, outside the file	refused: The DNG is incomplete: strip 1 lies outside the file.
+refusal 57, outside the file	refused: The DNG is incomplete: strip 1 lies outside the file.
+refusal 58, too short	refused: Strip 1 of the DNG is too short for its rows.
+refusal 59, RowsPerStrip	refused: RowsPerStrip is out of range.
+refusal 60, RowsPerStrip	refused: RowsPerStrip is out of range.
+refusal 61, RowsPerStrip	refused: RowsPerStrip is out of range.
+refusal 62, StripOffsets	refused: StripOffsets is out of range.
+refusal 63, StripOffsets	refused: StripOffsets is out of range.
+refusal 64, StripByteCounts	refused: StripByteCounts is out of range.
+refusal 65, StripByteCounts	refused: StripByteCounts is out of range.
+refusal 66, StripOffsets	refused: StripOffsets has 2147483647 values instead of 3.
+refusal 67, AsShotNeutral	refused: AsShotNeutral has 4294967295 values instead of 3.
+refusal 68, implausibly large	refused: The DNG holds an implausibly large tag.
+refusal 69, implausibly large	refused: The DNG holds an implausibly large tag.
+refusal 70, isn't a DNG	refused: This isn't a DNG file.
+refusal 71, WarpRectilinear in OpcodeList1	refused: The DNG needs WarpRectilinear in OpcodeList1, which isn't supported.
+refusal 72, WarpRectilinear in OpcodeList2	refused: The DNG needs WarpRectilinear in OpcodeList2, which isn't supported.
+refusal 73, WarpRectilinear2 in OpcodeList3	refused: The DNG needs WarpRectilinear2 in OpcodeList3, which isn't supported.
+refusal 74, correction 15	refused: The DNG needs correction 15 in OpcodeList3, which isn't supported.
+refusal 75, correction 0	refused: The DNG needs correction 0 in OpcodeList3, which isn't supported.
+refusal 76, correction -2147483648	refused: The DNG needs correction -2147483648 in OpcodeList3, which isn't supported.
+refusal 77, OpcodeList2 is damaged	refused: OpcodeList2 is damaged.
+refusal 78, OpcodeList2 is damaged	refused: OpcodeList2 is damaged.
+refusal 79, OpcodeList2 is damaged	refused: OpcodeList2 is damaged.
+refusal 80, OpcodeList2 is damaged	refused: OpcodeList2 is damaged.
+refusal 81, OpcodeList2 holds 65	refused: OpcodeList2 holds 65 corrections. At most 64 are supported.
+refusal 82, OpcodeList2 holds -1	refused: OpcodeList2 holds -1 corrections. At most 64 are supported.
+refusal 83, OpcodeList2 has an unexpected type	refused: OpcodeList2 has an unexpected type.
+refusal 84, GainMap is damaged	refused: A GainMap is damaged.
+refusal 85, grid	refused: A GainMap has a grid that isn't supported.
+refusal 86, grid	refused: A GainMap has a grid that isn't supported.
+refusal 87, grid	refused: A GainMap has a grid that isn't supported.
+refusal 88, grid	refused: A GainMap has a grid that isn't supported.
+refusal 89, grid	refused: A GainMap has a grid that isn't supported.
+refusal 90, grid	refused: A GainMap has a grid that isn't supported.
+refusal 91, area	refused: A GainMap covers an area that isn't supported.
+refusal 92, area	refused: A GainMap covers an area that isn't supported.
+refusal 93, area	refused: A GainMap covers an area that isn't supported.
+refusal 94, area	refused: A GainMap covers an area that isn't supported.
+refusal 95, gain that is out of range	refused: A GainMap has a gain that is out of range.
+refusal 96, gain that is out of range	refused: A GainMap has a gain that is out of range.
+refusal 97, GainMap in OpcodeList3	refused: The DNG needs GainMap in OpcodeList3, which isn't supported.
+refusal 98, AsShotNeutral	refused: The DNG has no AsShotNeutral, which its colour depends on.
+refusal 99, AsShotNeutral	refused: AsShotNeutral is out of range.
+refusal 100, AsShotNeutral	refused: AsShotNeutral has an undefined value.
+refusal 101, ForwardMatrix1	refused: The DNG has no ForwardMatrix1, which its colour depends on.
+refusal 102, ForwardMatrix1 has no white	refused: ForwardMatrix1 has no white point.
+refusal 103, ForwardMatrix1 has no white	refused: ForwardMatrix1 has no white point.
+refusal 104, ForwardMatrix1 has no white	refused: ForwardMatrix1 has no white point.
+refusal 105, white point	refused: Forward matrix has no white point
+refusal 106, CameraCalibration1	refused: The DNG needs a CameraCalibration1 that mixes channels, which isn't supported.
+refusal 107, CameraCalibration1	refused: CameraCalibration1 is out of range.
+refusal 108, CameraCalibration1	refused: CameraCalibration1 is out of range.
+refusal 109, CameraCalibration1	refused: CameraCalibration1 is out of range.
+refusal 110, CameraCalibration1	refused: CameraCalibration1 has an undefined value.
+refusal 111, AnalogBalance	refused: AnalogBalance is out of range.
+refusal 112, BaselineExposure	refused: BaselineExposure is out of range.
+refusal 113, BaselineExposure	refused: BaselineExposure is out of range.
+refusal 114, BaselineExposure	refused: BaselineExposure is out of range.
+refusal 115, BaselineExposure	refused: BaselineExposure has an undefined value.
+refusal 116, no CalibrationIlluminant1	refused: The DNG has no CalibrationIlluminant1.
+refusal 117, no CalibrationIlluminant2	refused: The DNG has no CalibrationIlluminant2.
+refusal 118, no ColorMatrix1	refused: The DNG has no ColorMatrix1, which its colour depends on.
+refusal 119, no ColorMatrix2	refused: The DNG has no ColorMatrix2, which its colour depends on.
+refusal 120, no ForwardMatrix1	refused: The DNG has no ForwardMatrix1, which its colour depends on.
+refusal 121, no ForwardMatrix2	refused: The DNG has no ForwardMatrix2, which its colour depends on.
+refusal 122, CalibrationIlluminant2 is light source 0	refused: CalibrationIlluminant2 is light source 0, which isn't supported.
+refusal 123, CalibrationIlluminant1 is light source 255	refused: CalibrationIlluminant1 is light source 255, which isn't supported.
+refusal 124, same colour temperature	refused: CalibrationIlluminant1 and CalibrationIlluminant2 have the same colour temperature.
+refusal 125, three lights	refused: The DNG has CalibrationIlluminant3. Colour calibrated for three lights isn't supported.
+refusal 126, three lights	refused: The DNG has ColorMatrix3. Colour calibrated for three lights isn't supported.
+refusal 127, three lights	refused: The DNG has ForwardMatrix3. Colour calibrated for three lights isn't supported.
+refusal 128, ForwardMatrix2 has no white	refused: ForwardMatrix2 has no white point.
+refusal 129, can't be inverted	refused: The DNG's colour matrices can't be inverted.
+refusal 130, can't be inverted	refused: The DNG's colour matrices can't be inverted.
+refusal 131, visible light	refused: AsShotNeutral and the DNG's colour matrices don't describe a visible light.
+refusal 132, CameraCalibration2	refused: CameraCalibration2 is out of range.
+refusal 133, CameraCalibration2	refused: The DNG needs a CameraCalibration2 that mixes channels, which isn't supported.
+refusal 134, AnalogBalance	refused: AnalogBalance is out of range.
+cut to 0 bytes	refused: The DNG is incomplete.
+cut to 1 bytes	refused: The DNG is incomplete.
+cut to 2 bytes	refused: The DNG is incomplete.
+cut to 7 bytes	refused: The DNG is incomplete.
+cut to 8 bytes	refused: The DNG is incomplete.
+cut to 9 bytes	refused: The DNG is incomplete.
+cut to 100 bytes	refused: The DNG is incomplete.
+cut to 8192 bytes	refused: The DNG is incomplete: strip 0 lies outside the file.
+cut to 8287 bytes	refused: The DNG is incomplete: strip 0 lies outside the file.
+a letter	refused: This isn't a DNG file.
+damaged 0	14 scans 67c508aad719fb14, 50 refusals e6cd0d3bec75350d
+damaged 1	8 scans 3dfdf16be0b7fc08, 56 refusals d615c0a5389ce141
+damaged 2	11 scans ea8c39fdaa0ef62a, 53 refusals f81df97c0f989156
+damaged 3	9 scans 7dd81159ad21b4fd, 55 refusals 9230ba87b16e0ba7
+damaged 4	12 scans 8fdde83c0e6de0eb, 52 refusals 2b4dc4fc62aded3c
+damaged 5	12 scans 249f1048354f8496, 52 refusals 509df432a96d5ee3
+damaged 6	11 scans bfa818ccfe0727cd, 53 refusals 21c7f5636951d1c9
+damaged 7	20 scans 5de1bade811b1dea, 44 refusals f5ca8845438d7f99
+damaged 8	15 scans 61f90cc1a0a6c12d, 49 refusals b4f0935b0e53d4a2
+damaged 9	13 scans 3efda56bbd4f198d, 51 refusals 358472af054fe12a
+damaged 10	17 scans 72f670093cf54481, 47 refusals b15d6ecdcb54921e
+damaged 11	6 scans 775c121878c195b2, 58 refusals a8c93d18dfa7a61f
+damaged 12	12 scans 34cac4aadc51af24, 52 refusals 1e329736d31a2c4f
+damaged 13	10 scans ed26bf27362a52e9, 54 refusals 9e8dc0b0ce70b556
+damaged 14	15 scans 522e4ddf5024b328, 49 refusals 485ec51960af7ef7
+damaged 15	14 scans a6291924305c1598, 50 refusals 4818cdb68e6f0d66
+damaged 16	10 scans 2e507bfe36def63c, 54 refusals ca4b1009fa39930d
+damaged 17	15 scans c3753a1094e5d90a, 49 refusals 4b7573500ffd02d6
+damaged 18	16 scans 3dd67b28324b6c19, 48 refusals f49fef04b87f779f
+damaged 19	12 scans 7852c6cf08c9baa4, 52 refusals f392be7f948227ba
+damaged 20	10 scans 60dbadb57b55d443, 54 refusals a1e903ae4612a1c7
+damaged 21	12 scans e98799c30054df3f, 52 refusals 30727b7b2d17577c
+damaged 22	15 scans fc2d9f6a49f0a4c5, 49 refusals 614affcbb6394ed9
+damaged 23	13 scans 9724fc0bfa9ad80a, 51 refusals 607d7d4d97639f86
+damaged 24	18 scans 959d6b475870d5f0, 46 refusals 37738e8c2d501755
+damaged 25	9 scans 61936baf01ec8f1f, 55 refusals 026ef2ec78609383
+damaged 26	21 scans b4bcf8cc7d0af042, 43 refusals 9a02793874e71686
+damaged 27	8 scans c8835f42d9c03d8e, 56 refusals 909b92380969beb9
+damaged 28	15 scans 3803a7ea765eb971, 49 refusals 1b61e2ebd804714d
+damaged 29	14 scans 8053a770a4b3fe0f, 50 refusals 185d7ea3e9bea34e
+damaged 30	15 scans d338f5692652b9de, 49 refusals e31de3f2ded0da16
+damaged 31	17 scans a3bbb6004acd34f0, 47 refusals 739a7e06f697252b
+damaged 32	16 scans eda6ee86e19f6652, 48 refusals b6f2fc3d9c68e536
+damaged 33	17 scans a6a05e23394e6785, 47 refusals 0d7c092d4187ee87
+damaged 34	14 scans aa1283edc30dbf74, 50 refusals 8d0a7218474b6ab1
+damaged 35	9 scans 0dd98751601f72fa, 55 refusals 45887650662bd6f6
+damaged 36	14 scans bb9d3d50ea99c095, 50 refusals 1bf758589f42ef15
+damaged 37	16 scans b912a30e771fa31b, 48 refusals 96ca04a36151a4f0
+damaged 38	11 scans 7bed12af38161567, 53 refusals a587183026419fc7
+damaged 39	12 scans 1481f1adf965ad55, 52 refusals 1d84ac5207a12c7e
+damaged 40	18 scans 5271c378ae2c8ccc, 46 refusals 1433096464449bea
+damaged 41	18 scans 081be4e132967ac5, 46 refusals b4533df08f222b17
+damaged 42	12 scans 152dcb1a903a8b38, 52 refusals 2239fc2ad1e73bdb
+damaged 43	14 scans aa4dd87d597320b8, 50 refusals 99474fff63d9ec01
+damaged 44	7 scans 2be880237ad47872, 57 refusals cad9f3a6a1911de1
+damaged 45	10 scans 471a2fa1c32b5ba7, 54 refusals 24bb0dd287c8c24f
+damaged 46	16 scans c18b02626cd82319, 48 refusals 10ed4f0a50bd9661
+damaged 47	13 scans 3b1c27f4cf355af7, 51 refusals b820dc00b2067742
+damaged 48	13 scans 0c1902eb3c0d321b, 51 refusals e743c05f4a99829b
+damaged 49	14 scans 9c6a5f3e8355e0ba, 50 refusals ba675f0047ac7e2a
+damaged 50	14 scans fd0b2bfbeae54ede, 50 refusals 493ad0054f1669f9
+damaged 51	15 scans 6539abfe9531b9af, 49 refusals 636049b618b64b89
+damaged 52	14 scans 110e4b0ddb3a7207, 50 refusals 500b2a4b7ac8bee3
+damaged 53	16 scans d14dcd9f37c6ea55, 48 refusals 7e6a5bdb63e13a6a
+damaged 54	19 scans 4fe5099c0d128e6e, 45 refusals a35292b6a8cf42f4
+damaged 55	18 scans 336a7c173c0acf07, 46 refusals ad45f7d5e437f762
+damaged 56	13 scans 0f00623067140163, 51 refusals 7aaebd51b35ddeef
+damaged 57	20 scans 634cbbe250d5e0ea, 44 refusals e3be4adaa9bcac21
+damaged 58	16 scans 0355be98482a26d7, 48 refusals 2955684397cc08c3
+damaged 59	17 scans 444760ab40e6cefa, 47 refusals 37d403f6026f1379
+damaged 60	14 scans d26f6adaf781d354, 50 refusals 3f23c9a88cf3f408
+damaged 61	18 scans 31a9d38ca8c012be, 46 refusals 464ef5aaff7ef451
+damaged 62	13 scans 59cce8fa8ab22840, 51 refusals bf9bc7c62024e956
+damaged 63	15 scans b51e61bacf263f36, 49 refusals 6aeb24f7d4b97a62
