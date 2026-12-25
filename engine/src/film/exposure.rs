@@ -83,6 +83,16 @@ impl LayerExposure {
         })
     }
 
+    /// The same exposure with a filter in front of the lens. Its rows say how much a layer takes of
+    /// the light that the red, the green and the blue one got before.
+    pub fn through(self, filter: &[f32; 9]) -> Self {
+        let to_layers = array::from_fn(|at| {
+            let (row, channel) = (at / 3 * 3, at % 3);
+            (0..3).map(|layer| filter[row + layer] * self.to_layers[layer * 3 + channel]).sum()
+        });
+        Self { to_layers, ..self }
+    }
+
     /// Exposes a row. `layers` takes the red, the green and then the blue layer. `missing` takes how
     /// surely light is missing from a pixel because it clipped, from 0 to 1. Only its colour is made
     /// up here. How strong it was is up to [`Lamps`](super::lamps::Lamps).
@@ -205,6 +215,7 @@ fn product(matrix: &[f64; 9], vector: &[f64; 3]) -> [f64; 3] {
 
 #[cfg(test)]
 pub mod tests {
+    use super::super::look::Look;
     use super::*;
 
     /// How strongly a camera's channels answer. In tungsten light green clips first in one and red
@@ -293,6 +304,49 @@ pub mod tests {
         layers.iter().for_each(|layer| assert!((layer - 2.0).abs() < 2e-3, "{layer}"));
         for stops in [8.1, -9.0, f32::NAN, f32::INFINITY] {
             assert!(LayerExposure::new(&camera(GREEN_FIRST), 0.0, stops).is_err());
+        }
+    }
+
+    #[test]
+    fn exposes_tungsten_as_without_a_filter() {
+        for camera in [camera(GREEN_FIRST), camera(RED_FIRST), overlapping_camera()] {
+            let exposure = LayerExposure::new(&camera, 0.5, 0.0).unwrap();
+            let to_layers = exposure.to_layers;
+            let filtered = exposure.through(&Look::Tungsten.treatment().filter);
+            assert_eq!(filtered.to_layers, to_layers);
+        }
+    }
+
+    /// Every channel adds to the light of black and white. If one took some away, neon of its colour
+    /// would turn black, and light could get darker by getting stronger.
+    #[test]
+    fn adds_up_every_channel_for_black_and_white() {
+        for camera in [camera(GREEN_FIRST), camera(RED_FIRST), overlapping_camera()] {
+            let exposure = LayerExposure::new(&camera, 0.0, 0.0).unwrap();
+            let exposure = exposure.through(&Look::Silver.treatment().filter);
+            let [red, green, blue] = [0, 3, 6].map(|row| &exposure.to_layers[row..row + 3]);
+            assert!(red == green && green == blue, "{:?}", exposure.to_layers);
+            assert!(red.iter().all(|&weight| weight > 0.0), "{red:?}");
+            // Balanced grey stays where it is.
+            let grey = f64::from(red.iter().sum::<f32>()) * GREY;
+            assert!((grey - 1.0).abs() < 1e-5, "{grey}");
+        }
+    }
+
+    /// A grey card, lit equally strongly to the eye. The balance for tungsten raises blue 2.4 stops
+    /// over red, so shares that seem to favour red can still make daylight the brighter one.
+    #[test]
+    fn sees_lamplight_brighter_than_equal_daylight_in_black_and_white() {
+        for camera in [camera(GREEN_FIRST), camera(RED_FIRST), overlapping_camera()] {
+            let exposure = LayerExposure::new(&camera, 0.0, 0.0).unwrap();
+            let exposure = exposure.through(&Look::Silver.treatment().filter);
+            let [lamplight, daylight] = [2400.0, 5500.0].map(|kelvin| {
+                let (layers, _) = expose(&exposure, sensed(&camera, &black_body_xyz(kelvin), 1.0));
+                layers[GREEN].log2()
+            });
+            assert!(lamplight > daylight + 0.03, "{lamplight} and {daylight}");
+            // Neither strays far from grey, or the light would change how a photo is exposed.
+            assert!(lamplight.abs().max(daylight.abs()) < 0.2, "{lamplight} and {daylight}");
         }
     }
 

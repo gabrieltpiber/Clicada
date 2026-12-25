@@ -14,9 +14,6 @@ use crate::error::{Result, collect, zeroed};
 /// The share of the light that reaches the film and ends up in the glow, in all layers together.
 const GLOWING: f64 = 0.02;
 
-/// How the glow divides between the layers. Red lies next to the base.
-const LAYERS: [f64; 3] = [1.0, 0.25, 0.05];
-
 /// Light turns back completely where it meets the base's far side at more than the critical angle.
 /// For a base 130 um thick with a refractive index of 1.48, it returns from here on.
 const INNER_RADIUS: f64 = 240.0;
@@ -54,8 +51,9 @@ pub struct Halation {
 }
 
 impl Halation {
-    /// `pitch` is the micrometres of film a pixel covers.
-    pub fn new(width: usize, height: usize, pitch: f64) -> Result<Self> {
+    /// `pitch` is the micrometres of film a pixel covers. `glow` says how the glow divides between
+    /// the layers. Only its proportions count.
+    pub fn new(width: usize, height: usize, pitch: f64, glow: [f64; 3]) -> Result<Self> {
         let cell = width.max(height).div_ceil(MAX_CELLS);
         let side = cell as f64 * pitch;
         // Gathering light in cells and drawing between them can carry it up to three cells further.
@@ -75,7 +73,7 @@ impl Halation {
         }
         let scale = 1.0 / (total * (cell * cell) as f64);
 
-        let layers: f64 = LAYERS.iter().sum();
+        let layers: f64 = glow.iter().sum();
         let mut halation = Self {
             width,
             height,
@@ -83,7 +81,7 @@ impl Halation {
             reach,
             weights: collect(weights.iter().map(|weight: &f64| (weight * scale) as f32))?,
             // Each layer holds a third of the light of a grey picture.
-            shares: LAYERS.map(|layer| (GLOWING * 3.0 * layer / layers) as f32),
+            shares: glow.map(|layer| (GLOWING * 3.0 * layer / layers) as f32),
             columns: 0,
             between: Vec::new(),
         };
@@ -287,5 +285,24 @@ impl Glow {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::look::Look;
+    use super::*;
+
+    /// A look says in which layers light glows, and not how much of it. What glows is missing from
+    /// the lamp or window it came from.
+    #[test]
+    fn takes_equally_little_light_for_the_glow_of_any_look() {
+        for look in [Look::Tungsten, Look::Midnight, Look::Silver] {
+            let halation = Halation::new(600, 400, 60.0, look.treatment().glow).unwrap();
+            let shares = halation.shares.map(f64::from);
+            let mean = shares.iter().sum::<f64>() / 3.0;
+            assert!((mean / GLOWING - 1.0).abs() < 1e-6, "{shares:?} in {look:?}");
+            assert!(shares.iter().all(|&share| share < 0.05), "{shares:?} in {look:?}");
+        }
     }
 }
