@@ -7,8 +7,8 @@
 //! 3. [`exposure`] turns camera colour into the light each layer takes. (5, 6)
 //! 4. [`spread`] carries light from place to place: lamps, scatter and halation. (7)
 //! 5. [`latent`] writes the result down in codes. (8)
-//! 6. A [`Develop`]er turns the codes into dye. The grain kernel belongs here; [`Average`] stands
-//!    in for it without grain. (9)
+//! 6. A [`Develop`]er turns the codes into dye: the [grain](crate::grain) kernel, or [`Average`]
+//!    to do without grain. (9)
 //! 7. [`Print`] scans the dye. (10)
 //!
 //! Only a window of rows is held at a time. Every pixel depends on the photo and the settings
@@ -16,15 +16,14 @@
 
 mod average;
 mod exposure;
+mod grain;
 mod halation;
 mod lamps;
 mod latent;
-mod math;
 mod print;
 mod rows;
 mod scatter;
 mod spread;
-pub mod stock;
 mod workers;
 
 use std::result;
@@ -36,7 +35,10 @@ pub use print::Print;
 
 use crate::demosaic::{Colors, Demosaic};
 use crate::dng::{Area, Dng, Source};
-use crate::error::{Error, Result, zeroed};
+use crate::error::{Error, Result, ensure, zeroed};
+pub use crate::grain::CLEAR;
+use crate::grain::Grain;
+use crate::stock::Stock;
 use crate::upright::Upright;
 pub use crate::upright::{Band, Pixel};
 use exposure::LayerExposure;
@@ -44,14 +46,16 @@ use rows::Run;
 use spread::{Optics, Scratch, Spread};
 use workers::share;
 
-/// The sum a developer gives a pixel without any dye: 256 samples of 22-bit one.
-pub const CLEAR: u32 = 1 << 30;
-
 /// No sample counts as further below black than this, where white is 1. A sensor reads zero about
 /// 0.07 under its black level, and its lens takes a few times that at most. The gain maps of a damaged
 /// file can multiply noise by anything, and interpolation would turn the pixels around such a sample
 /// black, white or any colour.
 const DARKEST: f32 = -0.5;
+
+/// The least pixels on the long side of a photo with grain. The film is always 36 mm long, so the
+/// fewer pixels, the more crystals in each. A tiny photo would take minutes between two checks for
+/// cancellation.
+const MIN_GRAIN_SIDE: usize = 1000;
 
 /// Turns exposure into dye.
 ///
@@ -59,9 +63,13 @@ const DARKEST: f32 = -0.5;
 /// the pixel's place in the frame and on the codes within its [margin](Self::margin), but not on
 /// which area it was asked for.
 pub trait Develop {
-    /// How far outside an area, in pixels, light can leave dye inside it. Any number will do, as
-    /// the frame ends somewhere.
-    fn margin(&self) -> usize;
+    /// How far outside an area of `frame`, in pixels, light can leave dye inside it. Any number will
+    /// do, as the frame ends somewhere.
+    ///
+    /// # Panics
+    ///
+    /// If the developer was made for another frame.
+    fn margin(&self, frame: Area) -> usize;
 
     /// Develops `area` and writes how much light each pixel lets through in the red, green and blue
     /// layer into `sums`, row by row. [`CLEAR`] is all of it.
@@ -113,6 +121,18 @@ impl<S: Source> Film<S> {
         Area { left: 0, top: 0, ..self.dng.crop }
     }
 
+    /// The crystals of this photo on `stock`, to be handed to a [`Developer`](crate::grain::Developer).
+    /// The same seed always gives the same ones. Refuses tiny photos.
+    pub fn grain(&self, stock: &Stock, seed: u64) -> Result<Grain> {
+        let Area { width, height, .. } = self.dng.crop;
+        ensure!(
+            width.max(height) >= MIN_GRAIN_SIDE,
+            "The photo is {width}x{height}. Film grain needs {MIN_GRAIN_SIDE} pixels on the long side."
+        );
+        // The reader refuses frames too large for this.
+        Grain::new(stock, seed, width as u32, height as u32)
+    }
+
     /// The width and height of the upright scan of `area`.
     pub fn size(&self, area: Area) -> (usize, usize) {
         self.upright(area).size()
@@ -130,7 +150,8 @@ impl<S: Source> Film<S> {
     ///
     /// # Panics
     ///
-    /// If the area is empty or leaves the frame, or there are no rows in a band or no threads.
+    /// If the area is empty or leaves the frame, there are no rows in a band or no threads, or the
+    /// developer was made for another frame.
     pub fn develop<E: From<Error>>(
         &mut self,
         cut: &Cut,
@@ -161,7 +182,7 @@ impl<S: Source> Film<S> {
         }
 
         // More would not reach any further, and could overflow.
-        let margin = developer.margin().min(frame.width.max(frame.height));
+        let margin = developer.margin(frame).min(frame.width.max(frame.height));
         let with_margin = |area: Area| {
             let (left, top) = (area.left.saturating_sub(margin), area.top.saturating_sub(margin));
             let right = (area.left + area.width + margin).min(frame.width);

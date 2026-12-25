@@ -5,8 +5,9 @@
 //! lamps are small, while a blown window or sky fills its surroundings and gets nothing added.
 //!
 //! Two things are kept apart. Whether a pixel counts towards an area only takes that light may be
-//! missing from it at all. How much it is given grows with how sure that is, up to a limit. As
-//! neither ever shrinks when a sample rises, a brighter lamp is never given less.
+//! missing from it at all. How much it is given grows with how sure that is, up to a limit. So a lamp
+//! alone in the dark, or an evenly lit area, never gets darker by getting stronger. A lamp does lose
+//! what it was given once more than a little of its surroundings blows out as well.
 
 use super::rows::{Ring, mirror};
 use crate::error::{Result, zeroed};
@@ -67,7 +68,8 @@ impl Lamps {
     /// Adds the light missing from row `y`, whose layers follow each other in `layers`. Calls
     /// `record` with the column and gain of each pixel that may miss some.
     ///
-    /// All layers of a pixel gain alike, which keeps a lamp's colour. A channel that did not clip
+    /// All layers of a pixel gain alike, which keeps a lamp's colour. Only one below zero stays as it
+    /// is, since that is noise or light too pure for film, and not light to be made stronger. A channel that did not clip
     /// has to rise with the others: it could tell a white light just past clipping from a coloured
     /// one far past it only if the lamp's colour were known.
     ///
@@ -86,7 +88,11 @@ impl Lamps {
             if missing > 0.0 {
                 let lamp = (1.0 - around as f32 / area / AREA_SHARE).max(0.0);
                 let gain = 1.0 + (MAX_GAIN - 1.0) * missing * lamp;
-                layers.iter_mut().skip(x).step_by(self.width).for_each(|light| *light *= gain);
+                layers
+                    .iter_mut()
+                    .skip(x)
+                    .step_by(self.width)
+                    .for_each(|light| *light = light.max(*light * gain));
                 record(x, gain);
             }
             let x = x as isize;
@@ -280,6 +286,8 @@ mod tests {
         assert!(gain > 3.0 && gain < 4.5, "{gain}");
         assert_eq!(lamp, [20.0 * gain, 10.0 * gain, 6.0 * gain]);
         assert_eq!(lit(0.0, [20.0, 10.0, 6.0]).0, [20.0, 10.0, 6.0]);
+        let (lamp, gain) = lit(1.0, [20.0, 10.0, -0.1]);
+        assert_eq!(lamp, [20.0 * gain, 10.0 * gain, -0.1]);
     }
 
     /// Counts the surroundings of every pixel from scratch.

@@ -14,8 +14,8 @@
 use std::time::{Duration, Instant};
 
 use camapp_engine::Error;
-use camapp_engine::grain::stock::{Emulsion, N500T, SLABS};
 use camapp_engine::grain::{Developer, Grain, Latent, Layer, Region};
+use camapp_engine::stock::{Emulsion, N500T, SLABS};
 use cpu_time::ProcessTime;
 
 const WIDTH: u32 = 4000;

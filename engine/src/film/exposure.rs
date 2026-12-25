@@ -2,10 +2,10 @@
 
 use std::array;
 
-use super::math::exp;
 use crate::demosaic::Colors;
 use crate::dng::{BLUE, CameraColor, GREEN, RED, black_body_xyz};
 use crate::error::{Result, ensure};
+use crate::math::exp;
 
 /// The light in which this film sees grey as grey. The camera's own white balance is never used.
 const BALANCE_KELVIN: f64 = 3200.0;

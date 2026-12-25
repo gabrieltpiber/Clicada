@@ -8,11 +8,9 @@
 
 mod block;
 mod film;
-mod math;
 mod philox;
 #[cfg(test)]
 mod reference;
-pub mod stock;
 mod tables;
 
 use std::sync::Mutex;
@@ -21,10 +19,11 @@ use std::thread;
 
 use crate::dng::MAX_SIDE;
 use crate::error::Result;
+use crate::stock::{self, CrystalClass, SLABS, Stock};
 use block::Block;
+pub(crate) use film::FILM_LENGTH;
 pub use film::Region;
 use film::{CELL, SAMPLES, Scale};
-use stock::{CrystalClass, SLABS, Stock};
 use tables::{Counts, Development, Stamps, Transmittance};
 
 /// A colour layer of the film. The discriminant is part of every crystal's identity.
@@ -137,6 +136,11 @@ impl Grain {
         let bottom = (region.y + region.height + reach).min(self.frame.height);
         Region { x, y, width: right - x, height: bottom - y }
     }
+
+    /// How far a window reaches past its region at most, in pixels.
+    fn reach(&self) -> u32 {
+        self.layers.iter().map(LayerTables::reach).max().unwrap_or(0)
+    }
 }
 
 impl LayerTables {
@@ -167,6 +171,16 @@ impl<'a> Developer<'a> {
             blocks.push(Block::new(grain)?);
         }
         Ok(Self { grain, blocks })
+    }
+
+    /// The frame that the crystals lie on.
+    pub fn frame(&self) -> Region {
+        self.grain.frame
+    }
+
+    /// How far outside a region the latent can be needed to develop it, in pixels.
+    pub fn reach(&self) -> u32 {
+        self.grain.reach()
     }
 
     /// Develops `region` of one layer and writes each pixel's transmittance, summed over its
@@ -263,7 +277,7 @@ fn blocks_of(region: Region) -> impl Iterator<Item = Region> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stock::N500T;
+    use crate::stock::N500T;
 
     const LAYERS: [Layer; 3] = [Layer::Red, Layer::Green, Layer::Blue];
 

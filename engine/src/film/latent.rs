@@ -1,7 +1,7 @@
 //! The latent: how much light each layer took, in the codes every developer reads.
 
-use super::math::log2;
 use crate::dng::Area;
+use crate::math::log2;
 
 /// Codes per stop.
 pub const STEPS: f64 = 2048.0;
