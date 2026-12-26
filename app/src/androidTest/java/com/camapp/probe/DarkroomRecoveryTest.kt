@@ -421,6 +421,22 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         }
     }
 
+    /** The queue itself only notices on a restart. */
+    @Test fun aPhotoWhoseOriginalGetsLostWhileItIsOpenSaysSo() {
+        val entry = developed()
+        onMain { model.open(entry) }
+        val scan = await { model.frame?.scan as? Scan.Ready }
+        assertTrue(entry.original.delete())
+        onMain { model.choose(Look.Silver) }
+        val failure = await { model.frame?.scan as? Scan.Failed }
+        assertTrue(failure.reason, failure.originalMissing && "no longer on this phone" in failure.reason)
+        assertEquals(1, renders.get())
+        onMain {
+            model.choose(Look.Daylight)
+            assertSame(scan, model.frame?.scan)
+        }
+    }
+
     @Test fun reopensAPhotoWithoutItsOriginalAfterProcessDeath() {
         val saved = SavedStateHandle()
         model = darkroom(saved)

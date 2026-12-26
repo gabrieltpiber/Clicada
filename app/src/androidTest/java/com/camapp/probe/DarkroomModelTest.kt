@@ -151,7 +151,7 @@ class DarkroomModelTest {
             model.choose(Look.Neutral)
             model.choose(Look.Silver)
             // Until Silver is ready, what is on screen still says that it is Daylight.
-            assertEquals(Scan.Developing, model.frame?.scan)
+            assertTrue(model.frame?.scan is Scan.Developing)
             assertEquals(Recipe(Look.Silver), model.frame?.recipe)
             assertEquals(Recipe(Look.Daylight), model.frame?.finished?.recipe)
         }
@@ -340,7 +340,7 @@ class DarkroomModelTest {
         awaitScan(Recipe(Look.Neutral))
         onMain {
             model.compare()
-            assertEquals(Scan.Developing, model.frame?.scan)
+            assertTrue(model.frame?.scan is Scan.Developing)
         }
         awaitScan(Recipe(Look.Silver))
     }
@@ -384,7 +384,7 @@ class DarkroomModelTest {
         onMain {
             model.compare()
             val developing = model.frame
-            assertEquals(Scan.Developing, developing?.scan)
+            assertTrue(developing?.scan is Scan.Developing)
             model.choose(Look.Neutral)
             assertFalse(model.comparing)
             assertSame(developing, model.frame)
@@ -440,7 +440,7 @@ class DarkroomModelTest {
             val recipes = mutableSetOf<Recipe?>()
             Snapshot.observe(writeObserver = { recipes += model.frame?.recipe }) { change() }
             assertEquals(setOf(Recipe(Look.Neutral), changed), recipes)
-            assertEquals(Scan.Developing, model.frame?.scan)
+            assertTrue(model.frame?.scan is Scan.Developing)
             assertFalse(model.comparing)
         }
     }
@@ -584,7 +584,7 @@ class DarkroomModelTest {
         // Trying the same again is allowed, and refused again.
         onMain {
             model.develop(negative, model.frame!!.recipe)
-            assertEquals(Scan.Developing, model.frame?.scan)
+            assertTrue(model.frame?.scan is Scan.Developing)
         }
         await { model.frame?.scan as? Scan.Failed }
 
@@ -612,8 +612,7 @@ class DarkroomModelTest {
     }
 
     @Test fun fallsBackToNeutralWhenAPhotoCannotGoOnFilm() {
-        File(originals, "no film.dng").writeBytes(ChartDng.encode(orientation = 1) { remove(Tag.COLOR_MATRIX_1) })
-        val negative = model.negatives.find("no film.dng")!!
+        val negative = register("no film.dng", ChartDng.encode(orientation = 1) { remove(Tag.COLOR_MATRIX_1) })
         onMain { model.develop(negative) }
         val failure = await { model.frame?.scan as? Scan.Failed }
         assertTrue(failure.reason, "ColorMatrix1" in failure.reason)
@@ -820,9 +819,9 @@ class DarkroomModelTest {
     }
 
     @Test fun aRenderThatFailsAfterItsFrameClosedDoesNotReopenIt() {
-        val broken = File(originals, "broken.dng").apply { writeText("This is not a negative.") }
+        val broken = register("broken.dng", "This is not a negative.".toByteArray())
         onMain {
-            model.develop(model.negatives.find(broken.name)!!, Recipe())
+            model.develop(broken, Recipe())
             SystemClock.sleep(300) // Long enough to fail, with the result waiting for this thread.
             model.closeFrame()
         }
@@ -899,6 +898,13 @@ class DarkroomModelTest {
         onMain { model.importDng(Uri.fromFile(source)) }
         assertSucceeded()
         return (model.negatives.list() - before).single()
+    }
+
+    /** Puts a file on the roll as it is. An import would check it first. */
+    private fun register(name: String, bytes: ByteArray): Negatives.Negative {
+        val file = File(originals, name).apply { writeBytes(bytes) }
+        runBlocking { queue.ensureRegistered(file) }
+        return model.negatives.find(name)!!
     }
 
     private fun assertSucceeded() {

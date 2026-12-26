@@ -8,14 +8,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.SavedStateHandle
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.Region
-import java.io.File
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private const val TARGET = "loupe"
 
@@ -61,9 +56,8 @@ private fun fieldLabel(mode: InspectionMode, comparing: Boolean) = when {
 }
 
 /**
- * The microscope of the darkroom. It takes a part of the open [frame] through the engine again, on the
- * same [lane] as every other render and one request at a time. A new request drops the last one. The
- * original is borrowed from the [desk] meanwhile, so that a deletion waits.
+ * The microscope of the darkroom. It takes a part of the open [frame] through the engine again, with the
+ * same [renderer] as the whole and one request at a time. A new request drops the last one.
  *
  * Its place outlives the process in [saved]. Call everything on the main thread, which is also where
  * [scope] has to be.
@@ -71,8 +65,7 @@ private fun fieldLabel(mode: InspectionMode, comparing: Boolean) = when {
 internal class GrainInspector(
     private val saved: SavedStateHandle,
     private val scope: CoroutineScope,
-    private val lane: CoroutineDispatcher,
-    private val desk: QueueDesk,
+    private val renderer: EditorRenderer,
     private val render: RenderPart,
     private val frame: () -> Frame?,
 ) {
@@ -175,42 +168,26 @@ internal class GrainInspector(
             show(Inspection.Outcome.Waiting)
             // Until the photo itself is developed, the lane is taken. Then this is called again, as it is
             // after a pause.
-            if (onHold || frame.scan == Scan.Developing) return
+            if (onHold || frame.scan is Scan.Developing) return
             job = scope.launch {
-                desk.checkResources()
-                val outcome = try {
-                    val image = develop(frame.negative.file, recipe, loupe.region)
-                    ensureActive()
-                    if (image == null) {
-                        unavailable(mode, "The original is no longer on this phone.")
-                    } else {
-                        val field = Field(recipe, loupe.region, fieldLabel(mode, neutral), image)
+                val rendered = renderer.render(
+                    frame.negative.file,
+                    make = { original, pace ->
+                        render(original, recipe, loupe.region, pace::checkActive, pace.threads, pace::onProgress)
+                            .asImageBitmap()
+                    },
+                )
+                val outcome = when (rendered) {
+                    is Rendered.Finished -> {
+                        val field = Field(recipe, loupe.region, fieldLabel(mode, neutral), rendered.result)
                         fields = (listOf(field) + fields).take(KEPT_FIELDS)
                         Inspection.Outcome.Ready
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: IllegalArgumentException) { // The engine words these for people.
-                    unavailable(mode, e.message ?: "It can't be developed like this any more.")
-                } catch (e: TooWarmException) {
-                    failed(e.reason)
-                } catch (_: Exception) {
-                    failed("The file couldn't be read.")
-                } catch (_: OutOfMemoryError) {
-                    failed("There isn't enough free memory. Close other apps and try again.")
+                    is RenderFailure.Retryable -> failed(rendered.reason)
+                    is RenderFailure.Unavailable, is RenderFailure.MissingOriginal -> unavailable(mode, rendered.reason)
                 }
-                // A render that fails after being cancelled throws its own error, not a cancellation.
-                ensureActive()
                 show(outcome)
             }
-        }
-    }
-
-    /** Returns null if the original is gone. */
-    private suspend fun develop(original: File, recipe: Recipe, region: Region): ImageBitmap? = withContext(lane) {
-        desk.withOriginal(original) {
-            val pace = EditorPace(desk.resources, ensureActive = { ensureActive() })
-            render(it, recipe, region, pace::checkActive, pace.threads, pace::onProgress).asImageBitmap()
         }
     }
 }

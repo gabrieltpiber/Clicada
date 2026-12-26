@@ -74,7 +74,7 @@ internal class ReplacementTest : QueuedDarkroom() {
         awaitFailure()
         onMain {
             model.develop(negative, model.frame!!.recipe)
-            assertEquals(Scan.Developing, model.frame?.scan)
+            assertTrue(model.frame?.scan is Scan.Developing)
             assertNull(model.replacement)
         }
         awaitFailure()

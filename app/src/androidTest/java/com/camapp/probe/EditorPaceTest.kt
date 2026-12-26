@@ -13,6 +13,9 @@ import org.junit.Test
 
 /** How an open photo minds the heat of the phone, and says how far it is. */
 internal class EditorPaceTest : QueuedDarkroom() {
+    /** What the open photo says of its render. */
+    private val progress get() = (model.frame?.scan as? Scan.Developing)?.progress
+
     @Test fun anOpenPhotoGetsMoreThreadsThanTheQueueUnlessThePhoneIsWarm() {
         openDeveloped()
         onMain { model.choose(Look.Silver) }
@@ -55,13 +58,13 @@ internal class EditorPaceTest : QueuedDarkroom() {
         stuck = entry.original
         onMain { model.setGrain(true) }
         await { paces.getOrNull(1) }.onProgress(1, 4)
-        await { model.progress }
+        await { progress }
         onMain {
             phone.thermalStatus = THERMAL_STATUS_SEVERE
             model.onMemoryPressure()
         }
         assertTooWarm()
-        assertNull(onMain { model.progress })
+        assertNull(onMain { progress })
 
         stuck = null
         coolDown()
@@ -75,16 +78,17 @@ internal class EditorPaceTest : QueuedDarkroom() {
         onMain { model.setGrain(true) }
         val stopped = await { paces.getOrNull(1) }
         stopped.onProgress(1, 4)
-        await { model.progress }
+        await { progress }
         onMain {
             model.setVisible(false)
-            assertNull(model.progress)
+            assertNull(progress)
         }
         stuck = null
         stopped.onProgress(2, 4)
         SystemClock.sleep(300) // Long enough to be done, if it was going to.
-        assertEquals(Recipe(grain = true) to Scan.Developing, onMain { model.frame!!.run { recipe to scan } })
-        assertNull(onMain { model.progress })
+        assertEquals(Recipe(grain = true), onMain { model.frame?.recipe })
+        assertTrue(onMain { model.frame?.scan is Scan.Developing })
+        assertNull(onMain { progress })
         assertEquals(2, renders.get())
 
         show()
@@ -113,16 +117,16 @@ internal class EditorPaceTest : QueuedDarkroom() {
         stuck = entry.original
         onMain {
             model.setGrain(true)
-            assertNull(model.progress)
+            assertNull(progress)
         }
         val grain = await { paces.getOrNull(1) }
         for (done in 1..3) {
             grain.onProgress(done, 4)
-            assertEquals(RenderProgressState(done, 4), await { model.progress?.takeIf { it.done == done } })
+            assertEquals(RenderProgressState(done, 4), await { progress?.takeIf { it.done == done } })
         }
         stuck = null
         awaitScan(Recipe(grain = true))
-        assertNull(onMain { model.progress })
+        assertNull(onMain { progress })
     }
 
     @Test fun aRenderThatWasDroppedNoLongerSaysHowFarItIs() {
@@ -131,25 +135,25 @@ internal class EditorPaceTest : QueuedDarkroom() {
         onMain { model.setGrain(true) }
         val dropped = await { paces.getOrNull(1) }
         dropped.onProgress(1, 4)
-        await { model.progress }
+        await { progress }
         onMain {
             model.choose(Look.Silver)
-            assertNull(model.progress)
+            assertNull(progress)
         }
         val next = await { paces.getOrNull(2) }
         dropped.onProgress(2, 4)
         instrumentation.waitForIdleSync()
-        assertNull(onMain { model.progress })
+        assertNull(onMain { progress })
 
         next.onProgress(1, 2)
-        assertEquals(RenderProgressState(1, 2), await { model.progress })
+        assertEquals(RenderProgressState(1, 2), await { progress })
         onMain {
             model.closeFrame()
-            assertNull(model.progress)
+            assertNull(progress)
         }
         next.onProgress(2, 2)
         instrumentation.waitForIdleSync()
-        assertNull(onMain { model.progress })
+        assertNull(onMain { progress })
     }
 
     @Test fun aRenderThatFailsNoLongerSaysHowFarItIs() {
@@ -158,10 +162,10 @@ internal class EditorPaceTest : QueuedDarkroom() {
         failure = IOException()
         onMain { model.setGrain(true) }
         await { paces.getOrNull(1) }.onProgress(1, 4)
-        await { model.progress }
+        await { progress }
         stuck = null
         assertEquals("The file couldn't be read.", awaitFailure().reason)
-        assertNull(onMain { model.progress })
+        assertNull(onMain { progress })
     }
 
     /** Opens a photo with the scan that the queue has made of it, which was the first render. */

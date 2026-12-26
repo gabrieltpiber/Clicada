@@ -1,15 +1,12 @@
 package com.camapp.probe
 
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
-import android.util.Size
 import androidx.compose.ui.graphics.asImageBitmap
+import com.camapp.probe.image.decodeScaledJpeg
 import com.camapp.probe.render.NeutralRenderer
 import com.camapp.probe.render.Region
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.ByteBuffer
-import kotlin.math.roundToInt
 
 private const val PREVIEW_EDGE = 2048f
 internal const val JPEG_QUALITY = 95
@@ -63,14 +60,6 @@ internal fun renderRegion(
 
 /** Previews the very [jpeg] that Gallery would get. */
 internal fun decodeScan(recipe: Recipe, jpeg: ByteArray): Scan.Ready {
-    var full = Size(0, 0)
-    val preview = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(jpeg))) { decoder, info, _ ->
-        full = info.size
-        val shrink = minOf(1f, PREVIEW_EDGE / maxOf(full.width, full.height))
-        decoder.setTargetSize(
-            (full.width * shrink).roundToInt().coerceAtLeast(1),
-            (full.height * shrink).roundToInt().coerceAtLeast(1),
-        )
-    }
+    val (full, preview) = decodeScaledJpeg(jpeg, PREVIEW_EDGE)
     return Scan.Ready(recipe, preview.asImageBitmap(), full.width, full.height, jpeg)
 }

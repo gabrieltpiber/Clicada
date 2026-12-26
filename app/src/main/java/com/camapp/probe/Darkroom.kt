@@ -72,11 +72,11 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
     Workbench(title, model::closeFrame,
         content = { modifier ->
             Box(modifier.background(Color.Black), Alignment.Center) {
-                ScanView(frame, model.progress, missing, zoom) { model.develop(negative, it) }
+                ScanView(frame, missing, zoom) { model.develop(negative, it) }
             }
         },
         caption = {
-            PhotoCaption(frame, model.progress, model.compared, if (missing) null else model::compare, zoom)
+            PhotoCaption(frame, model.compared, if (missing) null else model::compare, zoom)
         },
         controls = {
             // Stays enabled where a closer look isn't possible, as choosing one explains why.
@@ -109,20 +109,15 @@ private fun ReplaceDialog(old: Look, new: Look, dismiss: () -> Unit, replace: ()
 
 /** The photo to look at can come from an earlier recipe, and then [PhotoCaption] says so. */
 @Composable
-private fun ScanView(
-    frame: Frame,
-    progress: RenderProgressState?,
-    missing: Boolean,
-    zoom: Zoom,
-    develop: (Recipe) -> Unit,
-) {
+private fun ScanView(frame: Frame, missing: Boolean, zoom: Zoom, develop: (Recipe) -> Unit) {
     val recipe = frame.recipe
     val shown = frame.shown
     val scan = frame.scan
     if (scan is Scan.Failed && missing) {
         Message("Original unavailable", "It is no longer on this phone, so this photo can't be developed.")
     } else if (scan is Scan.Failed) {
-        Message("Couldn't develop this photo", "${scan.reason} The original is still here.") {
+        val comfort = if (scan.originalMissing) "" else " The original is still here."
+        Message("Couldn't develop this photo", scan.reason + comfort) {
             recipe.simpler?.let { simpler ->
                 Button({ develop(simpler) }) {
                     Text(if (recipe.grain) "Develop without grain" else "Develop ${simpler.label}")
@@ -139,6 +134,7 @@ private fun ScanView(
             patienceNote(missing, recipe.grain),
         ) {
             // Below the message rather than in it, as that is announced whenever it changes.
+            val progress = (scan as? Scan.Developing)?.progress
             if (progress == null) {
                 CircularProgressIndicator()
             } else {

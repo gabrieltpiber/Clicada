@@ -253,7 +253,7 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
             model.open(entry)
         }
         assertEquals(Recipe(), await { model.frame?.recipe })
-        assertEquals(Scan.Developing, onMain { model.frame?.scan })
+        assertTrue(onMain { model.frame?.scan is Scan.Developing })
         // Until there is another one, the roll still has something to show.
         assertTrue(kept.scan!!.thumbnail.isFile)
 

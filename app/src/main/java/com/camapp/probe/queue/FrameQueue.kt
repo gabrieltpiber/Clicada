@@ -24,7 +24,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -160,13 +159,22 @@ internal class FrameQueue(
      */
     @Volatile private var jobUnsettled = false
 
-    /** The frames being read, each as it was when its reader got it. Changes only under [changes]. */
+    /**
+     * Guards [readers] and [retired], so that a reader can leave while the queue is busy. It can be taken under
+     * [changes], but never the other way around: nothing that suspends or takes a while belongs in it.
+     */
+    private val leases = Any()
+
+    /**
+     * The frames being read, each as it was when its reader got it. Changes only under [leases]. A reader is only
+     * added under [changes] too, so none can come in between while a change looks at them.
+     */
     private val readers = MutableStateFlow(emptyMap<Any, FrameRow>())
 
     /** The scans that [store] is writing, which no frame has yet. A recovery can come in between. */
     private val arriving: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    /** Replaced or damaged scans that go away with their last reader. */
+    /** Replaced or damaged scans that go away with their last reader. Changes only under [leases]. */
     private val retired = mutableSetOf<String>()
 
     /**
@@ -327,8 +335,7 @@ internal class FrameQueue(
         val scan = row?.scan
         if (scan != null && describe(row).scan == damaged) {
             dao.update(row.copy(scan = null, stage = if (row.stage == Stage.Ready) Stage.Waiting else row.stage))
-            retired += scan.id
-            removeRetired()
+            retire(scan.id)
         }
     }
 
@@ -344,7 +351,7 @@ internal class FrameQueue(
     }
 
     private suspend fun deleteUnlessRead(number: Long): Boolean = changing {
-        if (readers.value.reads(number)) return@changing false
+        if (synchronized(leases) { readers.value.reads(number) }) return@changing false
         dao.find(number)?.let {
             deletionsPending = true // Before the update, which can fail and still go through.
             dao.update(it.copy(deleting = true, job = null))
@@ -456,8 +463,7 @@ internal class FrameQueue(
                     val ready = it.copy(stage = Stage.Ready, failure = null, interruptions = 0, scan = scan)
                     dao.update(ready.copy(job = null)) // Which also stops any other render of the frame.
                     stored = true
-                    it.scan?.let { old -> retired += old.id }
-                    removeRetired()
+                    it.scan?.let { old -> retire(old.id) }
                 }
             }
         } finally {
@@ -478,22 +484,37 @@ internal class FrameQueue(
         val reader = Any()
         try {
             val row = exclusively {
-                dao.find(number)?.also { row -> readers.update { it + (reader to row) } }
+                dao.find(number)?.also { row -> synchronized(leases) { readers.value += reader to row } }
             } ?: return null
             return read(describe(row))
         } finally {
-            // Also needed if a cancellation hit the above. Can't fail, or deletions would wait forever.
-            locked {
-                readers.update { it - reader }
-                removeRetired()
+            // Also needed if a cancellation hit the above. Can't fail, or deletions would wait forever. Nor does it
+            // wait for the changes, or a busy queue would hold up whoever is done reading.
+            val unused = synchronized(leases) {
+                readers.value -= reader
+                takeUnusedRetired()
+            }
+            if (unused.isNotEmpty()) {
+                withContext(Dispatchers.IO + NonCancellable) { unused.forEach(scans::remove) }
             }
         }
     }
 
-    private fun removeRetired() {
-        val unused = retired - readers.value.values.mapNotNullTo(mutableSetOf()) { it.scan?.id }
-        unused.forEach { scans.remove(it) }
+    /** Removes a scan that no frame has any more, or leaves that to its last reader. */
+    private fun retire(id: String) {
+        val unused = synchronized(leases) {
+            retired += id
+            takeUnusedRetired()
+        }
+        unused.forEach(scans::remove)
+    }
+
+    /** Takes the [retired] scans that nobody reads. Call it under [leases], and remove their files after that. */
+    private fun takeUnusedRetired(): List<String> {
+        val read = readers.value.values.mapNotNullTo(mutableSetOf()) { it.scan?.id }
+        val unused = retired.filter { it !in read }
         retired -= unused
+        return unused
     }
 
     private suspend fun admit(files: List<File>) {

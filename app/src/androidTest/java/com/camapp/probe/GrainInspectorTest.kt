@@ -260,7 +260,8 @@ internal class GrainInspectorTest : QueuedDarkroom() {
         onMain {
             model.inspect(InspectionMode.Grain)
             // There is no smooth scan in this look yet, so that comes first.
-            assertEquals(silver to Scan.Developing, model.frame?.run { recipe to scan })
+            assertEquals(silver, model.frame?.recipe)
+            assertTrue(model.frame?.scan is Scan.Developing)
         }
         stuck = null
         assertEquals(silver.copy(grain = true), awaitField().recipe)
@@ -295,7 +296,8 @@ internal class GrainInspectorTest : QueuedDarkroom() {
         onMain {
             model.inspect(InspectionMode.Grain)
             assertFalse(model.comparing)
-            assertEquals(Recipe() to Scan.Developing, model.frame?.run { recipe to scan })
+            assertEquals(Recipe(), model.frame?.recipe)
+            assertTrue(model.frame?.scan is Scan.Developing)
             assertNull(model.frame?.finished)
         }
         held = false
