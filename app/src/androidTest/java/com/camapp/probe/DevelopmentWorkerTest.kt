@@ -1,6 +1,7 @@
 package com.camapp.probe
 
 import android.graphics.Bitmap
+import android.os.PowerManager.THERMAL_STATUS_MODERATE
 import android.os.PowerManager.THERMAL_STATUS_NONE
 import android.os.PowerManager.THERMAL_STATUS_SEVERE
 import androidx.test.platform.app.InstrumentationRegistry
@@ -11,6 +12,7 @@ import com.camapp.probe.resources.COOLING_MS
 import com.camapp.probe.resources.ResourceGate
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -39,6 +41,7 @@ class DevelopmentWorkerTest {
     private val phone = FakePhone()
     private val gate = ResourceGate(phone)
     private val editorOpen = MutableStateFlow(false)
+    private val cameraOpen = MutableStateFlow(false)
     private lateinit var originals: File
     private lateinit var database: QueueDatabase
     private lateinit var queue: FrameQueue
@@ -47,6 +50,9 @@ class DevelopmentWorkerTest {
     /** The number of each frame whose render has begun. It ends with the next of [results]. */
     private val started = Channel<Long>(Channel.UNLIMITED)
     private val results = Channel<Result<ByteArray>>(Channel.UNLIMITED)
+
+    /** The threads of each render that has [started]. */
+    private val threads = CopyOnWriteArrayList<Int>()
 
     @get:Rule val folder = TemporaryFolder()
 
@@ -108,6 +114,44 @@ class DevelopmentWorkerTest {
         finish()
         awaitStage(1, Stage.Ready)
         assertNull(worker.problem.value)
+    }
+
+    @Test fun takesFewerThreadsOnAWarmPhoneAndNoneOnOneThatIsTooWarm() = test {
+        for (number in 1..4) register(number)
+        start()
+        assertEquals(1L, started.receive())
+        phone.thermalStatus = THERMAL_STATUS_MODERATE
+        gate.refresh() // Which leaves the render that has begun alone.
+        assertQuiet()
+        assertEquals(Stage.Developing, frame(1).stage)
+        finish()
+        assertEquals(2L, started.receive())
+        assertEquals(listOf(5, 3), threads)
+
+        phone.thermalStatus = THERMAL_STATUS_SEVERE
+        gate.refresh()
+        awaitStage(2, Stage.Waiting)
+        assertQuiet()
+        phone.thermalStatus = THERMAL_STATUS_NONE
+        gate.refresh()
+        assertQuiet()
+        coolDown()
+        assertEquals(2L, started.receive())
+        finish()
+        assertEquals(3L, started.receive())
+        assertEquals(listOf(5, 3, 5, 5), threads)
+    }
+
+    @Test fun takesFewerThreadsWhileTheCameraIsOpen() = test {
+        register(1)
+        register(2)
+        cameraOpen.value = true
+        start()
+        assertEquals(1L, started.receive())
+        cameraOpen.value = false
+        finish()
+        assertEquals(2L, started.receive())
+        assertEquals(listOf(3, 5), threads)
     }
 
     @Test fun startsNothingWhileThePhoneOrTheEditorIsInTheWay() = test {
@@ -337,7 +381,8 @@ class DevelopmentWorkerTest {
     }
 
     private fun worker(storageRetryMillis: Long = NEVER) =
-        DevelopmentWorker(queue, gate, editorOpen, storageRetryMillis) { frame ->
+        DevelopmentWorker(queue, gate, editorOpen, cameraOpen, storageRetryMillis) { frame, threads ->
+            this.threads += threads
             started.send(frame.number)
             results.receive().getOrThrow()
         }

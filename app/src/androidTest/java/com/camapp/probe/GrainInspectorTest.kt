@@ -338,7 +338,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             inspector.retry()
         }
         awaitField()
-        assertEquals(listOf(EDITOR_THREADS), partPaces.map { it.threads })
+        assertEquals(listOf(COOL_THREADS), partPaces.map { it.threads })
     }
 
     @Test fun aPhotoThatFailsLeavesTheMicroscopeUntilItIsDeveloped() {

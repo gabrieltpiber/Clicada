@@ -16,7 +16,7 @@ internal class EditorPaceTest : QueuedDarkroom() {
     /** What the open photo says of its render. */
     private val progress get() = (model.frame?.scan as? Scan.Developing)?.progress
 
-    @Test fun anOpenPhotoGetsMoreThreadsThanTheQueueUnlessThePhoneIsWarm() {
+    @Test fun anOpenPhotoGetsFewerThreadsOnceThePhoneIsWarm() {
         openDeveloped()
         onMain { model.choose(Look.Silver) }
         awaitScan(Recipe(Look.Silver))
@@ -25,7 +25,7 @@ internal class EditorPaceTest : QueuedDarkroom() {
             model.choose(Look.Midnight)
         }
         awaitScan(Recipe(Look.Midnight))
-        assertEquals(listOf(3, 5, 3), paces.map { it.threads })
+        assertEquals(listOf(5, 5, 3), paces.map { it.threads })
     }
 
     @Test fun nothingBeginsOnAPhoneThatIsTooWarm() {

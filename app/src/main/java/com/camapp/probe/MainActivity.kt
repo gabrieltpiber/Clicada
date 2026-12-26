@@ -43,6 +43,7 @@ private val colors = darkColorScheme(
     outline = Color(0xFF8A8783), outlineVariant = Color(0xFF626468),
 )
 
+private const val IN_DARKROOM = "inDarkroom"
 private const val NEW_PHOTOS_HINT = "Preview is approximate. You can change the look in the darkroom."
 private const val IMPORT_HINT = "You can still import a DNG from this phone. The darkroom doesn't need the camera."
 
@@ -61,6 +62,17 @@ class MainActivity : ComponentActivity() {
     private var allowed by mutableStateOf(false)
     private var quadrant = 0
     private val darkroom by viewModels<DarkroomModel>()
+
+    /** Kept here rather than in the composition, so that [onStart] knows which screen comes back. */
+    private var darkroomShown by mutableStateOf(false)
+    private var inDarkroom: Boolean
+        get() = darkroomShown
+        set(shown) {
+            darkroomShown = shown
+            // Before the queue can start another photo. The other way, the camera first has to leave the screen.
+            if (!shown) darkroom.setCameraOpen(allowed)
+        }
+
     private val orientation by lazy {
         object : OrientationEventListener(this) {
             override fun onOrientationChanged(angle: Int) {
@@ -71,13 +83,27 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        checkPermission()
+        darkroom.setCameraOpen(allowed && !inDarkroom) // First, as the queue carries on once this is visible.
         darkroom.setVisible(true)
     }
 
     override fun onStop() {
         // A rotation would restart the render, and the wait for the phone to cool.
-        if (!isChangingConfigurations) darkroom.setVisible(false)
+        if (!isChangingConfigurations) {
+            darkroom.setVisible(false)
+            darkroom.setCameraOpen(false)
+        }
         super.onStop()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(IN_DARKROOM, inDarkroom)
+    }
+
+    private fun checkPermission() {
+        allowed = checkSelfPermission(CAMERA) == PERMISSION_GRANTED
     }
 
     override fun onTrimMemory(level: Int) {
@@ -88,7 +114,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        allowed = checkSelfPermission(CAMERA) == PERMISSION_GRANTED
+        checkPermission()
         orientation.enable()
         resumed = true
     }
@@ -101,6 +127,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        darkroomShown = savedInstanceState?.getBoolean(IN_DARKROOM) ?: false
         quadrant = (360 - (window.decorView.display?.rotation ?: 0) * 90) % 360
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -122,7 +149,6 @@ class MainActivity : ComponentActivity() {
             allowed = it
             denied = !it
         }
-        var inDarkroom by rememberSaveable { mutableStateOf(false) }
         var info by rememberSaveable { mutableStateOf(false) }
         var choosingLook by rememberSaveable { mutableStateOf(false) }
         var attempt by remember { mutableIntStateOf(0) }
@@ -130,7 +156,8 @@ class MainActivity : ComponentActivity() {
         val frames by darkroom.queueFrames.collectAsState()
         val captureProblems by darkroom.captureProblems.collectAsState()
         var hold by rememberSaveable { mutableStateOf(CameraHold.Open.next(phone, shooting = false)) }
-        val active = resumed && allowed && !inDarkroom && hold == CameraHold.Open
+        val wanted = allowed && !inDarkroom && hold == CameraHold.Open
+        val active = resumed && wanted
         var status by remember(active, attempt) { mutableStateOf<CameraStatus>(CameraStatus.Opening) }
         var profile by remember(allowed, attempt) { mutableStateOf<CameraProfile?>(null) }
         // Unlike the status, this outlasts a visit to the darkroom, as the camera isn't read again after it.
@@ -139,6 +166,9 @@ class MainActivity : ComponentActivity() {
         var ev by remember(active, attempt) { mutableIntStateOf(0) }
         val connection = remember(active, attempt) { CameraConnection() }
         val shooting = status == CameraStatus.Capturing || status == CameraStatus.Writing
+        // Corrects what was set ahead of this without knowing of the hold. This isn't whether it is active, or
+        // the queue would only hear of the camera after the activity has resumed.
+        SideEffect { darkroom.setCameraOpen(wanted) }
         LaunchedEffect(phone, shooting) { hold = hold.next(phone, shooting) }
         LaunchedEffect(allowed, attempt) {
             if (!allowed) return@LaunchedEffect

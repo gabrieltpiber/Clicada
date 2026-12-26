@@ -642,7 +642,7 @@ internal class DarkroomModelTest : QueuedDarkroom() {
     @Test fun aRenderIsTheSameOnMoreThreadsAndSaysHowFarItIs() {
         val negative = importNegative(ChartDng.encode(orientation = 1))
         val seen = mutableListOf<RenderProgressState>()
-        val jpeg = renderJpeg(negative.file, Recipe(), {}, EDITOR_THREADS) { done, total ->
+        val jpeg = renderJpeg(negative.file, Recipe(), {}, COOL_THREADS) { done, total ->
             seen += RenderProgressState(done, total)
         }
         assertArrayEquals(render(negative, Recipe()), jpeg)
@@ -781,7 +781,9 @@ internal class DarkroomModelTest : QueuedDarkroom() {
         saved: SavedStateHandle = this.saved,
         atOnce: DarkroomModel.() -> Unit = {},
         openExport: (Uri) -> OutputStream? = app.contentResolver::openToReplace,
-    ): DarkroomModel = darkroom(saved, renderScan = ::renderJpeg, atOnce = atOnce, openExport = openExport)
+    ): DarkroomModel = darkroom(
+        saved, renderWhole = ::renderJpeg, renderOpen = ::renderScan, atOnce = atOnce, openExport = openExport,
+    )
 
     /** Opens the darkroom as after a swipe from recents, when Android has nothing saved either. */
     private fun restart() {
