@@ -14,13 +14,30 @@ import kotlin.math.roundToInt
 private const val PREVIEW_EDGE = 2048f
 internal const val JPEG_QUALITY = 95
 
+/** What [renderJpeg] does. */
+internal typealias RenderScan =
+    (File, Recipe, checkActive: () -> Unit, threads: Int, onProgress: (done: Int, total: Int) -> Unit) -> ByteArray
+
+/** What [renderRegion] does. */
+internal typealias RenderPart =
+    (File, Recipe, Region, checkActive: () -> Unit, threads: Int, onProgress: (done: Int, total: Int) -> Unit) -> Bitmap
+
 /**
  * Renders [file] to the JPEG that Gallery would get. The full-size bitmap never leaves this function,
  * so nothing on screen can leak it or draw it after it is recycled. [checkActive] is called at each
- * band or step, and can throw to abandon the render.
+ * band or step, and can throw to abandon the render. [threads] and [onProgress] are those of
+ * [NeutralRenderer.render], so all bands are done a little before the JPEG is.
  */
-internal fun renderJpeg(file: File, recipe: Recipe, checkActive: () -> Unit): ByteArray {
-    val bitmap = NeutralRenderer.render(file, recipe.look, recipe.grain, recipe.adjustments, checkActive = checkActive)
+internal fun renderJpeg(
+    file: File,
+    recipe: Recipe,
+    checkActive: () -> Unit,
+    threads: Int = NeutralRenderer.DEFAULT_THREADS,
+    onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+): ByteArray {
+    val bitmap = with(recipe) {
+        NeutralRenderer.render(file, look, grain, adjustments, threads, onProgress, checkActive)
+    }
     val compressed = ByteArrayOutputStream()
     try {
         checkActive()
@@ -33,8 +50,16 @@ internal fun renderJpeg(file: File, recipe: Recipe, checkActive: () -> Unit): By
 }
 
 /** Renders only a [region] of the scan that [renderJpeg] makes, before any compression. */
-internal fun renderRegion(file: File, recipe: Recipe, region: Region, checkActive: () -> Unit): Bitmap =
-    NeutralRenderer.renderRegion(file, recipe.look, recipe.grain, recipe.adjustments, region, checkActive = checkActive)
+internal fun renderRegion(
+    file: File,
+    recipe: Recipe,
+    region: Region,
+    checkActive: () -> Unit,
+    threads: Int = NeutralRenderer.DEFAULT_THREADS,
+    onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+): Bitmap = with(recipe) {
+    NeutralRenderer.renderRegion(file, look, grain, adjustments, region, threads, onProgress, checkActive)
+}
 
 /** Previews the very [jpeg] that Gallery would get. */
 internal fun decodeScan(recipe: Recipe, jpeg: ByteArray): Scan.Ready {

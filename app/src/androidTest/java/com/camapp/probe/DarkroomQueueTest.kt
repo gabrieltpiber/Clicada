@@ -6,6 +6,7 @@ import android.os.PowerManager.THERMAL_STATUS_NONE
 import android.os.PowerManager.THERMAL_STATUS_SEVERE
 import android.os.SystemClock
 import androidx.lifecycle.SavedStateHandle
+import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.render.ChartDng
 import com.camapp.probe.render.Look
@@ -191,6 +192,144 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         assertEquals(silver.format(), scan.recipe)
     }
 
+    @Test fun aFinishedGrainRenderIsStillThereWhenThePhotoIsOpenedAgain() {
+        val entry = developed()
+        val scan = developGrain(entry)
+        // If the scan gets lost, the queue only has a smooth one to make.
+        val kept = awaitKept(grainy)
+        assertEquals(Recipe().format() to Stage.Ready, kept.run { recipe to stage })
+        assertArrayEquals(scan.jpeg, kept.scan!!.jpeg.readBytes())
+        await { (!entry.scan!!.jpeg.exists()).takeIf { it } }
+
+        val ways = listOf<() -> Unit>(
+            { onMain { model.closeFrame() } },
+            {
+                closeDarkrooms()
+                startQueue()
+                model = darkroom()
+                show()
+                awaitStage(1, Stage.Ready)
+            },
+        )
+        for (leave in ways) {
+            leave()
+            SystemClock.sleep(300) // Long enough for the queue to start, if it was going to.
+            onMain { model.open(entry) }
+            assertArrayEquals(scan.jpeg, awaitScan(grainy).jpeg)
+            assertEquals(grainy, onMain { model.frame?.recipe })
+        }
+        assertEquals(2, renders.get())
+    }
+
+    @Test fun aPhotoWhoseGrainWasTurnedOffOpensSmooth() {
+        val entry = developed()
+        developGrain(entry)
+        awaitKept(grainy)
+        onMain {
+            model.closeFrame()
+            model.open(entry)
+        }
+        awaitScan(grainy)
+        onMain { model.setGrain(false) }
+        awaitScan(Recipe())
+        awaitKept(Recipe())
+        onMain {
+            model.closeFrame()
+            model.open(entry)
+        }
+        awaitScan(Recipe())
+        assertEquals(3, renders.get())
+    }
+
+    /** No smooth render ever ends here. */
+    @Test fun turningGrainOffCountsBeforeThePhotoIsSmooth() {
+        val entry = developed()
+        developGrain(entry)
+        val kept = awaitKept(grainy)
+        stuck = entry.original
+        onMain {
+            model.setGrain(false)
+            model.closeFrame()
+            model.open(entry)
+        }
+        assertEquals(Recipe(), await { model.frame?.recipe })
+        assertEquals(Scan.Developing, onMain { model.frame?.scan })
+        // Until there is another one, the roll still has something to show.
+        assertTrue(kept.scan!!.thumbnail.isFile)
+
+        closeDarkrooms()
+        startQueue()
+        model = darkroom()
+        onMain { model.open(entry) }
+        assertEquals(Recipe(), await { model.frame?.recipe })
+
+        stuck = null
+        awaitScan(Recipe())
+        assertEquals(Stage.Ready, awaitKept(Recipe()).stage)
+        await { (!kept.scan!!.jpeg.exists()).takeIf { it } }
+    }
+
+    @Test fun saysWhenGrainCannotBeTurnedOffForGood() {
+        val entry = developed()
+        developGrain(entry)
+        awaitKept(grainy)
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER broken BEFORE UPDATE ON frames BEGIN SELECT RAISE(ABORT, 'Broken'); END")
+        stuck = entry.original
+        onMain { model.setGrain(false) }
+        assertTrue(await { model.unremembered }.failed)
+
+        // The smooth scan tries once more.
+        sql.execSQL("DROP TRIGGER broken")
+        stuck = null
+        awaitScan(Recipe())
+        awaitKept(Recipe())
+        await { (model.unremembered == null).takeIf { it } }
+    }
+
+    @Test fun aPhotoWhoseGrainIsUnfinishedOpensSmooth() {
+        val entry = developed()
+        onMain { model.open(entry) }
+        awaitScan(Recipe())
+        stuck = entry.original
+        onMain { model.setGrain(true) }
+        await { renders.get().takeIf { it == 2 } }
+        onMain {
+            model.closeFrame()
+            model.open(entry)
+        }
+        awaitScan(Recipe())
+        assertEquals(2, renders.get())
+    }
+
+    /** Nobody asked for grain again, so nobody should have to wait for it. */
+    @Test fun aPhotoWhoseGrainIsDamagedOpensSmooth() {
+        val entry = developed()
+        developGrain(entry)
+        val damaged = awaitKept(grainy).scan!!
+        onMain { model.closeFrame() }
+        damaged.jpeg.writeText("Not a JPEG")
+        onMain { model.open(entry) }
+        awaitScan(Recipe())
+        val kept = awaitKept(Recipe())
+        assertEquals(Recipe().format() to Stage.Ready, kept.run { recipe to stage })
+        assertFalse(damaged.jpeg.exists())
+        assertEquals(3, renders.get())
+    }
+
+    /** Only the film is what the user chose for the photo. */
+    @Test fun aComparisonLeavesTheKeptScanAlone() {
+        val entry = developed()
+        developGrain(entry)
+        val kept = awaitKept(grainy)
+        onMain { model.compare() }
+        awaitScan(Recipe(Look.Neutral))
+        onMain { model.compare() }
+        awaitScan(grainy)
+        SystemClock.sleep(300) // Long enough to replace it, if it was going to be.
+        assertEquals(kept, onMain { frame(1) })
+    }
+
     @Test fun aFailedFrameSaysWhyAndCanBeRetried() {
         failure = IllegalArgumentException("Too small.")
         show()
@@ -261,4 +400,21 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         }
         awaitStage(1, Stage.Waiting)
     }
+
+    private val grainy = Recipe(grain = true)
+
+    /** Opens a photo that the queue has developed, and has the editor give it grain. */
+    private fun developGrain(entry: QueueFrame): Scan.Ready {
+        onMain { model.open(entry) }
+        awaitScan(Recipe())
+        onMain { model.setGrain(true) }
+        return awaitScan(grainy)
+    }
+
+    private fun awaitScan(recipe: Recipe): Scan.Ready =
+        await { (model.frame?.scan as? Scan.Ready)?.takeIf { it.recipe == recipe } }
+
+    /** Waits until the queue has a scan with [recipe]. */
+    private fun awaitKept(recipe: Recipe): QueueFrame =
+        await { frame(1)?.takeIf { it.scan?.recipe == recipe.format() } }
 }

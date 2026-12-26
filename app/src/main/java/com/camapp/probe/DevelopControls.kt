@@ -66,8 +66,7 @@ internal fun DevelopControls(
                 }
             }
             val grain: @Composable (Modifier) -> Unit = { modifier ->
-                val running = model.frame?.let { it.scan == Scan.Developing && it.recipe.grain } == true
-                GrainSwitch(recipe, running, model::setGrain, modifier)
+                GrainSwitch(recipe, running = model.frame?.growingGrain == true, model::setGrain, modifier)
             }
             if (room >= 280.dp) {
                 Row(

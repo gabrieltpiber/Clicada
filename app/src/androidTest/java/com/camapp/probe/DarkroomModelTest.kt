@@ -14,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.test.platform.app.InstrumentationRegistry
 import com.camapp.probe.queue.FrameQueue
 import com.camapp.probe.queue.QueueDatabase
+import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.ChartDng
 import com.camapp.probe.render.Look
@@ -680,12 +681,25 @@ class DarkroomModelTest {
         assertTrue(notice.text, notice.text.startsWith("Tungsten with grain JPEG"))
         assertArrayEquals(scan.jpeg, publishedJpeg("${negative.file.nameWithoutExtension}_Tungsten_Grain.jpg"))
 
-        // It took a while to make, so it doesn't start again just because the photo is opened.
+        // It took a while to make, so it is still there when the photo is opened again.
+        await { (queuedFrame().scan?.recipe == recipe.format()).takeIf { it } }
+        assertEquals(Recipe(Look.Tungsten).format(), queuedRecipe())
         onMain {
             model.closeFrame()
             model.develop(negative)
         }
-        awaitScan(Recipe(Look.Tungsten))
+        assertArrayEquals(scan.jpeg, awaitScan(recipe).jpeg)
+    }
+
+    @Test fun aRenderIsTheSameOnMoreThreadsAndSaysHowFarItIs() {
+        val negative = importNegative(ChartDng.encode(orientation = 1))
+        val seen = mutableListOf<RenderProgressState>()
+        val jpeg = renderJpeg(negative.file, Recipe(), {}, EDITOR_THREADS) { done, total ->
+            seen += RenderProgressState(done, total)
+        }
+        assertArrayEquals(render(negative, Recipe()), jpeg)
+        assertEquals((1..seen.size).map { RenderProgressState(it, seen.size) }, seen)
+        assertEquals(100, seen.last().percent)
     }
 
     @Test fun grainAloneDoesNotSaveTheRecipeAgain() {
@@ -844,8 +858,11 @@ class DarkroomModelTest {
 
     private fun repairRecipes() = database.openHelper.writableDatabase.execSQL("DROP TRIGGER broken")
 
-    /** What the only frame is to be developed with, as the queue has stored it. */
-    private fun queuedRecipe(): String = runBlocking { queue.frames.first().single().recipe }
+    /** The only frame, as the queue has stored it. */
+    private fun queuedFrame(): QueueFrame = runBlocking { queue.frames.first().single() }
+
+    /** What the only frame is to be developed with. */
+    private fun queuedRecipe(): String = queuedFrame().recipe
 
     private fun requeue(recipe: Recipe) = runBlocking {
         queue.develop(queue.frames.first().single().number, recipe.format())

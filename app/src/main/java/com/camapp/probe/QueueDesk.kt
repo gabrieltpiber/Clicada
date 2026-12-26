@@ -4,6 +4,7 @@ import android.database.sqlite.SQLiteException
 import com.camapp.probe.queue.CachedScan
 import com.camapp.probe.queue.FrameQueue
 import com.camapp.probe.queue.QueueFrame
+import com.camapp.probe.queue.Stage
 import com.camapp.probe.resources.Phone
 import com.camapp.probe.resources.ResourceGate
 import com.camapp.probe.resources.ResourceState
@@ -36,21 +37,21 @@ private val recipeChanges = Mutex()
  * The darkroom's side of the [queue]: keeps its worker running and speaks of originals instead of
  * numbers. Works in [scope], which has to be on the main thread. New originals go through [intake],
  * which outlives this. What storage gets in the way of, and nothing else tells the user, goes to
- * [onTrouble].
+ * [onTrouble]. [render] has to call its last parameter after each band, which rests if the phone is warm.
  */
 internal class QueueDesk(
     private val queue: FrameQueue,
     private val intake: Intake,
     phone: Phone,
     private val scope: CoroutineScope,
-    render: suspend (File, Recipe) -> ByteArray,
+    render: suspend (File, Recipe, onProgress: (done: Int, total: Int) -> Unit) -> ByteArray,
     private val onTrouble: (String) -> Unit,
 ) : AutoCloseable {
     private val gate = ResourceGate(phone)
     private val editorOpen = MutableStateFlow(false)
     private val worker = DevelopmentWorker(queue, gate, editorOpen) { frame ->
         val recipe = requireNotNull(Recipe.parse(frame.recipe)) { "CamApp no longer knows the look of this photo." }
-        render(frame.original, recipe)
+        render(frame.original, recipe, gate.state::restBetweenBands)
     }
 
     /** The strip, newest first, or null until it has been read. */
@@ -109,20 +110,73 @@ internal class QueueDesk(
         frame?.let { Recipe.parse(it.recipe) }
     }
 
-    /** Has the queue develop [original] with [recipe] from now on. Returns false if storage fails. */
-    suspend fun setRecipe(original: File, recipe: Recipe): Boolean = recipeChanges.withLock {
-        // Off the main thread between the two steps too. Only once locked, or calls could overtake each other.
-        withContext(Dispatchers.IO) {
-            unlessStorageFails {
-                queue.find(original)?.let { queue.develop(it.number, recipe.format()) }
-                true
-            } ?: false
+    /**
+     * Has the queue develop [original] with [recipe] from now on, but without its grain. Changes nothing
+     * if it already has a scan with exactly this recipe. Returns false if storage fails.
+     */
+    suspend fun setRecipe(original: File, recipe: Recipe): Boolean =
+        develop(original, recipe) { !it.isReadyWith(recipe) }
+
+    /**
+     * Has the queue give up the scan of [original] that has grain on top of the [smooth] recipe, if there
+     * is one. Without it the photo opens smooth, even before anyone has developed it like that. Returns
+     * false if storage fails.
+     */
+    suspend fun dropGrain(original: File, smooth: Recipe): Boolean =
+        develop(original, smooth) { it.isReadyWith(smooth.copy(grain = true)) }
+
+    /** Asks the queue for [recipe] without grain, provided that the frame is one that [needs] it. */
+    private suspend fun develop(original: File, recipe: Recipe, needs: (QueueFrame) -> Boolean): Boolean =
+        recipeChanges.withLock {
+            // Off the main thread between the two steps too. Only once locked, or calls could overtake each other.
+            withContext(Dispatchers.IO) {
+                unlessStorageFails {
+                    queue.find(original)?.takeIf(needs)
+                        ?.let { queue.develop(it.number, recipe.copy(grain = false).format()) }
+                    true
+                } ?: false
+            }
+        }
+
+    private fun QueueFrame.isReadyWith(recipe: Recipe) =
+        stage == Stage.Ready && scan?.recipe == recipe.format()
+
+    /**
+     * Has the queue keep the [jpeg] that the editor made of [original] with [recipe], so that nobody has
+     * to make it again. The queue itself never makes one with grain. Does nothing if the photo has got
+     * another recipe since, or if storage fails, as the editor still has the scan and the queue can make
+     * one of its own.
+     */
+    suspend fun adoptScan(original: File, recipe: Recipe, jpeg: ByteArray) {
+        val base = recipe.copy(grain = false).format()
+        recipeChanges.withLock {
+            withContext(Dispatchers.IO) {
+                unlessStorageFails {
+                    queue.find(original)?.let { queue.adoptScan(it.number, recipe.format(), jpeg, base) }
+                }
+            }
         }
     }
 
     /**
-     * The scan that the queue has already made of [original] with [recipe]. If that turns out to be
-     * damaged, the queue makes another one later.
+     * The scan with grain that the editor made of [original], unless the queue is to replace it by now.
+     * Without one that can be read, the photo is to open smooth, as grain takes a while.
+     */
+    suspend fun grainScan(original: File): Scan.Ready? = recipeChanges.withLock {
+        withContext(Dispatchers.IO) {
+            val scan = find(original)?.takeIf { it.stage == Stage.Ready }?.scan
+            val recipe = scan?.let { Recipe.parse(it.recipe) }?.takeIf { it.grain }
+            try {
+                recipe?.let { cachedScan(original, it) }
+            } catch (_: OutOfMemoryError) {
+                null
+            }
+        }
+    }
+
+    /**
+     * The scan that the queue already has of [original] with exactly this [recipe]. If that turns out to
+     * be damaged, the queue makes another one later, without grain.
      */
     suspend fun cachedScan(original: File, recipe: Recipe): Scan.Ready? = unlessStorageFails {
         val wanted = recipe.format()
