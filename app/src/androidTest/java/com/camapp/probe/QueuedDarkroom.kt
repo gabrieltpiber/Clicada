@@ -15,6 +15,7 @@ import com.camapp.probe.queue.OldRecipes
 import com.camapp.probe.queue.QueueDatabase
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
+import com.camapp.probe.render.Look
 import com.camapp.probe.render.Region
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -68,6 +69,9 @@ internal abstract class QueuedDarkroom {
         }
 
         override fun getNoBackupFilesDir() = originals
+
+        // Or the queue of the app would look for the real originals there.
+        override fun getApplicationContext(): Context = this
     }
 
     @Before fun openAnEmptyDarkroom() {
@@ -84,6 +88,7 @@ internal abstract class QueuedDarkroom {
         closeDarkrooms()
         runBlocking { background.coroutineContext.job.cancelAndJoin() }
         database.close()
+        FrameQueue.forget(app) // Does nothing unless startQueueOfTheApp was called.
     }
 
     /** Recovers from what is on disk, as after a restart of the app. Close the darkrooms before. */
@@ -94,6 +99,12 @@ internal abstract class QueuedDarkroom {
     ) {
         queue = FrameQueue(database, directory, Recipe().format(), oldRecipes)
         intake = Intake(queue, background, retryMillis)
+    }
+
+    /** Has the next darkrooms use the queue that the app itself would, with a database of its own in [originals]. */
+    protected fun startQueueOfTheApp() {
+        queue = queueOf(app)
+        intake = Intake(queue, background)
     }
 
     protected fun darkroom(
@@ -134,9 +145,9 @@ internal abstract class QueuedDarkroom {
 
     protected fun show() = onMain { model.setVisible(true) }
 
-    protected fun capture(name: String): File {
+    protected fun capture(name: String, look: Look = model.newPhotoLook): File {
         val file = File(originals, name).apply { writeText("The negative $name") }
-        model.registerCapture(file)
+        model.registerCapture(file, look)
         return file
     }
 

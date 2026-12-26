@@ -37,8 +37,6 @@ internal class CameraSession(
     private val negatives: Negatives,
     private val status: (CameraStatus) -> Unit,
     private val message: (String) -> Unit,
-    /** Gets each finished DNG, on a background thread and even if the session has closed by then. */
-    private val saved: (File) -> Unit,
 ) : AutoCloseable {
     private val executor = Executor { cameraQueue.post(it) }
     private val preview = Surface(texture.apply {
@@ -186,7 +184,11 @@ internal class CameraSession(
         }, cameraQueue)
     }
 
-    fun shoot(quadrant: Int) = guarded {
+    /**
+     * Takes one photo, unless another is still under way. [saved] gets its finished DNG, on a background
+     * thread and even if the session has closed by then.
+     */
+    fun shoot(quadrant: Int, saved: (File) -> Unit) = guarded {
         if (session == null || reader == null || focus.shooting || writing) return@guarded
         if (!negatives.hasRoom(requireNotNull(profile.raw))) {
             message("Not enough space to save a DNG.")
@@ -194,10 +196,10 @@ internal class CameraSession(
         }
         val rotation = captureRotation(profile.orientation, quadrant)
         status(CameraStatus.Capturing)
-        focus.shoot { capture(rotation) }
+        focus.shoot { capture(rotation, saved) }
     }
 
-    private fun capture(rotation: Int) {
+    private fun capture(rotation: Int, saved: (File) -> Unit) {
         val stream = checkNotNull(session)
         val target = checkNotNull(reader).surface
         val request = stream.device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
@@ -212,7 +214,7 @@ internal class CameraSession(
             }
         }.build()
         val shot = Shot<Image, TotalCaptureResult>(
-            { frame, result -> write(frame, result, rotation) },
+            { frame, result -> write(frame, result, rotation, saved) },
             { fail("The image and exposure timestamps did not match.") },
         )
         pending = shot
@@ -234,7 +236,7 @@ internal class CameraSession(
         }, cameraQueue)
     }
 
-    private fun write(image: Image, result: TotalCaptureResult, rotation: Int) {
+    private fun write(image: Image, result: TotalCaptureResult, rotation: Int, saved: (File) -> Unit) {
         cameraQueue.removeCallbacks(timeout)
         pending = null
         if (profile.raw?.width != image.width || profile.raw.height != image.height) {

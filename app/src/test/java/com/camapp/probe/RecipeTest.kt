@@ -10,9 +10,9 @@ import org.junit.Test
 class RecipeTest {
     private val tuned = Adjustments(stops = -1.3f, kelvin = 4300, glow = .25f, lift = 1.7f)
 
-    @Test fun startsAsPlainTungsten() {
-        assertEquals(Look.Tungsten, Recipe().look)
-        assertEquals("Tungsten", Recipe().label)
+    @Test fun startsAsPlainDaylight() {
+        assertEquals(Look.Daylight, Recipe().look)
+        assertEquals("Daylight", Recipe().label)
     }
 
     @Test fun namesWhatWasAddedToTheLook() {

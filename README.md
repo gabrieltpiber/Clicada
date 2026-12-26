@@ -37,7 +37,7 @@ Ortho takes the place of **Black Sun**, which you can no longer pick. A photo al
 
 **Shoot.** Tap the preview to focus and meter where you touch, or do whichever of the two your camera supports. Use **−** and **+** to set the exposure. Each shot is saved as a DNG original before it develops, so you can keep shooting. A strip below the preview shows your six latest photos. Tap one to open it.
 
-**Watch the roll develop.** **Darkroom** holds every photo, marked **Waiting**, **Developing**, **Ready**, **Failed** or **Missing**. New photos develop one at a time, as Tungsten to begin with. **Import DNG** adds a file stored on the phone, and works without camera access.
+**Watch the roll develop.** **Darkroom** holds every photo, marked **Waiting**, **Developing**, **Ready**, **Failed** or **Missing**. New photos develop one at a time, in the look you chose under **New photos** on the camera screen. That is Daylight until you pick another, and you can still change the look of each photo in the darkroom. **Import DNG** adds a file stored on the phone, which starts with the same look, and works without camera access.
 
 - **Pause all** stops the queue until you tap **Resume**, even if you restart the app.
 - The queue also pauses when you leave CamApp, open a photo, run low on memory or let the phone get too hot. It carries on by itself afterwards, but if memory keeps running out it waits for you to tap **Retry**. In extreme heat the camera closes too, and **Reopen camera** appears once the phone has cooled.
