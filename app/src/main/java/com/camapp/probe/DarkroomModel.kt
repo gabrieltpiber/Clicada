@@ -1,12 +1,10 @@
 package com.camapp.probe
 
 import android.app.Application
-import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -15,7 +13,7 @@ import com.camapp.probe.queue.FrameQueue
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.Look
-import com.camapp.probe.render.Region
+import com.camapp.probe.render.NeutralRenderer
 import com.camapp.probe.resources.AndroidPhone
 import com.camapp.probe.resources.Phone
 import com.camapp.probe.resources.ResourceState
@@ -42,70 +40,36 @@ private val renders = Dispatchers.IO.limitedParallelism(1)
 private val imports = Dispatchers.IO.limitedParallelism(1)
 private val preferences = Dispatchers.IO.limitedParallelism(1)
 
-internal sealed interface Scan {
-    data object Developing : Scan
-    class Ready(
-        val recipe: Recipe,
-        val preview: ImageBitmap,
-        val width: Int,
-        val height: Int,
-        val jpeg: ByteArray,
-    ) : Scan {
-        /** Whether this very render was saved to Gallery. The user can have deleted it there since. */
-        var saved by mutableStateOf(false)
-    }
-    class Failed(val reason: String) : Scan
-}
-
-/**
- * An open negative and how its [recipe] is coming out. [finished] is the last scan of it that was
- * ready, which may have used another recipe.
- */
-internal class Frame(val negative: Negative, val recipe: Recipe, val scan: Scan, val finished: Scan.Ready?) {
-    /** The photo to look at, if any. After a failure there is none, as the failure takes its place. */
-    val shown: Scan.Ready? get() = finished.takeIf { scan !is Scan.Failed }
-}
-
-/** What a screen's status line reports: the task it is running, or how its last one went. */
-internal sealed interface Status {
-    val text: String
-}
-
-internal enum class Task(override val text: String) : Status {
-    Import("Copying and checking the file…"),
-    SaveJpeg("Saving JPEG…"),
-    ExportOriginal("Copying the original…"),
-    Delete("Deleting the photo…"),
-}
-
-internal class Notice(override val text: String, val failed: Boolean = false) : Status
-
 /** There is nothing to copy, and no point in trying again. */
 private class PhotoGone : IOException()
 
+/** A photo to open with a [recipe], and its [scan] with that one if it has been read already. */
+private class Opening(val negative: Negative, val recipe: Recipe, val scan: Scan.Ready? = null)
+
 /**
  * The darkroom's state. It survives rotation, and reopens the same frame with the same recipe after
- * process death. Other than that, a photo opens as it last came out, but without its grain.
+ * process death. Other than that, a photo opens as it last came out. It only has grain then if that scan
+ * is still there, so that opening a photo never makes anyone wait for grain.
  *
  * The [queue] develops the roll while no photo is open and the [phone] allows it. [render] turns an
- * original into a JPEG on a background thread, and calls its last parameter often, as that throws to
- * stop it. [openExport] opens the file that an original is copied to, and must empty it. [publish]
- * adds a JPEG to Gallery under the name it is given, unless the same file is there. [cleanPending]
- * removes what a crash during that left behind, and is called once on a background thread. [renderPart]
- * is like [render], but makes the pixels of a part of the photo for the [inspector].
+ * original into a JPEG on a background thread, see [renderJpeg]. [openExport] opens the file that an
+ * original is copied to, and must empty it. [publish] adds a JPEG to Gallery under the name it is given,
+ * unless the same file is there. [cleanPending] removes what a crash during that left behind, and is
+ * called once on a background thread. [renderPart] is like [render], but makes the pixels of a part of
+ * the photo for the [inspector].
  */
 internal class DarkroomModel(
     app: Application,
     private val saved: SavedStateHandle,
     queue: FrameQueue,
     phone: Phone = AndroidPhone(app),
-    private val render: (File, Recipe, checkActive: () -> Unit) -> ByteArray = ::renderJpeg,
+    private val render: RenderScan = ::renderJpeg,
     // Truncate, or replacing a longer file would leave its tail behind the DNG.
     private val openExport: (Uri) -> OutputStream? = { app.contentResolver.openOutputStream(it, "wt") },
     private val publish: (String, ByteArray) -> PublishResult = app.contentResolver::publishJpeg,
     cleanPending: () -> Unit = { app.contentResolver.cleanPendingJpegs(app.packageName) },
     intake: Intake = Intake.of(queue),
-    renderPart: (File, Recipe, Region, checkActive: () -> Unit) -> Bitmap = ::renderRegion,
+    renderPart: RenderPart = ::renderRegion,
 ) : AndroidViewModel(app) {
     /** The one that Android calls. It looks for exactly these parameters, so a default won't do. */
     constructor(app: Application, saved: SavedStateHandle) : this(app, saved, queueOf(app))
@@ -121,10 +85,17 @@ internal class DarkroomModel(
     private var opening: Job? = null
     private var development: Job? = null
 
+    /** Whether the user has left the app. An open photo then waits like the queue, as nobody watches the heat. */
+    private var hidden = false
+
     /** Whether an open photo is being deleted. Until that is done, the queue mustn't start on it. */
     private var deletingOpen = false
 
     var frame by mutableStateOf<Frame?>(null)
+        private set
+
+    /** How far the open [frame] is with its render, or null before the first band and once it is over. */
+    var progress by mutableStateOf<RenderProgressState?>(null)
         private set
 
     /** The film to go back to while the open frame shows Neutral for comparison. */
@@ -144,7 +115,10 @@ internal class DarkroomModel(
     /** The neutral scan of the open negative, once there is one. With it, comparing again is instant. */
     private var neutral: Scan.Ready? = null
 
-    /** The last recipe of the open negative that was sent to the queue, which never has grain. */
+    /**
+     * The last recipe of the open negative that was sent to the queue, which never has grain. Null if
+     * the queue may have another one, or a scan that has grain although the user has turned it off.
+     */
     private var remembered: Recipe? = null
 
     /**
@@ -171,7 +145,11 @@ internal class DarkroomModel(
         intake,
         phone,
         viewModelScope,
-        render = { file, recipe -> withContext(renders) { render(file, recipe) { ensureActive() } } },
+        render = { file, recipe, onProgress ->
+            withContext(renders) {
+                render(file, recipe, { ensureActive() }, NeutralRenderer.DEFAULT_THREADS, onProgress)
+            }
+        },
         onTrouble = ::reportTrouble,
     )
 
@@ -195,16 +173,30 @@ internal class DarkroomModel(
             val last = saved.get<String>(OPEN_RECIPE)?.let { Recipe.parse(it) }
             load {
                 val negative = withContext(Dispatchers.IO) { negatives.find(name) }
-                if (negative != null) negative to (last ?: lastRecipe(negative))
-                else leftover(File(app.noBackupFilesDir, name))
+                when {
+                    negative == null -> leftover(File(app.noBackupFilesDir, name))
+                    last != null -> Opening(negative, last)
+                    else -> asItWas(negative)
+                }
             }
         }
     }
 
     override fun onCleared() = desk.close()
 
-    /** Whether the app is on screen. Nothing develops while it isn't. */
-    fun setVisible(visible: Boolean) = desk.setVisible(visible)
+    /** Whether the app is on screen. Once it no longer is, nothing develops until it is back. */
+    fun setVisible(visible: Boolean) {
+        desk.setVisible(visible) // First, so that whatever carries on knows how warm the phone is by now.
+        if (hidden == !visible) return
+        hidden = !visible
+        if (hidden) {
+            development?.cancel()
+            progress = null
+        } else {
+            frame?.takeIf { it.scan == Scan.Developing }?.let { startRender(it) }
+        }
+        inspector.setPaused(hidden)
+    }
 
     fun onMemoryPressure() = desk.checkResources()
 
@@ -277,26 +269,29 @@ internal class DarkroomModel(
 
     /** Opens a frame with the last recipe that worked for it. The [frame] changes once that is read. */
     fun develop(negative: Negative) {
-        if (frame?.negative == negative) cancelOpening() else load { negative to lastRecipe(negative) }
+        if (frame?.negative == negative) cancelOpening() else load { asItWas(negative) }
     }
 
-    private suspend fun lastRecipe(negative: Negative) = desk.recipeOf(negative.file) ?: Recipe()
+    private suspend fun asItWas(negative: Negative): Opening {
+        val grainy = desk.grainScan(negative.file)
+        return Opening(negative, grainy?.recipe ?: desk.recipeOf(negative.file) ?: Recipe(), grainy)
+    }
 
-    /** What to open once [original] is missing: the scan that the queue has made of it, if any. */
-    private suspend fun leftover(original: File): Pair<Negative, Recipe>? {
+    /** What to open once [original] is missing: the scan that the queue has of it, if any. */
+    private suspend fun leftover(original: File): Opening? {
         val entry = desk.find(original) ?: return null
         val recipe = entry.scan?.let { Recipe.parse(it.recipe) } ?: return null
-        return entry.negative to recipe
+        return Opening(entry.negative, recipe)
     }
 
     /** Opens what [find] returns, if anything. */
-    private fun load(find: suspend () -> Pair<Negative, Recipe>?) {
+    private fun load(find: suspend () -> Opening?) {
         cancelOpening()
         desk.setEditing(true)
         opening = viewModelScope.launch {
             val found = find()
             if (found != null) {
-                start(found.first, found.second)
+                start(found.negative, found.recipe, found.scan)
             } else {
                 opening = null
                 updateEditing()
@@ -330,8 +325,11 @@ internal class DarkroomModel(
         }
     }
 
-    /** The work of [develop]. The [opening] job ends with it, so this must not cancel that. */
-    private fun start(negative: Negative, recipe: Recipe) {
+    /**
+     * The work of [develop], which is done at once if there is a [scan] with that recipe. The [opening]
+     * job ends with it, so this must not cancel that.
+     */
+    private fun start(negative: Negative, recipe: Recipe, scan: Scan.Ready? = null) {
         desk.setEditing(true)
         val open = frame?.takeIf { it.negative == negative }
         if (open == null) {
@@ -340,7 +338,7 @@ internal class DarkroomModel(
             forgetFrame()
         }
         // During a comparison, the last scan of the film rather than the Neutral on screen.
-        val finished = film?.finished ?: open?.finished
+        val finished = scan ?: film?.finished ?: open?.finished
         if (open == null || open.recipe != recipe) {
             film = null
         } else if (open.scan !is Scan.Failed) {
@@ -422,7 +420,22 @@ internal class DarkroomModel(
             }
             else -> {
                 cancelOpening()
+                if (base.recipe.grain && next == base.recipe.copy(grain = false)) dropGrain(base.negative, next)
                 start(base.negative, next)
+            }
+        }
+    }
+
+    /**
+     * Has a photo whose grain was turned off open without it from now on. Doesn't wait until the [smooth]
+     * scan is there, as the photo or the app may be closed before that.
+     */
+    private fun dropGrain(negative: Negative, smooth: Recipe) {
+        remembered = null // Or that scan might not try again what fails here.
+        viewModelScope.launch {
+            withContext(NonCancellable) {
+                val dropped = desk.dropGrain(negative.file, smooth)
+                if (!dropped && frame?.negative == negative) unremembered = lookNotKept()
             }
         }
     }
@@ -437,7 +450,7 @@ internal class DarkroomModel(
         film = null
         keepOpen(open.negative, open.recipe)
         when (open.scan) {
-            is Scan.Ready -> remember(open.negative, open.recipe)
+            is Scan.Ready -> remember(open.negative, open.scan)
             is Scan.Failed -> show(open.negative, open.recipe, open.finished)
             Scan.Developing -> Unit // Remembered once it is ready.
         }
@@ -463,18 +476,24 @@ internal class DarkroomModel(
 
     /**
      * Looks closer at the photo on screen, or goes back to the whole frame. See [GrainInspector.open]. A
-     * comparison of the whole frame ends, as the microscope looks at the film.
+     * comparison of the whole frame ends, as the microscope looks at the film. If the whole frame is still
+     * [getting its grain][Frame.growingGrain], that is turned off, or the microscope would have to wait.
      */
     fun inspect(mode: InspectionMode, fx: Float = .5f, fy: Float = .5f) {
         // Ending the comparison can leave no scan, if the film was never finished. This one is as large.
         val scan = frame?.shown
-        if (comparing && mode != InspectionMode.Frame) compare()
+        if (mode != InspectionMode.Frame) {
+            if (comparing) compare()
+            // Back to the smooth scan. If the photo has none in this look yet, one doesn't take long.
+            if (frame?.growingGrain == true) setGrain(false)
+        }
         inspector.open(mode, scan, fx, fy)
     }
 
     /** Changes what is on screen, and lets the [inspector] catch up. */
     private fun place(next: Frame) {
         frame = next
+        progress = null
         inspector.update()
     }
 
@@ -488,12 +507,27 @@ internal class DarkroomModel(
             finish(negative, ready)
             return
         }
-        place(Frame(negative, recipe, Scan.Developing, finished))
+        val developing = Frame(negative, recipe, Scan.Developing, finished)
+        place(developing)
+        if (!hidden) startRender(developing)
+    }
+
+    /** Finishes a frame that is [developing] and on screen, unless something else takes its place. */
+    private fun startRender(developing: Frame) {
+        val negative = developing.negative
+        val recipe = developing.recipe
         development = viewModelScope.launch {
+            desk.checkResources()
+            // From the render's thread to this one. What arrives late is of a frame that is gone.
+            val report = { done: Int, total: Int ->
+                launch { if (frame === developing) progress = RenderProgressState(done, total) }
+                Unit
+            }
             val scan = try {
                 withContext(renders) {
                     desk.cachedScan(negative.file, recipe) ?: run {
-                        val jpeg = render(negative.file, recipe) { ensureActive() }
+                        val pace = EditorPace(desk.resources, ensureActive = { ensureActive() }, report)
+                        val jpeg = render(negative.file, recipe, pace::checkActive, pace.threads, pace::onProgress)
                         ensureActive()
                         decodeScan(recipe, jpeg)
                     }
@@ -510,7 +544,7 @@ internal class DarkroomModel(
             if (scan is Scan.Ready) {
                 finish(negative, scan)
             } else {
-                place(Frame(negative, recipe, scan, finished))
+                place(Frame(negative, recipe, scan, developing.finished))
             }
         }
     }
@@ -519,26 +553,26 @@ internal class DarkroomModel(
     private fun finish(negative: Negative, scan: Scan.Ready) {
         place(Frame(negative, scan.recipe, scan, scan))
         if (!scan.recipe.film) neutral = scan
-        if (!comparing) remember(negative, scan.recipe)
+        if (!comparing) remember(negative, scan)
     }
 
     /**
-     * Has the queue keep [recipe] and develop the photo with it, unless that was already done. Closing
+     * Has the queue keep the recipe of [scan] and then the scan itself, unless that was already done.
+     * Without the scan, the queue would develop the photo with that recipe, but never with grain. Closing
      * the photo or the darkroom right away doesn't stop this.
      */
-    private fun remember(negative: Negative, recipe: Recipe) {
-        val persisted = recipe.copy(grain = false)
-        if (persisted == remembered && unremembered == null) return
+    private fun remember(negative: Negative, scan: Scan.Ready) {
+        val persisted = scan.recipe.copy(grain = false)
+        val known = persisted == remembered && unremembered == null
         remembered = persisted
         viewModelScope.launch {
             withContext(NonCancellable) {
-                val failure = if (desk.setRecipe(negative.file, persisted)) {
-                    null
-                } else {
-                    Notice("CamApp couldn't remember the look of this photo. Check free storage.", failed = true)
+                if (!known) {
+                    val failure = if (desk.setRecipe(negative.file, scan.recipe)) null else lookNotKept()
+                    // By now another photo may be open, or a newer recipe on its way to the queue.
+                    if (frame?.negative == negative && remembered == persisted) unremembered = failure
                 }
-                // By now another photo may be open, or a newer recipe on its way to the queue.
-                if (frame?.negative == negative && remembered == persisted) unremembered = failure
+                desk.adoptScan(negative.file, scan.recipe, scan.jpeg)
             }
         }
     }
@@ -550,6 +584,7 @@ internal class DarkroomModel(
         dismissNotice()
         for (key in listOf(OPEN_FRAME, OPEN_RECIPE)) saved.remove<Any>(key)
         frame = null
+        progress = null
         inspector.close()
         forgetFrame()
         updateEditing()
@@ -666,6 +701,9 @@ internal class DarkroomModel(
 internal fun queueOf(app: Application): FrameQueue =
     FrameQueue.of(app, Recipe().format(), Recipes(File(app.noBackupFilesDir, "recipes")))
 
+private fun lookNotKept() =
+    Notice("CamApp couldn't remember the look of this photo. Check free storage.", failed = true)
+
 /** What Gallery calls the JPEG of [negative] made with [recipe]. */
 internal fun jpegName(negative: Negative, recipe: Recipe): String {
     val grain = if (recipe.grain) "_Grain" else ""
@@ -674,5 +712,8 @@ internal fun jpegName(negative: Negative, recipe: Recipe): String {
 }
 
 /** The DNG reader words its IllegalArgumentExceptions for people. Other messages are for developers. */
-private fun refusal(error: Exception) =
-    (error as? IllegalArgumentException)?.message ?: "The file couldn't be read."
+private fun refusal(error: Exception) = when (error) {
+    is TooWarmException -> error.reason
+    is IllegalArgumentException -> error.message
+    else -> null
+} ?: "The file couldn't be read."

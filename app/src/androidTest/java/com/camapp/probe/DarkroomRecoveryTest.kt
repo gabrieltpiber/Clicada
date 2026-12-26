@@ -95,21 +95,35 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         assertEquals(1, onMain { model.queueFrames.value!!.size })
     }
 
-    @Test fun theQueueReplacesADamagedScan() {
+    @Test fun theEditorReplacesADamagedScan() {
         val entry = developed()
         entry.scan!!.jpeg.writeText("Not a JPEG")
         onMain { model.open(entry) }
         await { model.frame?.scan as? Scan.Ready }
-        assertEquals(2, renders.get())
-        onMain { model.closeFrame() }
         val repaired = await { frame(1)?.takeIf { it.stage == Stage.Ready && it.scan != entry.scan }?.scan }
-        assertEquals(3, renders.get())
         assertFalse(entry.scan!!.jpeg.exists())
 
-        onMain { model.open(entry) }
+        onMain {
+            model.closeFrame()
+            model.open(entry)
+        }
         val scan = await { model.frame?.scan as? Scan.Ready }
         assertArrayEquals(repaired.jpeg.readBytes(), scan.jpeg)
+        assertEquals(2, renders.get())
+    }
+
+    @Test fun theQueueReplacesADamagedScanIfTheEditorDoesNot() {
+        val entry = developed()
+        entry.scan!!.jpeg.writeText("Not a JPEG")
+        stuck = entry.original
+        onMain { model.open(entry) }
+        await { renders.get().takeIf { it == 2 } }
+        onMain { model.closeFrame() }
+        stuck = null
+        val repaired = await { frame(1)?.takeIf { it.stage == Stage.Ready && it.scan != entry.scan }?.scan }
+        assertEquals(Recipe().format(), repaired.recipe)
         assertEquals(3, renders.get())
+        assertFalse(entry.scan!!.jpeg.exists())
     }
 
     @Test fun aPhotoWithoutItsOriginalStillGivesItsJpeg() {

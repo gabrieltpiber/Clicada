@@ -41,6 +41,19 @@ class CaptionTest {
         )
     }
 
+    @Test fun saysHowFarTheOneOnItsWayIs() {
+        val progress = RenderProgressState(done = 20, total = 47)
+        assertEquals(
+            "Developing Silver with grain and adjustments… 42%" to "Still showing Silver",
+            captionOf(full, Scan.Developing, ready(plain), progress = progress),
+        )
+        val brighter = full.copy(adjustments = Adjustments(stops = 2f))
+        assertEquals(
+            "Developing changes… 42%" to "Still showing the last one",
+            captionOf(brighter, Scan.Developing, ready(full), progress = progress),
+        )
+    }
+
     @Test fun tellsAFailureFromAPhotoThatIsStillToCome() {
         assertEquals("Silver" to "Not developed yet", captionOf(plain, Scan.Developing, finished = null))
         assertEquals("Silver" to "Couldn't develop", captionOf(plain, Scan.Failed("Broken."), finished = null))
@@ -51,8 +64,16 @@ class CaptionTest {
         )
     }
 
-    private fun captionOf(recipe: Recipe, scan: Scan, finished: Scan.Ready?, compared: Recipe? = null) =
-        caption(Frame(Negative(File("CAM_1_1.dng"), modified = 1, size = 1), recipe, scan, finished), compared)
+    private fun captionOf(
+        recipe: Recipe,
+        scan: Scan,
+        finished: Scan.Ready?,
+        compared: Recipe? = null,
+        progress: RenderProgressState? = null,
+    ): Pair<String, String> {
+        val negative = Negative(File("CAM_1_1.dng"), modified = 1, size = 1)
+        return caption(Frame(negative, recipe, scan, finished), compared, progress)
+    }
 
     private fun ready(recipe: Recipe) = Scan.Ready(recipe, unseen, width = 40, height = 30, jpeg = ByteArray(0))
 
