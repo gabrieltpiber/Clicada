@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.os.SystemClock
 import java.io.File
 import java.util.concurrent.CancellationException
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import org.junit.Assert.assertArrayEquals
@@ -133,7 +134,8 @@ class LookRenderTest {
         val file = write(chart(orientation = 1))
         val sliver = write(sliver())
         for (look in blackAndWhite) {
-            for (adjustments in listOf(2000, 5500, 7500).map { Adjustments(kelvin = it) } + Adjustments() + ADJUSTED) {
+            val balances = listOf(2000, 5500, 7500).map { Adjustments(kelvin = it) } + AS_SHOT
+            for (adjustments in balances + Adjustments() + ADJUSTED) {
                 assertGrey("$look with $adjustments", NeutralRenderer.render(file, look, adjustments = adjustments))
             }
             assertGrey("$look with grain", NeutralRenderer.render(sliver, look, grain = true))
@@ -167,6 +169,34 @@ class LookRenderTest {
         for (look in films - blackAndWhite) assertRises("$look by kelvin", listOf(3200, 4500, 7500).map {
             warmth(greyPatch(file, look, Adjustments(stops = -2f, kelvin = it)))
         })
+    }
+
+    /**
+     * The same chart in daylight and in greenish light. Only the white balance that the camera noted for each
+     * makes grey look alike in both, as no colour temperature takes out a tint.
+     */
+    @Test fun balancesTheFilmAsShotIncludingTheTint() {
+        val daylight = write(chart(orientation = 1))
+        val greenish = write(
+            ChartDng.encode(orientation = 1, across = LARGER, down = LARGER, neutral = ChartDng.GREENISH),
+        )
+        for (look in listOf(Look.Tungsten, Look.Daylight)) {
+            val expected = greyPatch(daylight, look, AS_SHOT)
+            fun strays(adjustments: Adjustments): Int {
+                val grey = greyPatch(greenish, look, adjustments)
+                return maxOf(
+                    abs(redCast(grey) - redCast(expected)),
+                    abs(blueCast(grey) - blueCast(expected)),
+                )
+            }
+            val asShot = strays(AS_SHOT)
+            assertTrue("$look as shot is $asShot off", asShot <= 6)
+            val others = listOf(2000, 3200, 4500, 5500, 7500).map { Adjustments(kelvin = it) } + Adjustments()
+            for (other in others) {
+                val off = strays(other)
+                assertTrue("$look with $other is only $off off", off >= 15)
+            }
+        }
     }
 
     /** The engine has the balance of every film too. The app shows its own number, so they have to agree. */
@@ -224,8 +254,9 @@ class LookRenderTest {
         assertTrue(neutral.sameAs(NeutralRenderer.render(file, Look.Neutral)))
         // It has no crystals to show, and doesn't mind that the chart is too small for them.
         assertTrue(neutral.sameAs(NeutralRenderer.render(file, Look.Neutral, grain = true)))
-        val adjusted = Adjustments(stops = 2f, kelvin = 7500, glow = 2f, lift = 2f)
-        assertTrue(neutral.sameAs(NeutralRenderer.render(file, Look.Neutral, adjustments = adjusted)))
+        for (adjusted in listOf(Adjustments(stops = 2f, kelvin = 7500, glow = 2f, lift = 2f), AS_SHOT)) {
+            assertTrue(neutral.sameAs(NeutralRenderer.render(file, Look.Neutral, adjustments = adjusted)))
+        }
     }
 
     /** The neutral scan does without this matrix, so the file can be imported. */
@@ -440,6 +471,10 @@ class LookRenderTest {
 
     private fun warmth(pixel: Int) = Color.red(pixel) - Color.blue(pixel)
 
+    private fun redCast(pixel: Int) = Color.red(pixel) - Color.green(pixel)
+
+    private fun blueCast(pixel: Int) = Color.blue(pixel) - Color.green(pixel)
+
     /** How far a pixel is from grey. */
     private fun colour(pixel: Int): Int {
         val (red, green, blue) = listOf(Color.red(pixel), Color.green(pixel), Color.blue(pixel))
@@ -450,6 +485,8 @@ class LookRenderTest {
 
     private companion object {
         val ADJUSTED = Adjustments(stops = 1f, kelvin = 4000, glow = 2f, lift = 1f)
+
+        val AS_SHOT = Adjustments(kelvin = Adjustments.AS_SHOT_BALANCE)
 
         /** Makes the chart 240 x 144. */
         const val LARGER = 3

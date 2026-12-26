@@ -47,7 +47,7 @@ Ortho takes the place of **Black Sun**, which you can no longer pick. A photo al
 - CamApp keeps free storage in reserve for the scans that are still to come. If there isn't enough for another photo, it says so when you press the shutter or import. You can still open and delete photos.
 - An import stops with a message if the app that has the file doesn't respond for 30 seconds or takes longer than five minutes, and you can try again.
 
-**Choose a film.** Open a photo and pick a look from the row, or tap **All** to see every look with a short description. **Adjust** sets **Exposure**, **Balance**, **Glow** and **Shadows**, and the photo develops again when you let go of the slider. Your adjustments follow you from film to film, but choosing Neutral drops them. Each photo reopens with its last look and adjustments.
+**Choose a film.** Open a photo and pick a look from the row, or tap **All** to see every look with a short description. **Adjust** sets **Exposure**, **Balance**, **Glow** and **Shadows**, and the photo develops again when you let go of the slider. **Balance** starts at the colour temperature of the film. **As shot** uses the white balance that the camera noted in the DNG instead, tint included, and the scale sets 2000 to 7500 K by hand. **Film default** or **Reset** goes back. Your adjustments follow you from film to film, but choosing Neutral drops them. Each photo reopens with its last look and adjustments.
 
 **Compare** shows the photo in Neutral until you tap it again. Pinch or double-tap to zoom. The photo keeps its place while you compare, and **Fit** brings all of it back.
 

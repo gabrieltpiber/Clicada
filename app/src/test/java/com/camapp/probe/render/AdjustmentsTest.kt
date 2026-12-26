@@ -11,13 +11,19 @@ class AdjustmentsTest {
         Adjustments(stops = 3f, kelvin = 7500, glow = 2f, lift = 2f)
     }
 
+    /** Only this one code beside the default. The engine and saved recipes know it by its number. */
+    @Test fun takesTheBalanceOfTheCamera() {
+        assertEquals(1, Adjustments.AS_SHOT_BALANCE)
+        assertEquals(1, Adjustments(kelvin = Adjustments.AS_SHOT_BALANCE).kelvin)
+    }
+
     @Test fun leavesTheLookAloneByDefault() {
         assertEquals(Adjustments(stops = 0f, kelvin = 0, glow = 1f, lift = 0f), Adjustments())
     }
 
     @Test fun refusesNumbersOutOfRange() {
         for (stops in listOf(-3.01f, 3.01f) + NOT_FINITE) assertRefused { Adjustments(stops = stops) }
-        for (kelvin in listOf(Int.MIN_VALUE, -1, 1, 1999, 7501, Int.MAX_VALUE)) {
+        for (kelvin in listOf(Int.MIN_VALUE, -1, 2, 1999, 7501, Int.MAX_VALUE)) {
             assertRefused { Adjustments(kelvin = kelvin) }
         }
         for (glow in listOf(-0.01f, 2.01f) + NOT_FINITE) assertRefused { Adjustments(glow = glow) }

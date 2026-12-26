@@ -169,6 +169,42 @@ internal class DarkroomModelTest : QueuedDarkroom() {
         awaitScan(silver.recipe)
     }
 
+    @Test fun theBalanceOfTheCameraStaysWithThePhotoUntilItIsReset() {
+        val asShot = Adjustments(kelvin = Adjustments.AS_SHOT_BALANCE)
+        val negative = importNegative(ChartDng.encode(orientation = 1, neutral = ChartDng.GREENISH))
+        onMain { model.develop(negative) }
+        val plain = awaitScan(Recipe())
+        onMain { model.adjust(asShot) }
+        val film = awaitScan(Recipe(adjustments = asShot))
+        assertArrayEquals(render(negative, film.recipe), film.jpeg)
+        assertFalse("Nothing changed", film.jpeg.contentEquals(plain.jpeg))
+
+        onMain {
+            model.adjust(asShot) // Already so, and nothing starts over.
+            assertSame(film, model.frame?.scan)
+            model.compare()
+        }
+        awaitScan(Recipe(Look.Neutral))
+        onMain {
+            model.compare()
+            assertSame(film, model.frame?.scan)
+            model.choose(Look.Silver)
+        }
+        val silver = awaitScan(Recipe(Look.Silver, adjustments = asShot))
+
+        val restored = realDarkroom()
+        assertEquals(silver.recipe, await { restored.frame?.recipe })
+        restart()
+        onMain { model.develop(negative) }
+        assertArrayEquals(silver.jpeg, awaitScan(silver.recipe).jpeg)
+
+        onMain {
+            model.resetAdjustments()
+            model.choose(Look.Daylight)
+        }
+        assertArrayEquals(plain.jpeg, awaitScan(Recipe()).jpeg)
+    }
+
     /** The picker no longer has it, but nothing else may treat such a photo differently. */
     @Test fun aPhotoSavedInBlackSunStaysInIt() {
         val negative = importNegative(ChartDng.encode(orientation = 1))

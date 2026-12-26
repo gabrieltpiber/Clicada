@@ -9,8 +9,8 @@ internal data class Adjustments(
     /** Exposure compensation. It changes the negative, and with it the grain and the glow. */
     val stops: Float = 0f,
     /**
-     * The colour temperature of the light in which grey looks grey, or [FILM_BALANCE]. The higher it
-     * is, the warmer the photo.
+     * The colour temperature of the light in which grey looks grey, or [FILM_BALANCE] or
+     * [AS_SHOT_BALANCE]. The higher it is, the warmer the photo.
      */
     val kelvin: Int = FILM_BALANCE,
     /** The strength of the glow around lamps, where 1 is that of the look and 0 is none. */
@@ -21,7 +21,7 @@ internal data class Adjustments(
     init {
         // NaN lies in no range.
         require(stops in STOPS) { "The exposure is $stops stops, which isn't in $STOPS." }
-        require(kelvin == FILM_BALANCE || kelvin in KELVIN) {
+        require(kelvin == FILM_BALANCE || kelvin == AS_SHOT_BALANCE || kelvin in KELVIN) {
             "The balance is $kelvin K, which isn't in $KELVIN."
         }
         require(glow in GLOW) { "The glow is $glow, which isn't in $GLOW." }
@@ -31,6 +31,12 @@ internal data class Adjustments(
     companion object {
         /** Stands for the balance that the [Look] has of its own. */
         const val FILM_BALANCE = 0
+
+        /**
+         * Stands for the white balance that the camera noted in the DNG, tint included. It is a code that
+         * the engine and saved recipes share, not a temperature, so never show it as one.
+         */
+        const val AS_SHOT_BALANCE = 1
 
         val STOPS = -3f..3f
         val KELVIN = 2000..7500
