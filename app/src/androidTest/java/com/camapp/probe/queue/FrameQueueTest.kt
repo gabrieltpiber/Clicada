@@ -719,6 +719,16 @@ class FrameQueueTest {
         assertEquals(emptyList<File>(), app.scans.listFiles().orEmpty().toList())
     }
 
+    /** The scan is there already, but not yet for this look. */
+    @Test fun keepingTheSameScanWithAnotherRecipeStillChangesThat() = test {
+        val app = Run()
+        app.register("CAM_1_1.dng")
+        app.keep(1, GRAINY)
+        assertEquals(Kept.Scan, app.keep(1, GRAINY, recipe = COOL))
+        assertEquals(Triple(COOL, Stage.Ready, GRAINY), app.frame(1).run { Triple(recipe, stage, scan?.recipe) })
+        assertEquals(1, app.scans.listFiles()!!.size)
+    }
+
     @Test fun leavesAnotherRecipeAloneIfItWasToldTo() = test {
         val app = Run()
         app.register("CAM_1_1.dng")
@@ -896,23 +906,6 @@ class FrameQueueTest {
         assertEquals(setOf("CAM_1_1.dng", "CAM_2_1.dng"), next.strip().map { it.original.name }.toSet())
         assertTrue(next.strip().all { it.stage == Stage.Waiting && it.original.exists() })
         assertEquals(emptyList<File>(), next.scans.listFiles().orEmpty().toList())
-    }
-
-    @Test fun keepsRoomForEveryUnfinishedScan() = test {
-        val app = Run()
-        app.freeBytes = (30 + 64 + 256) * MIB
-        assertTrue(app.queue.hasRoom(30 * MIB))
-        assertFalse(app.queue.hasRoom(30 * MIB + 1))
-
-        app.register("CAM_1_1.dng")
-        assertFalse(app.queue.hasRoom(30 * MIB))
-        app.freeBytes += 64 * MIB
-        assertTrue(app.queue.hasRoom(30 * MIB))
-
-        // A finished scan has taken its space already.
-        app.develop()
-        app.freeBytes -= 64 * MIB
-        assertTrue(app.queue.hasRoom(30 * MIB))
     }
 
     @Test fun writesThroughToStorage() = test {

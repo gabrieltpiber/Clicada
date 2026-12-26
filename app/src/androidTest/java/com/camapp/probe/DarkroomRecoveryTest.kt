@@ -1,6 +1,7 @@
 package com.camapp.probe
 
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.MediaStore.Images.Media
@@ -12,8 +13,13 @@ import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.ChartDng
 import com.camapp.probe.render.Look
 import java.io.File
+import java.io.FilterOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -155,15 +161,173 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         val taken = shoot()
         assertFalse(taken.noted)
         assertArrayEquals(bytes, taken.file.readBytes())
-        val notice = await { model.trouble }
-        assertTrue(notice.text, notice.failed && "look" in notice.text)
+        assertEquals(listOf(CaptureProblem.LookNotNoted), onMain { model.captureProblems.value })
         // It still reaches the queue, as the app hasn't stopped.
         assertEquals(taken.file to silver.format(), awaitStage(1, Stage.Waiting).run { original to recipe })
 
         model = darkroom()
+        onMain { model.dismissCaptureProblems() }
         assertTrue(shoot().noted)
         awaitStage(2, Stage.Waiting)
-        assertNull(onMain { model.trouble })
+        assertEquals(emptyList<CaptureProblem>(), onMain { model.captureProblems.value })
+    }
+
+    @Test fun aPhotoThatIsLostAfterTheDarkroomClosedIsReportedInTheNextOne() {
+        val closed = model
+        closeDarkrooms()
+        // As from the thread of the camera, and from the one that writes the DNG.
+        closed.reportCaptureProblem(CaptureProblem.Lost)
+        closed.registerCapture(File(originals, "CAM_1_1.dng").apply { writeText("A negative") }, Look.Daylight, noted = false)
+        closed.reportCaptureProblem(CaptureProblem.NotSaved)
+
+        val all = listOf(CaptureProblem.Lost, CaptureProblem.LookNotNoted, CaptureProblem.NotSaved)
+        repeat(2) { // It isn't over just because a screen has shown it.
+            model = darkroom()
+            assertEquals(all, onMain { model.captureProblems.value })
+        }
+        awaitStage(1, Stage.Waiting)
+        onMain { model.leaveRoll() }
+        assertEquals(emptyList<CaptureProblem>(), onMain { model.captureProblems.value })
+    }
+
+    /** Two photos that are gone are more than one, and the user has to know. */
+    @Test fun everyPhotoThatFailsIsReportedInOrder() {
+        val problems = listOf(CaptureProblem.NotSaved, CaptureProblem.Lost, CaptureProblem.NotSaved, CaptureProblem.NotSaved)
+        problems.forEach { model.reportCaptureProblem(it) }
+        assertEquals(problems, onMain { model.captureProblems.value })
+
+        repeat(100) { model.reportCaptureProblem(CaptureProblem.Lost) }
+        val last = onMain { model.captureProblems.value }
+        assertTrue("${last.size}", last.size in 2..20 && last.all { it == CaptureProblem.Lost })
+        onMain { model.leaveRoll() }
+        assertEquals(emptyList<CaptureProblem>(), onMain { model.captureProblems.value })
+    }
+
+    @Test fun deletingOrClosingAPhotoKeepsWhatWentWrongWithAnother() {
+        val problems = listOf(CaptureProblem.Lost)
+        capture("CAM_1_1.dng")
+        val first = awaitStage(1, Stage.Waiting)
+        capture("CAM_2_1.dng")
+        awaitStage(2, Stage.Waiting)
+        model.reportCaptureProblem(CaptureProblem.Lost)
+        onMain { model.deleteFrame(2) } // On the roll, as none is open.
+        await { model.queueFrames.value?.takeIf { it.size == 1 } }
+        assertEquals(problems, onMain { model.captureProblems.value })
+
+        await { model.status as? Notice } // Or the roll would still be busy.
+        onMain { model.open(first) }
+        await { model.frame }
+        onMain { model.closeFrame() }
+        assertEquals(problems, onMain { model.captureProblems.value })
+        onMain { model.open(first) }
+        await { model.frame }
+        onMain { model.deleteFrame(1) }
+        await { model.queueFrames.value?.isEmpty()?.takeIf { it } }
+        assertEquals(problems, onMain { model.captureProblems.value })
+    }
+
+    /** As with a tap on the shutter just when the camera closes. */
+    @Test fun aShutterPressThatIsIgnoredKeepsWhatWentWrongBefore() {
+        model.reportCaptureProblem(CaptureProblem.NotSaved)
+        var outcomes = 0
+        CameraConnection().shoot(0, Recipe(), model::dismissCaptureProblems, { outcomes++ }, { outcomes++ })
+        val answered = CountDownLatch(1)
+        cameraQueue.post { answered.countDown() }
+        assertTrue(answered.await(AWAIT_MILLIS, TimeUnit.MILLISECONDS))
+        assertEquals(listOf(CaptureProblem.NotSaved), onMain { model.captureProblems.value })
+        assertEquals(0, outcomes)
+    }
+
+    @Test fun anImportEndsWithItsDarkroomEvenIfTheProviderNeverAnswers() {
+        val gate = Gate()
+        try {
+            model = darkroom(openImport = { gate.pass(); null }, stallMillis = 100 * AWAIT_MILLIS)
+            onMain { model.importDng(Uri.EMPTY) }
+            gate.awaitArrival()
+            val begun = SystemClock.uptimeMillis()
+            closeDarkrooms()
+            assertTrue(SystemClock.uptimeMillis() - begun < AWAIT_MILLIS)
+            assertEquals(emptyList<String>(), originals.list().orEmpty().filter { it.startsWith("IMP_") })
+        } finally {
+            gate.open()
+        }
+    }
+
+    /** Neither the import nor the deletion after it may wait for a provider that never answers. */
+    @Test fun anImportThatStallsFailsAndFreesTheRoll() {
+        val gate = Gate()
+        val source = File(folder.root, "picked").apply { writeBytes(ChartDng.encode(orientation = 1)) }
+        val stalls = listOf<(Uri) -> InputStream?>(
+            { gate.pass(); null },
+            {
+                object : InputStream() {
+                    override fun read(): Int = (-1).also { gate.pass() }
+                }
+            },
+        )
+        capture("CAM_1_1.dng")
+        awaitStage(1, Stage.Waiting)
+        try {
+            for (stall in stalls) {
+                model = darkroom(openImport = stall, stallMillis = 200)
+                await { frame(1) }
+                onMain { model.importDng(Uri.fromFile(source)) }
+                val refusal = await { model.status as? Notice }
+                assertTrue(refusal.text, refusal.failed && "stopped responding" in refusal.text)
+                assertEquals(emptyList<String>(), originals.list().orEmpty().filter { it.startsWith("IMP_") })
+            }
+            model = darkroom()
+            await { frame(1) }
+            onMain { model.importDng(Uri.fromFile(source)) }
+            val notice = await { model.status as? Notice }
+            assertFalse(notice.text, notice.failed)
+            onMain { model.deleteFrame(1) }
+            await { model.queueFrames.value?.takeIf { frames -> frames.none { it.number == 1L } } }
+        } finally {
+            gate.open()
+        }
+    }
+
+    @Test fun lowStorageRefusesAnImportButNotADeletion() {
+        developed()
+        val source = File(folder.root, "picked").apply { writeBytes(ChartDng.encode(orientation = 1)) }
+        freeBytes = 200L shl 20 // Plenty for the file, but not for what comes after it.
+        onMain { model.importDng(Uri.fromFile(source)) }
+        val refusal = await { model.status as? Notice }
+        assertTrue(refusal.text, refusal.failed && "free storage" in refusal.text)
+        assertEquals(1, model.negatives.list().size)
+        assertEquals(1L, runBlocking { queue.frames.first() }.single().number)
+
+        onMain { model.open(frame(1)!!) }
+        await { model.frame?.scan as? Scan.Ready }
+        onMain { model.deleteFrame(1) }
+        await { model.queueFrames.value?.isEmpty()?.takeIf { it } }
+        await { model.status as? Notice } // Or the roll would still be busy.
+
+        freeBytes = Long.MAX_VALUE
+        onMain { model.importDng(Uri.fromFile(source)) }
+        await { frame(2) }
+    }
+
+    /** The pipe takes every byte, and only its other end knows that they went nowhere. */
+    @Test fun anExportFailsIfItsProviderReportsAnError() {
+        capture("CAM_1_1.dng")
+        val entry = awaitStage(1, Stage.Waiting)
+        model = darkroom {
+            val (read, write) = ParcelFileDescriptor.createReliablePipe()
+            object : FilterOutputStream(DocumentOutput(write)) {
+                override fun close() {
+                    read.closeWithError("The upload failed.")
+                    super.close()
+                }
+            }
+        }
+        await { frame(1) }
+        onMain { model.open(entry) }
+        await { model.frame }
+        onMain { model.exportOriginal(entry.negative, Uri.EMPTY) }
+        val refusal = await { model.status as? Notice }
+        assertTrue(refusal.text, refusal.failed && "may be incomplete" in refusal.text)
     }
 
     @Test fun retriesEndAndStartAgainWhenTheAppIsBack() {

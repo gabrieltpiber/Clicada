@@ -15,6 +15,9 @@ import java.io.OutputStream
 import java.text.DateFormat
 import java.util.Date
 
+internal const val LOW_STORAGE =
+    "There isn't enough free storage to add and develop another photo. Free up some space and try again."
+
 private const val HEADROOM = 16L shl 20
 private const val MAX_IMPORT_BYTES = 96L shl 20 // The engine refuses anything larger.
 private const val CAPTURED = "CAM_"
@@ -25,11 +28,14 @@ private const val IMPORTED = "IMP_"
  * An import only becomes one if [requireDevelopable] accepts it. Until a new one is on the roll, one of
  * the [notes] says what to develop it with. An import without that note is refused, as it can be repeated. A
  * photo can't, so it is kept all the same.
+ *
+ * [roomToDevelop] tells whether there is space for another original of so many bytes and for what comes of it.
  */
 internal class Negatives(
     private val directory: File,
     private val requireDevelopable: (File) -> Unit = { NeutralRenderer.check(it) },
     private val notes: RecipeNotes = RecipeNotes(directory),
+    private val roomToDevelop: (Long) -> Boolean = { directory.usableSpace > it + HEADROOM },
 ) {
     data class Negative(val file: File, val modified: Long, val size: Long) {
         val imported get() = file.name.startsWith(IMPORTED)
@@ -42,7 +48,8 @@ internal class Negatives(
      */
     class Capture(val file: File, val noted: Boolean)
 
-    fun hasRoom(size: Size) = hasRoom(mosaicBytes(size.width, size.height))
+    /** Ask before taking a photo. One that was taken is kept if it fits at all, see [capture]. */
+    fun hasRoom(size: Size) = roomToDevelop(mosaicBytes(size.width, size.height))
 
     /** Newest first. Names can't order the list because captures and imports use different prefixes. */
     fun list(): List<Negative> = directory.listFiles { file -> file.extension == "dng" }
@@ -76,7 +83,13 @@ internal class Negatives(
     /** Keeps the photo that [write] writes, of about [bytes] bytes, to be developed with [recipe]. */
     fun capture(bytes: Long, recipe: Recipe, write: (OutputStream) -> Unit): Capture {
         var noted = true
-        val file = commit(CAPTURED, bytes, recipe, write, unnoted = { noted = false })
+        val file = commit(
+            CAPTURED,
+            hasRoom = { directory.usableSpace > bytes + HEADROOM },
+            recipe,
+            write,
+            unnoted = { noted = false },
+        )
         return Capture(file, noted)
     }
 
@@ -86,7 +99,7 @@ internal class Negatives(
      */
     fun admit(source: InputStream, recipe: Recipe): File = commit(
         IMPORTED,
-        MAX_IMPORT_BYTES,
+        hasRoom = { roomToDevelop(MAX_IMPORT_BYTES) },
         recipe,
         write = source::copyWithinLimit,
         verify = requireDevelopable,
@@ -99,7 +112,7 @@ internal class Negatives(
      */
     private fun commit(
         prefix: String,
-        bytes: Long,
+        hasRoom: () -> Boolean,
         recipe: Recipe,
         write: (OutputStream) -> Unit,
         verify: (File) -> Unit = {},
@@ -110,7 +123,7 @@ internal class Negatives(
                 notes.forget(it)
                 it.delete()
             }
-        require(hasRoom(bytes)) { "There isn't enough free space on this phone." }
+        require(hasRoom()) { LOW_STORAGE }
         val temporary = File.createTempFile("$prefix${System.currentTimeMillis()}_", ".part", directory)
         val target = File(directory, temporary.nameWithoutExtension + ".dng")
         try {
@@ -132,8 +145,6 @@ internal class Negatives(
             if (!target.exists()) notes.forget(target)
         }
     }
-
-    private fun hasRoom(bytes: Long) = directory.usableSpace > bytes + HEADROOM
 
     private fun describe(file: File) = Negative(file, file.lastModified(), file.length())
 }

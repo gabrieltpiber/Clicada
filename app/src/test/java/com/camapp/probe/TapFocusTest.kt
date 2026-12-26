@@ -113,6 +113,19 @@ class TapFocusTest {
         assertEquals(1, photos)
     }
 
+    @Test fun hurryingTakesAPhotoThatWaitsAndNoOther() {
+        focus.hurry()
+        focus.tap(a)
+        focus.hurry()
+        assertEquals(0, photos)
+        shoot()
+        repeat(2) { focus.hurry() }
+        assertEquals(1, photos)
+        assertTrue(focus.shooting)
+        clock.pass(TapFocus.SETTLE_MILLIS)
+        assertEquals(1, photos)
+    }
+
     @Test fun framesOfAnEarlierTapDoNotSettleTheNext() {
         val again = a.copy()
         focus.tap(a)

@@ -1,6 +1,7 @@
 package com.camapp.probe.queue
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabaseCorruptException
 import android.database.sqlite.SQLiteException
 import java.io.File
 import java.io.IOException
@@ -8,6 +9,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -15,9 +17,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -115,20 +119,26 @@ internal interface OldRecipes {
  * that recovery finds without a frame gets the one in its [note][RecipeNotes], or else in [oldRecipes], or
  * else the [defaultRecipe]. Notes and old recipes are gone once the frames have them.
  *
+ * If the database gets corrupt or lost, the frames come back from its [backup], with their numbers, recipes and
+ * finished scans. A corrupt one is set aside, and whatever was being asked for is done after that.
+ *
  * Calls can come from any thread. A change that has begun is completed even if its caller is
  * cancelled. When the phone's storage is full or broken, any call can throw and [frames] can fail.
  *
  * Use [of]. A second queue for the same [originals] would take the first one's render for a crash.
  */
 internal class FrameQueue(
-    private val database: QueueDatabase,
+    database: QueueDatabase,
     private val originals: File,
     private val defaultRecipe: String,
     private val oldRecipes: OldRecipes? = null,
     private val scans: ScanFiles = ScanFiles(File(originals, "queue/scans")),
+    private val backup: QueueBackup = QueueBackup(File(originals, "queue/backup.txt")),
     private val freeBytes: () -> Long = { originals.usableSpace },
 ) {
-    private val dao = database.queue()
+    /** Changes only under [changes], when a corrupt one is replaced. */
+    private val databases = MutableStateFlow(database)
+    private val dao get() = databases.value.queue()
     private val notes = RecipeNotes(originals)
     private val lane = Mutex()
     private val changes = Mutex()
@@ -153,21 +163,41 @@ internal class FrameQueue(
     /** The frames being read, each as it was when its reader got it. Changes only under [changes]. */
     private val readers = MutableStateFlow(emptyMap<Any, FrameRow>())
 
+    /** The scans that [store] is writing, which no frame has yet. A recovery can come in between. */
+    private val arriving: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** Replaced or damaged scans that go away with their last reader. */
     private val retired = mutableSetOf<String>()
 
+    /**
+     * How many frames still need space for a scan, as of the last change. Null as long as that isn't known:
+     * before the recovery, and after an error of the database.
+     */
+    @Volatile private var unfinished: Int? = null
+
     /** The strip, newest first. */
-    val frames: Flow<List<QueueFrame>> = observe { dao.observe() }.map { rows -> rows.map(::describe) }
+    val frames: Flow<List<QueueFrame>> = observe { it.observe() }.map { rows -> rows.map(::describe) }
 
     /** Whether the user has paused the queue. */
-    val paused: Flow<Boolean> = observe { dao.observePaused() }
+    val paused: Flow<Boolean> = observe { it.observePaused() }
 
     /**
      * Whether there is space for another original of up to [bytes], besides what the unfinished scans
      * and its own will need. Ask before writing one, so that a refusal doesn't use up a number.
      */
     suspend fun hasRoom(bytes: Long): Boolean = exclusively {
-        freeBytes() >= bytes + BYTES_PER_SCAN * (dao.countUnfinished() + 1) + SPARE_BYTES
+        unfinished = dao.countUnfinished()
+        hasRoomNow(bytes)
+    }
+
+    /**
+     * Like [hasRoom], but doesn't wait for changes that are under way, as the shutter can't. While it isn't
+     * known how many scans are unfinished, this keeps space for one of every original.
+     */
+    fun hasRoomNow(bytes: Long): Boolean {
+        // Those that storage keeps off the strip will need a scan too.
+        val expected = unfinished?.plus(requested.size) ?: listOriginals()?.size ?: return false
+        return freeBytes() >= bytes + BYTES_PER_SCAN * (expected + 1) + SPARE_BYTES
     }
 
     /**
@@ -181,7 +211,7 @@ internal class FrameQueue(
     suspend fun ensureRegistered(original: File, recipe: String? = null): QueueFrame? {
         check(original.parentFile == originals) { "${original.name} isn't a private original." }
         if (recipe != null) requested[original.name] = recipe // Before the recovery that this may begin with.
-        return exclusively {
+        return changing {
             if (original.isFile) {
                 val known = dao.findFile(original.name)
                 if (known?.missing == true) dao.update(known.copy(missing = false))
@@ -201,7 +231,7 @@ internal class FrameQueue(
      * [made elsewhere][keepScan] with another recipe is not what is asked for, so it only stays until there
      * is one with [recipe]. If the original is missing, the request holds for when it comes back.
      */
-    suspend fun develop(number: Long, recipe: String) = exclusively {
+    suspend fun develop(number: Long, recipe: String) = changing {
         dao.find(number)?.let { request(it, recipe) }
         Unit
     }
@@ -227,23 +257,25 @@ internal class FrameQueue(
         // Asked before anything is written too. That also gets the recovery out of the way, which would
         // sweep up a scan that belongs to no frame yet.
         val before = exclusively { dao.findFile(original.name) } ?: return Kept.Scan
-        if (describe(before).run { stage == Stage.Ready && scan?.recipe == madeWith }) return Kept.Scan
+        // Without its original, a frame can't become any more ready than that.
+        val settled = before.missing || before.recipe == recipe
+        if (settled && describe(before).run { stage == Stage.Ready && scan?.recipe == madeWith }) return Kept.Scan
         val expected = if (onlyIfCurrent) recipe else before.recipe
         if (before.recipe != expected) return Kept.Nothing
 
-        val stored = try {
-            store(UUID.randomUUID().toString(), jpeg, madeWith) {
-                dao.find(before.number)?.takeIf { it.recipe == expected }?.copy(recipe = recipe)
+        try {
+            var deleted = false
+            val stored = store(UUID.randomUUID().toString(), jpeg, madeWith) {
+                val row = dao.find(before.number)
+                deleted = row == null
+                row?.takeIf { it.recipe == expected }?.copy(recipe = recipe)
             }
+            return if (stored || deleted) Kept.Scan else Kept.Nothing
         } catch (_: IOException) {
-            false
         } catch (_: SQLiteException) {
-            false
         } catch (_: OutOfMemoryError) { // The thumbnail didn't fit.
-            false
         }
-        if (stored) return Kept.Scan
-        return exclusively {
+        return changing {
             val row = dao.find(before.number)
             when {
                 row == null -> Kept.Scan
@@ -261,9 +293,9 @@ internal class FrameQueue(
      * replace the one it was made with. The scan stays until then. Looking and changing are one step, so no
      * other scan can take its place in between.
      */
-    suspend fun redevelop(original: File, instead: (madeWith: String) -> String?) = exclusively {
-        val row = dao.findFile(original.name) ?: return@exclusively
-        val scan = describe(row).takeIf { it.stage == Stage.Ready }?.scan ?: return@exclusively
+    suspend fun redevelop(original: File, instead: (madeWith: String) -> String?) = changing {
+        val row = dao.findFile(original.name) ?: return@changing
+        val scan = describe(row).takeIf { it.stage == Stage.Ready }?.scan ?: return@changing
         instead(scan.recipe)?.let { request(row, it) }
         Unit
     }
@@ -290,7 +322,7 @@ internal class FrameQueue(
      * Gives up a scan that turned out to be [damaged], so that its frame is developed again. Changes
      * nothing if the frame has another scan by now.
      */
-    suspend fun invalidateScan(number: Long, damaged: CachedScan) = exclusively {
+    suspend fun invalidateScan(number: Long, damaged: CachedScan) = changing {
         val row = dao.find(number)
         val scan = row?.scan
         if (scan != null && describe(row).scan == damaged) {
@@ -311,8 +343,8 @@ internal class FrameQueue(
         while (!deleteUnlessRead(number)) readers.first { !it.reads(number) }
     }
 
-    private suspend fun deleteUnlessRead(number: Long): Boolean = exclusively {
-        if (readers.value.reads(number)) return@exclusively false
+    private suspend fun deleteUnlessRead(number: Long): Boolean = changing {
+        if (readers.value.reads(number)) return@changing false
         dao.find(number)?.let {
             deletionsPending = true // Before the update, which can fail and still go through.
             dao.update(it.copy(deleting = true, job = null))
@@ -324,7 +356,7 @@ internal class FrameQueue(
     private fun Map<Any, FrameRow>.reads(number: Long) = values.any { it.number == number }
 
     /** Stays in force until it is changed again, even after a restart. */
-    suspend fun setPaused(paused: Boolean) = exclusively { dao.set(Control(paused = paused)) }
+    suspend fun setPaused(paused: Boolean) = changing { dao.set(Control(paused = paused)) }
 
     /**
      * Develops the frame that has waited longest. Call it again until it returns
@@ -395,7 +427,8 @@ internal class FrameQueue(
             }
         }
         val watch = launch {
-            dao.observeWanted(job).first { wanted -> !wanted }
+            // If the database gets replaced, the job is gone with it, and the frame waits again.
+            observe { it.observeWanted(job) }.first { wanted -> !wanted }
             rendering.cancel()
         }
         rendering.await().also { watch.cancel() }
@@ -413,9 +446,11 @@ internal class FrameQueue(
         find: suspend () -> FrameRow?,
     ): Boolean = withContext(Dispatchers.IO + NonCancellable) {
         var stored = false
+        arriving += id
         try {
             val size = scans.write(id, jpeg) // Before the lock, as a new photo may be waiting for that.
-            exclusively {
+            changing {
+                stored = false // Unless this is the second try, it already is.
                 find()?.let {
                     val scan = ScanRow(id, recipe ?: it.recipe, size.width, size.height)
                     val ready = it.copy(stage = Stage.Ready, failure = null, interruptions = 0, scan = scan)
@@ -427,13 +462,14 @@ internal class FrameQueue(
             }
         } finally {
             if (!stored) scans.remove(id)
+            arriving -= id
         }
         stored
     }
 
     /** Ends [job] by making [change] to its frame. Returns false if it is no longer the job of one. */
-    private suspend fun settle(job: String, change: suspend (FrameRow) -> FrameRow): Boolean = exclusively {
-        val row = dao.findJob(job) ?: return@exclusively false
+    private suspend fun settle(job: String, change: suspend (FrameRow) -> FrameRow): Boolean = changing {
+        val row = dao.findJob(job) ?: return@changing false
         dao.update(change(row).copy(job = null))
         true
     }
@@ -472,9 +508,10 @@ internal class FrameQueue(
                 position = tail + index,
             )
         })
+        backUp()
         files.forEach {
             requested -= it.name
-            notes.forget(it) // Not before, or a crash would lose what it says.
+            notes.forget(it) // Not before, or a crash or a corrupt database would lose what it says.
         }
     }
 
@@ -495,6 +532,7 @@ internal class FrameQueue(
             try {
                 erase(row)
             } catch (e: Exception) {
+                if (databases.value.isCorrupt(e)) throw e // That isn't about this frame.
                 failures[row.number] = e
             }
         }
@@ -512,8 +550,8 @@ internal class FrameQueue(
     }
 
     private suspend fun recover() {
-        val files = originals.listFiles { file -> file.extension == "dng" }
-            ?: throw IOException("Can't list the originals.") // Don't take them all for missing.
+        val files = listOriginals() ?: throw IOException("Can't list the originals.") // Don't take them all for missing.
+        restore()
         val (deleting, rows) = dao.all().partition { it.deleting }
         finishDeletions()
 
@@ -528,7 +566,55 @@ internal class FrameQueue(
         }
         oldRecipes?.clear() // By now the frames have them. The rest are of photos that were deleted.
         notes.sweep(registered = known + unregistered.map { it.name }) // What a crash has left behind.
-        scans.sweep(keep = current.mapNotNullTo(mutableSetOf()) { it.scan?.id })
+        scans.sweep(keep = current.mapNotNullTo(mutableSetOf()) { it.scan?.id }, arriving)
+        backUp() // Also the first one, for a database from before there were any.
+    }
+
+    private fun listOriginals(): List<File>? = originals.listFiles { file -> file.extension == "dng" }?.toList()
+
+    /** Brings back what is only left in the [backup], if the database is another one than that was made of. */
+    private suspend fun restore() {
+        val kept = backup.read() ?: return
+        val last = dao.lastNumber()
+        // The same one knows every number that it gave out, and before the first one whether it was ever paused.
+        if (last >= kept.last && (last > 0 || dao.hasControl())) return
+        val rows = dao.all()
+        val lost = kept.frames.filter { frame -> rows.none { it.number == frame.number || it.file == frame.file } }
+        val tail = dao.tail()
+        val restored = lost.mapIndexed { index, frame ->
+            val scan = frame.scan?.let { (id, recipe) ->
+                scans.measure(id)?.let { ScanRow(id, recipe, it.width, it.height) }
+            }
+            frame.toRow(tail + index, scan)
+        }
+        dao.restore(restored, kept.last, kept.paused)
+    }
+
+    /**
+     * Brings the [backup] up to date. If storage gets in the way, that has to wait for the next change, as this
+     * one is safe in the database. That isn't so if the database is corrupt, and then this throws and leaves the
+     * [backup] as it is.
+     */
+    private suspend fun backUp() {
+        unfinished = unlessStorageFails { dao.countUnfinished() } // The last count may be from before the change.
+        unlessStorageFails {
+            val inOrder = dao.all().sortedBy { it.position }.map { it.toSnapshot() }
+            val snapshot = QueueSnapshot(dao.lastNumber(), dao.isPaused(), inOrder)
+            // Frames can be missing from what was read then, even if reading it has thrown nothing.
+            if (databases.value.corrupt) throw SQLiteDatabaseCorruptException("Not fit for a backup.")
+            backup.write(snapshot)
+        }
+    }
+
+    /** What [action] returns, or null if storage gets in its way. Still throws if the database is corrupt. */
+    private inline fun <T> unlessStorageFails(action: () -> T): T? = try {
+        action()
+    } catch (e: IOException) {
+        if (databases.value.isCorrupt(e)) throw e
+        null
+    } catch (e: SQLiteException) {
+        if (databases.value.isCorrupt(e)) throw e
+        null
     }
 
     /** What to make of [row], given that nothing is working on it any more. */
@@ -575,13 +661,59 @@ internal class FrameQueue(
         }
     }
 
-    private fun <T> observe(query: () -> Flow<T>): Flow<T> = flow {
-        exclusively {} // Recovers first, or this would show what the last process was doing.
-        emitAll(query())
+    /**
+     * What [query] finds in whichever database is in use. If that turns out to be corrupt, this has it replaced
+     * and goes on with the next one, or fails if it can't be replaced.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun <T> observe(query: (QueueDao) -> Flow<T>): Flow<T> = databases.flatMapLatest { database ->
+        flow {
+            exclusively {} // Recovers first, or this would show what the last process was doing.
+            emitAll(query(database.queue()).catch {
+                // Or another call has found that out, and closed it in the middle of the query.
+                if (!database.isCorrupt(it)) throw it
+                if (databases.value === database) exclusively {}
+            })
+        }
     }.distinctUntilChanged()
 
-    /** Runs one change at a time, never before recovery, and always to its end. */
+    /** Like [exclusively], for whatever the [backup] has to know of. */
+    private suspend fun <T> changing(change: suspend () -> T): T = exclusively {
+        val result = try {
+            change()
+        } catch (e: Throwable) {
+            // It may have changed something all the same. But a corrupt database must not replace a good backup.
+            if (!databases.value.isCorrupt(e)) backUp()
+            throw e
+        }
+        backUp()
+        result
+    }
+
+    /**
+     * Runs one change at a time, never before recovery, and always to its end. A [change] that finds the
+     * database to be corrupt is made again in the one that replaces it, so it has to stand being repeated.
+     */
     private suspend fun <T> exclusively(change: suspend () -> T): T = locked {
+        if (databases.value.corrupt) replaceDatabase()
+        try {
+            prepare()
+            change()
+        } catch (e: Exception) { // Not only an SQLiteException, see CorruptionWatch.
+            if (!databases.value.isCorrupt(e)) throw e
+            replaceDatabase()
+            prepare()
+            change()
+        }
+    }
+
+    private fun replaceDatabase() {
+        recovered = false
+        unfinished = null
+        databases.value = databases.value.replace()
+    }
+
+    private suspend fun prepare() {
         if (!recovered) {
             recover()
             recovered = true
@@ -589,7 +721,6 @@ internal class FrameQueue(
         } else {
             catchUp()
         }
-        change()
     }
 
     /** Completes what storage errors have interrupted since the recovery. */
@@ -599,10 +730,13 @@ internal class FrameQueue(
             jobUnsettled = false
         }
         if (deletionsPending) finishDeletions()
+        if (unfinished == null) unfinished = dao.countUnfinished()
     }
 
     private suspend fun <T> locked(action: suspend () -> T): T =
         withContext(Dispatchers.IO + NonCancellable) { changes.withLock { action() } }
+
+    private fun close() = databases.value.close()
 
     companion object {
         private val queues = mutableMapOf<File, FrameQueue>()
@@ -624,7 +758,7 @@ internal class FrameQueue(
 
         /** For tests: closes the queue that [of] made for [context], if any. Nothing may use it any more. */
         fun forget(context: Context) = synchronized(queues) {
-            queues.remove(context.applicationContext.noBackupFilesDir)?.database?.close()
+            queues.remove(context.applicationContext.noBackupFilesDir)?.close()
         }
     }
 }

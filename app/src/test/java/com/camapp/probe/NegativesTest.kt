@@ -98,6 +98,20 @@ class NegativesTest {
         assertEquals(silver.format(), notes.find(capture.file))
     }
 
+    @Test fun anImportNeedsRoomToDevelopButAPhotoThatWasTakenIsKept() {
+        val asked = mutableListOf<Long>()
+        val full = Negatives(folder.root, {}, notes) { asked += it; false }
+
+        val refusal = assertThrows(IllegalArgumentException::class.java) { full.admit(dng.inputStream(), silver) }
+
+        assertEquals(LOW_STORAGE, refusal.message)
+        assertEquals(listOf(96L shl 20), asked)
+        assertEquals(emptyList<String>(), files())
+
+        val taken = full.capture(dng.size.toLong(), silver) { it.write(dng) }
+        assertArrayEquals(dng, taken.file.readBytes())
+    }
+
     @Test fun dropsACaptureThatCannotBeWritten() {
         assertThrows(IOException::class.java) {
             negatives.capture(dng.size.toLong(), silver) { throw IOException("No space left") }
