@@ -2,20 +2,26 @@
 //! emulsion, halation and mist. It works on linear light, over a window of rows that moves down the
 //! frame.
 
+use std::array;
 use std::ops::Range;
-use std::result;
 
 use super::exposure::limit_purity;
 use super::halation::{Glow, Halation};
 use super::lamps::{LampRecord, Lamps};
 use super::latent;
 use super::look::Treatment;
-use super::rows::{Ring, mirror, mirrored};
+use super::rows::{BATCH, Ring, mirror, mirrored};
 use super::scatter::{MAX_REACH, Scatter};
 use crate::dng::Area;
 use crate::error::{Result, zeroed};
 use crate::grain::FILM_LENGTH;
 use crate::math::log2;
+use crate::workers::share;
+
+/// How many neighbouring rows a worker exposes before it asks for more. With more of them, fewer rows
+/// of the mosaic are turned into light by two workers, but the last worker keeps the others waiting
+/// for longer.
+const NEIGHBOURS: usize = 8;
 
 /// How light spreads over one frame.
 pub struct Optics {
@@ -91,6 +97,8 @@ pub struct Spread<'a> {
     lamps: Lamps,
     /// One for each of the optics' halations.
     glows: Vec<Glow>,
+    /// The most rows to read at a time, so that those still needed are held.
+    batch: usize,
     /// The next rows to read, and to complete with the light of lamps.
     unread: usize,
     unlit: usize,
@@ -110,6 +118,7 @@ impl<'a> Spread<'a> {
             light: Ring::new(optics.width * 3, held.min(optics.height))?,
             lamps: Lamps::new(optics.width, optics.height, optics.pitch)?,
             glows: glows.collect::<Result<_>>()?,
+            batch: step.min(BATCH),
             unread: optics.surroundings(&sources).start,
             unlit: sources.start,
             record: LampRecord { clipped_pixels: 0, strongest_stops: 0.0 },
@@ -118,42 +127,74 @@ impl<'a> Spread<'a> {
         })
     }
 
-    /// Makes `rows` ready to develop. Successive runs of rows move down the frame. `read` fills a
-    /// row of the frame with its light and with how surely light is missing from each pixel. Rows
-    /// come in order, each once. If `read` fails, no more rows are read, and nothing is ready.
-    pub fn prepare<E>(
-        &mut self,
-        rows: &Range<usize>,
-        workers: &mut [Scratch],
-        mut read: impl FnMut(usize, &mut [f32], &mut [f32]) -> result::Result<(), E>,
-    ) -> result::Result<(), E> {
-        let Self { optics, area, light, lamps, glows, record, .. } = self;
-        while self.unlit < optics.sources(rows).end {
-            let y = self.unlit;
-            while self.unread < optics.surroundings(&(y..y + 1)).end {
-                let row = light.put(self.unread as isize);
-                read(self.unread, row, lamps.mark(self.unread))?;
-                self.unread += 1;
+    /// Goes on with making `rows` ready to develop. Returns the rows of light it takes next, for the
+    /// caller to [expose](Self::expose). Once there are none, the rows only need to
+    /// [glow](Self::glow).
+    ///
+    /// Successive runs of `rows` move down the frame. So does the light they take, each row once.
+    pub fn advance(&mut self, rows: &Range<usize>) -> Option<Range<usize>> {
+        let sources = self.optics.sources(rows);
+        while self.unlit < sources.end {
+            if self.unread < self.optics.surroundings(&(self.unlit..self.unlit + 1)).end {
+                let last = self.optics.surroundings(&sources).end;
+                return Some(self.unread..last.min(self.unread + self.batch));
             }
-            let recorded = (area.top..area.top + area.height).contains(&y);
-            let row = light.get_mut(y as isize);
-            lamps.light(y, row, |x, gain| {
-                if recorded && (area.left..area.left + area.width).contains(&x) {
-                    record.clipped_pixels += 1;
-                    let stops = log2(f64::from(gain)) as f32;
-                    record.strongest_stops = record.strongest_stops.max(stops);
-                }
-            });
-            limit_purity(row);
-            for (halation, glow) in optics.halations.iter().zip(&mut *glows) {
-                glow.add(halation, y, row, optics.least_glowing);
-            }
+            self.light_lamps(self.unlit);
             self.unlit += 1;
         }
+        None
+    }
+
+    /// Takes in the rows that [`advance`](Self::advance) asked for. `expose` fills one with its light
+    /// and with how surely light is missing from each pixel. It gets neighbouring rows in order, on
+    /// any thread.
+    pub fn expose<W: Send>(
+        &mut self,
+        rows: Range<usize>,
+        workers: &mut [W],
+        expose: impl Fn(&mut W, usize, &mut [f32], &mut [f32]) + Sync,
+    ) {
+        self.unread = rows.end;
+        let light = self.light.put_run(rows.start as isize..rows.end as isize);
+        let mut room = rows.clone().zip(light.zip(self.lamps.mark(rows.clone())));
+        let parts = (0..rows.len().div_ceil(NEIGHBOURS))
+            .map(|_| array::from_fn::<_, NEIGHBOURS, _>(|_| room.next()));
+        share(workers, parts, |worker, part| {
+            for (y, (light, missing)) in part.into_iter().flatten() {
+                expose(worker, y, light, missing);
+            }
+        });
+    }
+
+    /// Adds the light of lamps to row `y`, and lets it glow.
+    fn light_lamps(&mut self, y: usize) {
+        let Self { optics, area, light, lamps, glows, record, .. } = self;
+        let recorded = (area.top..area.top + area.height).contains(&y);
+        let row = light.get_mut(y as isize);
+        lamps.light(y, row, |x, gain| {
+            if recorded && (area.left..area.left + area.width).contains(&x) {
+                record.clipped_pixels += 1;
+                let stops = log2(f64::from(gain)) as f32;
+                record.strongest_stops = record.strongest_stops.max(stops);
+            }
+        });
+        limit_purity(row);
         for (halation, glow) in optics.halations.iter().zip(glows) {
-            glow.spread(halation, rows, workers, |scratch| &mut scratch.row);
+            glow.add(halation, y, row, optics.least_glowing);
         }
-        Ok(())
+    }
+
+    /// Works out the glow over `rows`, which leaves them ready to develop. `scratch` finds a worker's
+    /// memory for it.
+    pub fn glow<W: Send>(
+        &mut self,
+        rows: &Range<usize>,
+        workers: &mut [W],
+        scratch: impl Fn(&mut W) -> &mut Scratch + Sync,
+    ) {
+        for (halation, glow) in self.optics.halations.iter().zip(&mut self.glows) {
+            glow.spread(halation, rows, workers, |worker| &mut scratch(worker).row);
+        }
     }
 
     /// The codes for the light on the three layers of a prepared row, from column `left` on.
@@ -191,7 +232,6 @@ mod tests {
     use super::super::exposure::tests::{GREEN_FIRST, camera, exposure, overlapping_camera};
     use super::super::look::Look;
     use super::*;
-    use crate::Error;
     use crate::dng::CameraColor;
 
     /// A picture of three layers.
@@ -206,7 +246,7 @@ mod tests {
         rows: Range<usize>,
         step: usize,
         threads: usize,
-        source: impl Fn(usize, usize) -> ([f32; 3], bool),
+        source: impl Fn(usize, usize) -> ([f32; 3], bool) + Sync,
     ) -> (Picture, LampRecord) {
         let optics = Optics::new(width, height, look.treatment(), strength).unwrap();
         let area = Area { left: 0, top: rows.start, width, height: rows.len() };
@@ -215,15 +255,17 @@ mod tests {
         let mut picture = vec![Vec::new(); 3];
         for first in rows.clone().step_by(step) {
             let band = first..rows.end.min(first + step);
-            let read = |y, light: &mut [f32], missing: &mut [f32]| {
+            let expose = |_: &mut Scratch, y, light: &mut [f32], missing: &mut [f32]| {
                 for x in 0..width {
                     let (layers, lamp) = source(x, y);
                     missing[x] = f32::from(lamp);
                     (0..3).for_each(|layer| light[layer * width + x] = layers[layer]);
                 }
-                Ok::<_, Error>(())
             };
-            spread.prepare(&band, &mut workers, read).unwrap();
+            while let Some(rows) = spread.advance(&band) {
+                spread.expose(rows, &mut workers, expose);
+            }
+            spread.glow(&band, &mut workers, |scratch| scratch);
             for y in band {
                 for (layer, picture) in picture.iter_mut().enumerate() {
                     let mut row = vec![0.0; width];
@@ -240,7 +282,7 @@ mod tests {
         rows: Range<usize>,
         step: usize,
         threads: usize,
-        source: impl Fn(usize, usize) -> ([f32; 3], bool),
+        source: impl Fn(usize, usize) -> ([f32; 3], bool) + Sync,
     ) -> (Picture, LampRecord) {
         spread_in((Look::Tungsten, 1.0), size, rows, step, threads, source)
     }

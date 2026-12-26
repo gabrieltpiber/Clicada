@@ -1,5 +1,6 @@
 //! CamApp's photographic engine: the pixel work behind the darkroom.
 
+mod cache;
 mod demosaic;
 pub mod dng;
 mod error;
@@ -9,5 +10,6 @@ mod math;
 pub mod neutral;
 pub mod stock;
 mod upright;
+mod workers;
 
 pub use error::{Error, Result};

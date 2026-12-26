@@ -25,11 +25,11 @@ mod halation;
 mod lamps;
 mod latent;
 mod look;
+mod mosaic;
 mod print;
 mod rows;
 mod scatter;
 mod spread;
-mod workers;
 
 use std::ops::RangeInclusive;
 use std::result;
@@ -40,7 +40,6 @@ pub use latent::Latent;
 pub use look::Look;
 pub use print::Print;
 
-use crate::demosaic::{Colors, Demosaic};
 use crate::dng::{Area, Dng, Source};
 use crate::error::{Error, Result, ensure, zeroed};
 pub use crate::grain::CLEAR;
@@ -48,17 +47,12 @@ use crate::grain::Grain;
 use crate::stock::Stock;
 use crate::upright::Upright;
 pub use crate::upright::{Band, Pixel};
+use crate::workers::share;
 use exposure::LayerExposure;
 use look::Treatment;
+use mosaic::{Demosaicker, Mosaic};
 use rows::Run;
 use spread::{Optics, Scratch, Spread};
-use workers::share;
-
-/// No sample counts as further below black than this, where white is 1. A sensor reads zero about
-/// 0.07 under its black level, and its lens takes a few times that at most. The gain maps of a damaged
-/// file can multiply noise by anything, and interpolation would turn the pixels around such a sample
-/// black, white or any colour.
-const DARKEST: f32 = -0.5;
 
 /// The least pixels on the long side of a photo with grain. The film is always 36 mm long, so the
 /// fewer pixels, the more crystals in each. A tiny photo would take minutes between two checks for
@@ -278,7 +272,8 @@ impl<S: Source> Film<S> {
         let mut workers = Vec::new();
         workers.try_reserve_exact(threads).map_err(Error::from)?;
         for _ in 0..threads {
-            workers.push(Scratch::new(optics)?);
+            let demosaicker = Demosaicker::new(dng)?;
+            workers.push(Worker { demosaicker, scratch: Scratch::new(optics)? });
         }
 
         // More would not reach any further, and could overflow.
@@ -292,9 +287,7 @@ impl<S: Source> Film<S> {
         let held = with_margin(area);
         let step = (band_rows + 2 * margin).min(held.height);
         let mut spread = Spread::new(optics, &(held.top..held.top + held.height), step, area)?;
-        let crop = dng.crop;
-        let mut demosaic = Demosaic::new(dng.width, dng.height, dng.pattern)?;
-        let mut colors: Colors = [zeroed(crop.width)?, zeroed(crop.width)?, zeroed(crop.width)?];
+        let mut mosaic = Mosaic::new(dng)?;
         let codes = || Run::<u16>::new(held.width, step);
         let mut codes = [codes()?, codes()?, codes()?];
 
@@ -308,17 +301,13 @@ impl<S: Source> Film<S> {
             let window = with_margin(band);
             let window_rows = window.top..window.top + window.height;
             check_active()?;
-            spread.prepare(&window_rows, &mut workers, |y, light, missing| {
-                check_active()?;
-                let read = |y, row: &mut [f32]| {
-                    dng.read_row(y, row)?;
-                    row.iter_mut().for_each(|light| *light = light.max(DARKEST));
-                    Ok(())
-                };
-                demosaic.row(crop.top + y, crop.left, &mut colors, read)?;
-                exposure.row(&colors, light, missing);
-                Ok::<_, E>(())
-            })?;
+            while let Some(rows) = spread.advance(&window_rows) {
+                let stored = mosaic.read(&rows, &mut check_active)?;
+                spread.expose(rows, &mut workers, |worker, y, light, missing| {
+                    exposure.row(worker.demosaicker.colors(&stored, y), light, missing);
+                });
+            }
+            spread.glow(&window_rows, &mut workers, |worker| &mut worker.scratch);
             let fresh = codes
                 .each_mut()
                 .map(|codes| codes.move_to(window_rows.start as isize..window_rows.end as isize));
@@ -326,8 +315,9 @@ impl<S: Source> Film<S> {
             let [(from, red), (_, green), (_, blue)] = fresh;
             let [red, green, blue] = [red, green, blue].map(|rows| rows.chunks_mut(held.width));
             let fresh = red.zip(green).zip(blue).enumerate();
-            share(&mut workers, fresh, |scratch, (at, ((red, green), blue))| {
-                spread.codes(from as usize + at, held.left, scratch, [red, green, blue]);
+            share(&mut workers, fresh, |worker, (at, ((red, green), blue))| {
+                let y = from as usize + at;
+                spread.codes(y, held.left, &mut worker.scratch, [red, green, blue]);
             });
 
             let latent = Latent { area: window, codes: codes.each_ref().map(Run::all) };
@@ -348,4 +338,10 @@ impl<S: Source> Film<S> {
         }
         Ok(spread.lamps())
     }
+}
+
+/// Memory of one thread.
+struct Worker {
+    demosaicker: Demosaicker,
+    scratch: Scratch,
 }

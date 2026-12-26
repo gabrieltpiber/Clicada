@@ -1,5 +1,7 @@
 //! Bilinear interpolation of a Bayer mosaic, holding three rows at a time.
 
+use std::result;
+
 use crate::dng::{BLUE, GREEN, RED};
 use crate::error::{Result, zeroed};
 
@@ -26,13 +28,13 @@ impl Demosaic {
 
     /// Fills `colors` with row `y`, starting at mosaic column `left`. Mosaic rows come from `read`.
     /// Asking for ascending rows reads each row once.
-    pub fn row(
+    pub fn row<E>(
         &mut self,
         y: usize,
         left: usize,
         colors: &mut Colors,
-        mut read: impl FnMut(usize, &mut [f32]) -> Result<()>,
-    ) -> Result<()> {
+        mut read: impl FnMut(usize, &mut [f32]) -> result::Result<(), E>,
+    ) -> result::Result<(), E> {
         let last = self.height - 1;
         for needed in y.saturating_sub(1)..=last.min(y + 1) {
             self.load(needed, &mut read)?;
@@ -68,11 +70,11 @@ impl Demosaic {
         Ok(())
     }
 
-    fn load(
+    fn load<E>(
         &mut self,
         y: usize,
-        read: &mut impl FnMut(usize, &mut [f32]) -> Result<()>,
-    ) -> Result<()> {
+        read: &mut impl FnMut(usize, &mut [f32]) -> result::Result<(), E>,
+    ) -> result::Result<(), E> {
         let slot = y % 3;
         if self.held[slot] == Some(y) {
             return Ok(());
@@ -89,6 +91,7 @@ impl Demosaic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::convert::Infallible;
 
     const PHASES: [[usize; 4]; 4] = [[0, 1, 1, 2], [1, 0, 2, 1], [1, 2, 0, 1], [2, 1, 1, 0]];
 
@@ -110,7 +113,7 @@ mod tests {
                 for (x, light) in row.iter_mut().enumerate() {
                     *light = (self.scene)(self.pattern[y % 2 * 2 + x % 2], x, y);
                 }
-                Ok(())
+                Ok::<_, Infallible>(())
             };
             self.demosaic.row(y, left, &mut colors, read).unwrap();
             colors
@@ -162,7 +165,7 @@ mod tests {
         for y in 0..9 {
             let read = |y, _: &mut [f32]| {
                 reads.push(y);
-                Ok(())
+                Ok::<_, Infallible>(())
             };
             demosaic.row(y, 0, &mut colors, read).unwrap();
         }
