@@ -45,20 +45,25 @@ internal object ChartDng {
     /** Room for the directory without the offset and byte count of each strip. */
     private const val DIRECTORY_ROOM = 1024
 
-    /** The camera's response to white. The patches are scaled by it, so rendering must undo it. */
-    private val neutral = doubleArrayOf(0.5, 1.0, 0.625)
+    /** The camera's response to white in daylight. The patches are scaled by it, so rendering must undo it. */
+    val DAYLIGHT = doubleArrayOf(0.5, 1.0, 0.625)
+
+    /** Its response in much greener light than daylight, which no colour temperature describes. */
+    val GREENISH = doubleArrayOf(0.3, 1.0, 0.4)
 
     /**
      * Encodes the chart after [edit] has changed its TIFF fields, keyed by tag. It is [across] times
-     * as wide and [down] times as high as [CROP_WIDTH] and [CROP_HEIGHT] say.
+     * as wide and [down] times as high as [CROP_WIDTH] and [CROP_HEIGHT] say. It was
+     * shot in light to whose white the camera has the response [neutral].
      */
     fun encode(
         orientation: Int,
         across: Int = 1,
         down: Int = 1,
+        neutral: DoubleArray = DAYLIGHT,
         edit: MutableMap<Int, Field>.() -> Unit = {},
-    ): ByteArray = encode(orientation, across, down, edit) { x, y ->
-        sample(patchAt(x / across, y / down), x, y)
+    ): ByteArray = encode(orientation, across, down, neutral, edit) { x, y ->
+        sample(patchAt(x / across, y / down), neutral, x, y)
     }
 
     /**
@@ -68,7 +73,7 @@ internal object ChartDng {
     fun encodeLamp(side: Int, across: Int, down: Int): ByteArray {
         val left = (CROP_LEFT * 2 + CROP_WIDTH) * across / 2 - side / 2
         val top = (CROP_TOP * 2 + CROP_HEIGHT) * down / 2 - side / 2
-        return encode(orientation = 1, across, down, edit = {}) { x, y ->
+        return encode(orientation = 1, across, down, DAYLIGHT, edit = {}) { x, y ->
             if (x - left in 0 until side && y - top in 0 until side) WHITE else BLACK
         }
     }
@@ -77,6 +82,7 @@ internal object ChartDng {
         orientation: Int,
         across: Int,
         down: Int,
+        neutral: DoubleArray,
         edit: MutableMap<Int, Field>.() -> Unit,
         sample: (x: Int, y: Int) -> Int,
     ): ByteArray {
@@ -86,7 +92,7 @@ internal object ChartDng {
         val pixelsAt = pixelsAt(strips = height / ROWS_PER_STRIP)
         val file = ByteBuffer.allocate(pixelsAt + width * height * 2).order(ByteOrder.LITTLE_ENDIAN)
         file.put("II".toByteArray()).putShort(42).putInt(DIRECTORY_AT)
-        file.putDirectory(fields(orientation, across, down, pixelsAt).apply(edit), pixelsAt)
+        file.putDirectory(fields(orientation, across, down, neutral, pixelsAt).apply(edit), pixelsAt)
         file.position(pixelsAt)
         for (y in 0 until height) for (x in 0 until width) {
             file.putShort(sample(x, y).toShort())
@@ -106,7 +112,7 @@ internal object ChartDng {
         }
     }
 
-    private fun sample(patch: Patch, x: Int, y: Int): Int {
+    private fun sample(patch: Patch, neutral: DoubleArray, x: Int, y: Int): Int {
         val level = when (x % 2 + y % 2) {
             0 -> patch.red * neutral[0]
             1 -> patch.green * neutral[1]
@@ -115,7 +121,13 @@ internal object ChartDng {
         return (BLACK + level * (WHITE - BLACK)).roundToInt()
     }
 
-    private fun fields(orientation: Int, across: Int, down: Int, pixelsAt: Int): SortedMap<Int, Field> {
+    private fun fields(
+        orientation: Int,
+        across: Int,
+        down: Int,
+        neutral: DoubleArray,
+        pixelsAt: Int,
+    ): SortedMap<Int, Field> {
         val width = WIDTH * across
         val height = HEIGHT * down
         val strips = height / ROWS_PER_STRIP
@@ -146,7 +158,7 @@ internal object ChartDng {
             Tag.DEFAULT_SCALE to rationals(1.0, 1.0),
             Tag.DEFAULT_CROP_ORIGIN to longs(CROP_LEFT * across, CROP_TOP * down),
             Tag.DEFAULT_CROP_SIZE to longs(CROP_WIDTH * across, CROP_HEIGHT * down),
-            // XYZ to linear sRGB at D65, each row scaled by the neutral.
+            // XYZ to linear sRGB at D65, each row scaled by the neutral of daylight.
             Tag.COLOR_MATRIX_1 to signedRationals(
                 1.6202, -0.7686, -0.2493,
                 -0.9693, 1.8760, 0.0416,

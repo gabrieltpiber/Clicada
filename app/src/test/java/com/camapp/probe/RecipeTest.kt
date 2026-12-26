@@ -10,6 +10,8 @@ import org.junit.Test
 class RecipeTest {
     private val tuned = Adjustments(stops = -1.3f, kelvin = 4300, glow = .25f, lift = 1.7f)
 
+    private val asShot = Adjustments(kelvin = Adjustments.AS_SHOT_BALANCE)
+
     @Test fun startsAsPlainDaylight() {
         assertEquals(Look.Daylight, Recipe().look)
         assertEquals("Daylight", Recipe().label)
@@ -38,7 +40,8 @@ class RecipeTest {
     @Test fun readsBackEveryRecipeItWrites() {
         val recipes = Look.entries.map { Recipe(it) } +
             Look.entries.map { Recipe.of(it, grain = true, tuned) } +
-            Recipe(Look.Daylight, adjustments = Adjustments(stops = .1f + .2f))
+            Recipe(Look.Daylight, adjustments = Adjustments(stops = .1f + .2f)) +
+            Look.entries.map { Recipe.of(it, grain = true, asShot) }
         for (recipe in recipes) assertEquals(recipe, Recipe.parse(recipe.format()))
     }
 
@@ -47,6 +50,14 @@ class RecipeTest {
         val written = "look=Silver\ngrain=true\nstops=-0.5\nkelvin=3200\nglow=2.0\nlift=1.0"
         assertEquals(Recipe(Look.Silver, grain = true, Adjustments(-.5f, 3200, 2f, 1f)), Recipe.parse(written))
         assertEquals(Recipe(Look.Midnight), Recipe.parse("look=Midnight"))
+    }
+
+    /** Photos count on this number from now on. */
+    @Test fun writesTheBalanceOfTheCameraAsItsCode() {
+        val written = "look=Silver\ngrain=false\nstops=0.0\nkelvin=1\nglow=1.0\nlift=0.0"
+        assertEquals(written, Recipe(Look.Silver, adjustments = asShot).format())
+        assertEquals(Recipe(Look.Silver, adjustments = asShot), Recipe.parse(written))
+        assertEquals(Recipe(Look.Neutral), Recipe.parse("look=Neutral\nkelvin=1"))
     }
 
     /** Cyberpunk was called Night City at first, and recipes still have that name in them. */
@@ -104,7 +115,7 @@ class RecipeTest {
     @Test fun survivesWhatItNeverWrites() {
         assertEquals(Recipe(Look.Neutral), Recipe.parse("look=Neutral\ngrain=true\nstops=1.0"))
         val nonsense = listOf("", "\u0000\u0000", "look=Sepia", "stops=1.0", "look=Silver\nstops=NaN",
-            "look=Silver\nstops=99", "look=Silver\nkelvin=warm")
+            "look=Silver\nstops=99", "look=Silver\nkelvin=warm", "look=Silver\nkelvin=2")
         for (text in nonsense) assertNull(text, Recipe.parse(text))
     }
 }
