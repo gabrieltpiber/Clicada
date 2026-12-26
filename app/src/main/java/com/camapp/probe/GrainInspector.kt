@@ -7,15 +7,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.SavedStateHandle
 import com.camapp.probe.render.Look
+import com.camapp.probe.render.NeutralRenderer.MIN_GRAIN_SIDE
 import com.camapp.probe.render.Region
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private const val TARGET = "loupe"
-
-/** The engine refuses crystals in a smaller photo. engine/src/film.rs has the same number. */
-private const val MIN_GRAIN_SIDE = 1000
 
 /** Enough to go back and forth between a film and Neutral. */
 private const val KEPT_FIELDS = 2
