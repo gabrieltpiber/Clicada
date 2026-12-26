@@ -53,6 +53,33 @@ class FrameRegistrationTest {
         assertEquals(listOf(before), queue.frames.first())
     }
 
+    @Test fun startsWithTheRecipeThatCameWithIt() = test {
+        // Nothing has used the queue yet, so its recovery sees the file first.
+        val first = original("CAM_1_1.dng")
+        assertEquals(COOL, queue.ensureRegistered(first, COOL)?.recipe)
+        assertEquals(COOL, queue.ensureRegistered(first, WARM)?.recipe)
+
+        assertEquals(COOL, queue.ensureRegistered(original("CAM_2_1.dng"), COOL)?.recipe)
+        assertEquals(WARM, queue.ensureRegistered(original("CAM_3_1.dng"))?.recipe)
+        restart()
+        assertEquals(listOf(WARM, COOL, COOL), queue.frames.first().map { it.recipe })
+    }
+
+    @Test fun aRecoveryAfterAFailureUsesTheRecipeThatWasAskedFor() = test {
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER broken BEFORE INSERT ON frames BEGIN SELECT RAISE(ABORT, 'Broken'); END")
+        val original = original("CAM_1_1.dng")
+        assertNotNull(runCatching { queue.ensureRegistered(original, COOL) }.exceptionOrNull())
+        sql.execSQL("DROP TRIGGER broken")
+        // Any call can be the first that works again, and it registers whatever it finds.
+        assertEquals(COOL, queue.find(original)?.recipe)
+
+        // That settled it, so another file by that name has nothing to do with it.
+        queue.delete(1)
+        original("CAM_1_1.dng")
+        assertEquals(WARM, queue.ensureRegistered(original)?.recipe)
+    }
+
     @Test fun aDeletedOriginalDoesNotComeBack() = test {
         val original = original("CAM_1_1.dng")
         queue.ensureRegistered(original)
@@ -136,6 +163,22 @@ class FrameRegistrationTest {
         restart()
         assertEquals(WARM, queue.find(first)?.recipe)
         assertEquals(emptyMap<String, String>(), old.recipes)
+    }
+
+    @Test fun registeringWithoutARecipeKeepsTheOldOne() = test {
+        val legacy = original("CAM_1_1.dng")
+        val other = original("CAM_2_1.dng")
+        for (file in listOf(legacy, other)) old.recipes[file.name] = COOL
+        // This is what recovers, so it finds both.
+        assertEquals(COOL, queue.ensureRegistered(legacy)?.recipe)
+        assertEquals(emptyMap<String, String>(), old.recipes)
+        assertEquals(COOL, queue.find(other)?.recipe)
+    }
+
+    @Test fun aRequestedRecipeGoesBeforeTheOldOne() = test {
+        val original = original("CAM_1_1.dng")
+        old.recipes[original.name] = COOL
+        assertEquals(WARM, queue.ensureRegistered(original, WARM)?.recipe)
     }
 
     private fun restart() {

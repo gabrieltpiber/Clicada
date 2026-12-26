@@ -66,7 +66,7 @@ internal class GallerySaveTest : QueuedDarkroom() {
         assertEquals(0, entries().size)
 
         val notice = save(scan)
-        assertTrue(notice.text, !notice.failed && notice.text.startsWith("Tungsten JPEG"))
+        assertTrue(notice.text, !notice.failed && notice.text.startsWith("Daylight JPEG"))
         assertTrue(scan.saved)
         assertArrayEquals(scan.jpeg, read(entries().single()))
     }

@@ -4,6 +4,7 @@ import android.content.Context
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -95,7 +96,8 @@ internal interface OldRecipes {
  * Whatever is used first also recovers from how the last process ended: it numbers originals that
  * have no frame yet, finishes deletions and sends an interrupted render back to the queue. Only
  * [delete] ever removes an original. The recipe of a frame is kept here and nowhere else. Those in
- * [oldRecipes] only count for an original that recovery finds without a frame, and are cleared then.
+ * [oldRecipes] only count for an original that recovery finds without a frame, and are cleared then. An
+ * original that has none there either gets the [defaultRecipe].
  *
  * Calls can come from any thread. A change that has begun is completed even if its caller is
  * cancelled. When the phone's storage is full or broken, any call can throw and [frames] can fail.
@@ -103,7 +105,7 @@ internal interface OldRecipes {
  * Use [of]. A second queue for the same [originals] would take the first one's render for a crash.
  */
 internal class FrameQueue(
-    database: QueueDatabase,
+    private val database: QueueDatabase,
     private val originals: File,
     private val defaultRecipe: String,
     private val oldRecipes: OldRecipes? = null,
@@ -114,6 +116,12 @@ internal class FrameQueue(
     private val lane = Mutex()
     private val changes = Mutex()
     private var recovered = false
+
+    /**
+     * What [ensureRegistered] was asked to give the originals that have no frame yet, by their names. If
+     * storage failed then, it may be the recovery during some other call that finds them.
+     */
+    private val requested = ConcurrentHashMap<String, String>()
 
     /** Whether a deletion has failed halfway, so that the next change tries again. */
     private var deletionsPending = false
@@ -146,20 +154,24 @@ internal class FrameQueue(
     }
 
     /**
-     * Gives a committed original the next number and a place at the end of the queue, unless it has
-     * them already. So this can be repeated: a frame keeps its recipe, and one whose original was
-     * missing goes on. If the app dies before this returns, the next launch does it.
+     * Gives a committed original the next number and a place at the end of the queue, to be developed
+     * with [recipe], unless it has them already. So this can be repeated: a frame keeps its recipe, and
+     * one whose original was missing goes on. If the app dies before this returns, the next launch does
+     * it, but as if there was no [recipe]. Then it is the one in [oldRecipes], or else the default.
      *
      * Returns null if the file is gone or its frame is being deleted.
      */
-    suspend fun ensureRegistered(original: File): QueueFrame? = exclusively {
+    suspend fun ensureRegistered(original: File, recipe: String? = null): QueueFrame? {
         check(original.parentFile == originals) { "${original.name} isn't a private original." }
-        if (original.isFile) {
-            val known = dao.findFile(original.name)
-            if (known?.missing == true) dao.update(known.copy(missing = false))
-            if (!dao.hasFile(original.name)) admit(listOf(original))
+        if (recipe != null) requested[original.name] = recipe // Before the recovery that this may begin with.
+        return exclusively {
+            if (original.isFile) {
+                val known = dao.findFile(original.name)
+                if (known?.missing == true) dao.update(known.copy(missing = false))
+                if (!dao.hasFile(original.name)) admit(listOf(original))
+            }
+            dao.findFile(original.name)?.let(::describe).also { requested -= original.name }
         }
-        dao.findFile(original.name)?.let(::describe)
     }
 
     /** The frame of [original] as it is now, or null if there is none or it is being deleted. */
@@ -364,10 +376,11 @@ internal class FrameQueue(
                 file = file.name,
                 modified = file.lastModified(),
                 size = file.length(),
-                recipe = oldRecipes?.find(file) ?: defaultRecipe,
+                recipe = requested[file.name] ?: oldRecipes?.find(file) ?: defaultRecipe,
                 position = tail + index,
             )
         })
+        files.forEach { requested -= it.name }
     }
 
     private suspend fun request(row: FrameRow, recipe: String) {
@@ -499,7 +512,8 @@ internal class FrameQueue(
 
         /**
          * The only queue of this app, however many screens or view models ask for it. All of them have
-         * to give the same [defaultRecipe]. Only the [oldRecipes] of the first call are used.
+         * to give the same [defaultRecipe], so it can't be a setting: a photo that is to start with
+         * something else brings that to [ensureRegistered]. Only the [oldRecipes] of the first call are used.
          */
         fun of(context: Context, defaultRecipe: String, oldRecipes: OldRecipes? = null): FrameQueue = synchronized(queues) {
             val app = context.applicationContext // The queue outlives any screen.
@@ -509,6 +523,11 @@ internal class FrameQueue(
             }
             require(queue.defaultRecipe == defaultRecipe) { "The queue already has another default recipe." }
             queue
+        }
+
+        /** For tests: closes the queue that [of] made for [context], if any. Nothing may use it any more. */
+        fun forget(context: Context) = synchronized(queues) {
+            queues.remove(context.applicationContext.noBackupFilesDir)?.database?.close()
         }
     }
 }
