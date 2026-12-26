@@ -66,6 +66,9 @@ internal class QueueDesk(
     /** See [Intake.waiting]. */
     val waitingToJoin: StateFlow<Set<File>> get() = intake.waiting
 
+    /** See [Intake.problems]. */
+    val captureProblems: StateFlow<List<CaptureProblem>> get() = intake.problems
+
     init {
         scope.launch { worker.run() }
     }
@@ -101,6 +104,19 @@ internal class QueueDesk(
     /** See [Intake.add]. Can be called from any thread, even after the darkroom closed. */
     fun enlistLater(original: File, recipe: Recipe) = intake.add(original, recipe.format())
 
+    /** See [Intake.report]. Can be called from any thread, even after the darkroom closed. */
+    fun report(problem: CaptureProblem) = intake.report(problem)
+
+    fun dismissCaptureProblems() = intake.dismissProblems()
+
+    /**
+     * Has the queue look at how much space it needs, so that [FrameQueue.hasRoomNow] doesn't have to assume the
+     * worst. If storage fails, it still does.
+     */
+    suspend fun takeStock() {
+        unlessStorageFails { queue.hasRoom(0) }
+    }
+
     /** See [Intake.enlist]. */
     suspend fun enlist(original: File, recipe: Recipe): Boolean = intake.enlist(original, recipe.format())
 
@@ -124,7 +140,7 @@ internal class QueueDesk(
      */
     suspend fun keep(original: File, recipe: Recipe, jpeg: ByteArray, lookIsKnown: Boolean): Kept =
         recipeChanges.withLock {
-            // Off the main thread between the steps too. Only once locked, or calls could overtake each other.
+            // Off the main thread, but only once locked, or calls could overtake each other.
             withContext(Dispatchers.IO) {
                 val smooth = recipe.copy(grain = false).format()
                 unlessStorageFails {

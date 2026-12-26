@@ -41,7 +41,7 @@ internal fun Darkroom(model: DarkroomModel, close: () -> Unit) {
     val frame = model.frame
     // Not an effect's onDispose, because rotation would run that too.
     val leave = {
-        model.closeFrame() // One may still be about to open.
+        model.leaveRoll()
         close()
     }
     BackHandler { if (frame == null) leave() else model.closeFrame() }

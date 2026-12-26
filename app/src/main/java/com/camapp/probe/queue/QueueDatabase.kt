@@ -12,6 +12,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.SkipQueryVerification
+import androidx.room.Transaction
 import androidx.room.Update
 import androidx.sqlite.db.SupportSQLiteDatabase
 import java.io.File
@@ -60,6 +62,13 @@ internal interface QueueDao {
     @Query("SELECT EXISTS(SELECT 1 FROM control WHERE paused)")
     fun observePaused(): Flow<Boolean>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM control WHERE paused)")
+    suspend fun isPaused(): Boolean
+
+    /** Whether the queue was ever paused or resumed. */
+    @Query("SELECT EXISTS(SELECT 1 FROM control)")
+    suspend fun hasControl(): Boolean
+
     /** Turns false once the queue is paused, or the frame of [job] is deleted or needs something else. */
     @Query(
         "SELECT EXISTS(SELECT 1 FROM frames WHERE job = :job) " +
@@ -104,6 +113,11 @@ internal interface QueueDao {
     )
     suspend fun countUnfinished(): Int
 
+    /** The highest number that a frame ever had, or 0 before the first one. The table is SQLite's own. */
+    @SkipQueryVerification
+    @Query("SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'frames'), 0)")
+    suspend fun lastNumber(): Long
+
     /** Fails if a file already has a row. Ignoring that instead would still use up a number. */
     @Insert
     suspend fun insert(rows: List<FrameRow>)
@@ -123,21 +137,65 @@ internal interface QueueDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun set(control: Control)
+
+    /**
+     * Adds [rows] that have their numbers already, has new ones begin after [last], and replaces whatever pause
+     * there is. All of it or nothing.
+     */
+    @Transaction
+    suspend fun restore(rows: List<FrameRow>, last: Long, paused: Boolean) {
+        insert(rows)
+        if (lastNumber() < last) {
+            // SQLite remembers the number of a row even after that is gone.
+            insert(listOf(FrameRow(number = last, file = "", modified = 0, size = 0, recipe = "", position = 0)))
+            delete(last)
+        }
+        set(Control(paused = paused))
+    }
 }
 
 @Database(entities = [FrameRow::class, Control::class], version = 1)
 internal abstract class QueueDatabase : RoomDatabase() {
     abstract fun queue(): QueueDao
 
+    private lateinit var file: File
+    private lateinit var watch: CorruptionWatch
+    private lateinit var openAnother: () -> QueueDatabase
+
+    /** Whether the file has turned out to be corrupt. Then only [replace] helps. */
+    val corrupt: Boolean get() = watch.corrupt
+
+    /** Whether the database turns out to be [corrupt] now that it has caused this [failure]. */
+    fun isCorrupt(failure: Throwable): Boolean = watch.isCorrupt(failure)
+
+    /**
+     * Closes this, sets the corrupt file aside and returns an empty database in its place. If the file can't be
+     * moved, this throws an IOException. It stays where it is then, and this can be repeated.
+     */
+    fun replace(): QueueDatabase {
+        close() // First, so that nothing still writes to a file that has another name by then.
+        setAside(file)
+        return openAnother()
+    }
+
     companion object {
         /** Opens the database next to the originals, which are never backed up and neither should this be. */
-        fun open(context: Context, originals: File): QueueDatabase =
-            Room.databaseBuilder(context, QueueDatabase::class.java, File(originals, "queue/frames.db").path)
+        fun open(context: Context, originals: File): QueueDatabase {
+            val file = File(originals, "queue/frames.db")
+            val watch = CorruptionWatch()
+            return Room.databaseBuilder(context, QueueDatabase::class.java, file.path)
+                .openHelperFactory(watch)
                 // Writes are few and short, and one that was acknowledged has to survive a power cut.
                 .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
                 .addCallback(object : RoomDatabase.Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) = db.execSQL("PRAGMA synchronous = FULL")
                 })
                 .build()
+                .also {
+                    it.file = file
+                    it.watch = watch
+                    it.openAnother = { open(context, originals) }
+                }
+        }
     }
 }

@@ -51,6 +51,21 @@ class ShotTest {
         assertTrue(frames.all { it.closes == 1 })
     }
 
+    /** What went wrong with the last photo stays on screen until the next one is really taken. */
+    @Test fun onlyAPhotoThatIsTakenCountsAsAccepted() {
+        val log = mutableListOf<String>()
+        fun press(ready: Boolean, room: Boolean): Boolean {
+            log.clear()
+            return acceptsShot(ready, { log += "looked for room"; room }, { log += "refused" }, { log += "accepted" })
+        }
+        assertFalse(press(ready = false, room = true))
+        assertEquals(emptyList<String>(), log)
+        assertFalse(press(ready = true, room = false))
+        assertEquals(listOf("looked for room", "refused"), log)
+        assertTrue(press(ready = true, room = true))
+        assertEquals(listOf("looked for room", "accepted"), log)
+    }
+
     @Test fun rotationUsesPhysicalOrientationWithHysteresis() {
         assertEquals(90, stableQuadrant(-1, 90))
         assertEquals(0, stableQuadrant(50, 0))

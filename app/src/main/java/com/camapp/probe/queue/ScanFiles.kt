@@ -62,9 +62,11 @@ internal class ScanFiles(
         File(root, id).deleteRecursively()
     }
 
-    /** Removes everything but the scans in [keep], including what a crash left unfinished. */
-    fun sweep(keep: Set<String>) {
-        root.listFiles().orEmpty().filter { it.name !in keep }.forEach { it.deleteRecursively() }
+    /** Removes all but the scans in [keep] and those [arriving] right now, including what a crash left unfinished. */
+    fun sweep(keep: Set<String>, arriving: Set<String> = emptySet()) {
+        root.listFiles().orEmpty()
+            .filter { it.name !in keep && it.name.removeSuffix(".part") !in arriving }
+            .forEach { it.deleteRecursively() }
     }
 }
 

@@ -20,6 +20,7 @@ import com.camapp.probe.render.Look
 import com.camapp.probe.render.Region
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -88,6 +89,9 @@ internal abstract class QueuedDarkroom {
     /** What the [queue] does the next time that it looks for free space. See [occupyQueue]. */
     @Volatile private var occupation: (() -> Unit)? = null
 
+    /** How much space the [queue] finds. */
+    @Volatile protected var freeBytes = Long.MAX_VALUE
+
     /** What comes between the files of a scan and its frame, see [scanFiles]. Also for the scans of the editor. */
     @Volatile protected var onWritten: () -> Unit = {}
 
@@ -132,7 +136,7 @@ internal abstract class QueuedDarkroom {
     ) {
         queue = FrameQueue(database, directory, Recipe().format(), oldRecipes, scanFiles(directory) { onWritten() }) {
             occupation?.invoke()
-            Long.MAX_VALUE
+            freeBytes
         }
         intake = Intake(queue, background, retryMillis)
     }
@@ -176,8 +180,10 @@ internal abstract class QueuedDarkroom {
         developPart: (File, Recipe, Region, () -> Unit) -> Bitmap = ::renderRegion,
         isPublished: (ByteArray) -> Boolean = app.contentResolver::hasJpeg,
         savedLook: NewPhotoLook = NewPhotoLook(File(originals, "new-photo-look.txt")),
-        negatives: Negatives = Negatives(originals),
-        openExport: (Uri) -> OutputStream? = { app.contentResolver.openOutputStream(it, "wt") },
+        negatives: Negatives = Negatives(originals, roomToDevelop = queue::hasRoomNow),
+        openImport: (Uri) -> InputStream? = app.contentResolver::openInputStream,
+        stallMillis: Long = AWAIT_MILLIS,
+        openExport: (Uri) -> OutputStream? = app.contentResolver::openToReplace,
     ): DarkroomModel = onMain {
         val render: RenderScan = { file, recipe, checkActive, threads, onProgress ->
             paces += Pace(threads, onProgress)
@@ -189,7 +195,7 @@ internal abstract class QueuedDarkroom {
         }
         DarkroomModel(
             app, saved, queue, phone, render, openExport, publish, cleanPending, intake, renderPart, isPublished, savedLook,
-            negatives,
+            negatives, openImport, stallMillis,
         ).also { darkrooms += it }
     }.also { made -> await<Look> { made.newPhotoLook } } // It is read in the background.
 

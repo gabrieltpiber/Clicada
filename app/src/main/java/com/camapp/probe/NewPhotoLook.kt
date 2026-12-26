@@ -1,13 +1,10 @@
 package com.camapp.probe
 
+import com.camapp.probe.queue.replaceDurably
 import com.camapp.probe.queue.syncDirectory
 import com.camapp.probe.render.Look
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 /**
  * The look that new photos start with, as the user last chose it. The [file] holds its name and nothing
@@ -32,16 +29,6 @@ internal class NewPhotoLook(
      */
     fun write(look: Look) {
         require(look.offered) { "${look.label} can't be picked any more." }
-        val unfinished = File("${file.path}.part")
-        try {
-            FileOutputStream(unfinished).use {
-                it.write(look.name.toByteArray())
-                it.fd.sync()
-            }
-            Files.move(unfinished.toPath(), file.toPath(), REPLACE_EXISTING, ATOMIC_MOVE)
-            syncDirectory(file.absoluteFile.parentFile)
-        } finally {
-            unfinished.delete()
-        }
+        file.replaceDurably(look.name.toByteArray(), syncDirectory)
     }
 }

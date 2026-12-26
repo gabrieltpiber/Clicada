@@ -46,6 +46,20 @@ internal class Shot<I : AutoCloseable, R>(
     }
 }
 
+/**
+ * Answers a press of the shutter. Only if this returns true is a photo taken, and [accept] was called for it.
+ * A press while the camera isn't [ready] is ignored, and one without room for the photo goes to [refuse].
+ */
+internal fun acceptsShot(ready: Boolean, hasRoom: () -> Boolean, refuse: () -> Unit, accept: () -> Unit): Boolean {
+    if (!ready) return false
+    if (!hasRoom()) {
+        refuse()
+        return false
+    }
+    accept()
+    return true
+}
+
 internal fun captureRotation(sensor: Int, device: Int) = (sensor + device) % 360
 
 internal fun stableQuadrant(angle: Int, previous: Int): Int {

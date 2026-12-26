@@ -35,7 +35,7 @@ Ortho takes the place of **Black Sun**, which you can no longer pick. A photo al
 
 ## From shot to print
 
-**Shoot.** Tap the preview to focus and meter where you touch, or do whichever of the two your camera supports. Use **−** and **+** to set the exposure. Each shot is saved as a DNG original before it develops, so you can keep shooting. A strip below the preview shows your six latest photos. Tap one to open it.
+**Shoot.** Tap the preview to focus and meter where you touch, or do whichever of the two your camera supports. Use **−** and **+** to set the exposure. Each shot is saved as a DNG original before it develops, so you can keep shooting. If you turn the phone or leave right after pressing the shutter, CamApp still finishes that photo. If one is lost or can't be saved, the camera and the darkroom both say so. A strip below the preview shows your six latest photos. Tap one to open it.
 
 **Watch the roll develop.** **Darkroom** holds every photo, marked **Waiting**, **Developing**, **Ready**, **Failed** or **Missing**. New photos develop one at a time, in the look you chose under **New photos** on the camera screen. That is Daylight until you pick another, and you can still change the look of each photo in the darkroom. **Import DNG** adds a file stored on the phone, which starts with the same look, and works without camera access.
 
@@ -44,6 +44,8 @@ Ortho takes the place of **Black Sun**, which you can no longer pick. A photo al
 - **Failed** means a photo couldn’t be developed, but its original is still there. The roll says what went wrong and offers **Retry**.
 - **Missing** means CamApp can’t find the original any more, so the photo can’t be developed again or exported as a DNG. If a finished scan is left, you can still open it and save the JPEG.
 - **Delete** asks first, then removes the original and its scan for good. Copies you saved elsewhere stay.
+- CamApp keeps free storage in reserve for the scans that are still to come. If there isn't enough for another photo, it says so when you press the shutter or import. You can still open and delete photos.
+- An import stops with a message if the app that has the file doesn't respond for 30 seconds or takes longer than five minutes, and you can try again.
 
 **Choose a film.** Open a photo and pick a look from the row, or tap **All** to see every look with a short description. **Adjust** sets **Exposure**, **Balance**, **Glow** and **Shadows**, and the photo develops again when you let go of the slider. Your adjustments follow you from film to film, but choosing Neutral drops them. Each photo reopens with its last look and adjustments.
 
@@ -51,7 +53,7 @@ Ortho takes the place of **Black Sun**, which you can no longer pick. A photo al
 
 **Look into the grain.** The films are smooth at first. **Crystal grain** develops the whole photo crystal by crystal, which can take minutes. To see grain sooner, switch from **Frame** to **Grain**: a microscope develops only a 256 × 256 pixel square. **Detail** shows a 512 × 512 square of the photo as it is. Tap the small overview or use the arrows to move from a bright window to a deep shadow, and tap **Neutral render** to see the same spot without film.
 
-**Take it with you.** **Save JPEG** puts the full-size photo in the CamApp album in Gallery, with its look in the file name, such as `_Tungsten` or `_Cyberpunk_Grain_Adjusted`. The button then reads **Saved**, also when you open the photo again later. Tapping it again never makes a second copy, but brings the photo back if you deleted it in Gallery. If Gallery can't say whether it has the photo, CamApp adds nothing and asks you to try again. **Export DNG** copies the untouched original wherever you choose, including its metadata and any location in it.
+**Take it with you.** **Save JPEG** puts the full-size photo in the CamApp album in Gallery, with its look in the file name, such as `_Tungsten` or `_Cyberpunk_Grain_Adjusted`. The button then reads **Saved**, also when you open the photo again later. Tapping it again never makes a second copy, but brings the photo back if you deleted it in Gallery. If Gallery can't say whether it has the photo, CamApp adds nothing and asks you to try again. **Export DNG** copies the untouched original wherever you choose, including its metadata and any location in it. If the app that receives the copy reports an error by the time it is written, CamApp tells you that it failed. Some apps have no way to report one, and a cloud app can still fail to upload the copy later. "Exported" then only means that CamApp has handed over the whole file, so check that the copy is there before you delete the original.
 
 > [!IMPORTANT]
 > Originals live only inside CamApp, and **uninstalling CamApp deletes them**. CamApp opts out of Android’s backup and device transfer. Other transfer tools may behave differently, so don’t count on one to move your photos or to leave them out. Export the originals you want to keep.
@@ -76,6 +78,7 @@ Our first physical test phone is a Samsung Galaxy S23 (SM-S911B) with Android 17
 - An open photo can keep developing while the queue is paused. When the phone gets too warm, it stops and says so. Tap **Try again** once the phone has cooled.
 - Crystal grain needs at least 1000 pixels on the long side. It shows how much of the photo is done, but no estimate of the time left. Turn it off or close the photo to stop it. Switching to **Detail** or **Grain** before it is done stops it too and turns **Crystal grain** off.
 - A finished grain render is kept when you close the photo. The photo then reopens with its grain, ready to save, until you turn grain off or develop the photo with another look or other adjustments. If there is no room to keep it, CamApp says so while you can still save the JPEG. An unfinished one is discarded, and the photo reopens as it last came out.
+- CamApp keeps a small backup of photo numbers, looks and finished scans beside its database. If the database is damaged, CamApp sets it aside and carries on from the backup.
 - Zooming in **Frame** enlarges a preview of up to 2048 pixels on the long side. **Detail**, **Grain** and the saved JPEG use the full resolution.
 
 ## Build it

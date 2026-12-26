@@ -10,14 +10,28 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 private const val RETRY_MILLIS = 30_000L
 private const val MAX_RETRIES = 10
 
+/** More than that say nothing new, and would push everything else off the screen. */
+private const val MAX_PROBLEMS = 10
+
+/** What can go wrong with a photo between the shutter and the roll. */
+internal enum class CaptureProblem(val text: String) {
+    Lost("A photo was lost because the camera closed before it arrived. Take it again."),
+    NotSaved("A photo couldn't be saved. Check free storage and take it again."),
+    LookNotNoted(
+        "CamApp couldn't store a note of the look of your last photo. Check that it has the right one, and free up storage.",
+    ),
+}
+
 /**
  * Puts finished originals on the roll of [queue], and tries again while storage is in the way. It
- * belongs to the process and knows no screen, as a photo can be finished after its screen is gone.
+ * belongs to the process and knows no screen, as a photo can be finished after its screen is gone. For the same
+ * reason, it keeps the [problems] of photos until the user has seen them.
  *
  * After [MAX_RETRIES] it waits for the next original or the next [retry]. The next launch finds
  * whatever is still left by then. Calls can come from any thread.
@@ -35,6 +49,20 @@ internal class Intake(
 
     /** The originals that are safe, but that storage has kept off the roll so far. */
     val waiting: StateFlow<Set<File>> = leftOriginals.asStateFlow()
+
+    private val reported = MutableStateFlow(emptyList<CaptureProblem>())
+
+    /**
+     * What went wrong with photos since the last [dismissProblems], oldest first. The same problem is there once
+     * for each photo that had it, but only the last [MAX_PROBLEMS] stay.
+     */
+    val problems: StateFlow<List<CaptureProblem>> = reported.asStateFlow()
+
+    fun report(problem: CaptureProblem) = reported.update { (it + problem).takeLast(MAX_PROBLEMS) }
+
+    fun dismissProblems() {
+        reported.value = emptyList()
+    }
 
     /** Like [enlist], but returns at once. */
     fun add(original: File, recipe: String) {

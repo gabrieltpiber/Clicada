@@ -128,6 +128,7 @@ class MainActivity : ComponentActivity() {
         var attempt by remember { mutableIntStateOf(0) }
         val phone by darkroom.resources.collectAsState()
         val frames by darkroom.queueFrames.collectAsState()
+        val captureProblems by darkroom.captureProblems.collectAsState()
         var hold by rememberSaveable { mutableStateOf(CameraHold.Open.next(phone, shooting = false)) }
         val active = resumed && allowed && !inDarkroom && hold == CameraHold.Open
         var status by remember(active, attempt) { mutableStateOf<CameraStatus>(CameraStatus.Opening) }
@@ -211,6 +212,7 @@ class MainActivity : ComponentActivity() {
             darkroom.newPhotoLookProblem?.let {
                 StatusText(it.text, it.failed, MaterialTheme.typography.bodySmall)
             }
+            captureProblems.forEach { StatusText(it.text, failed = true, MaterialTheme.typography.bodySmall) }
             if (inUse) {
                 val message = if (unreadable != null) "Camera unavailable" else when (status) {
                     CameraStatus.Opening -> "Opening camera…"
@@ -251,7 +253,10 @@ class MainActivity : ComponentActivity() {
                     .clickable(enabled = ready, role = Role.Button) {
                         // Another may be chosen before the photo is saved.
                         val look = darkroom.newPhotoLook ?: return@clickable
-                        connection.shoot(quadrant, Recipe(look)) { darkroom.registerCapture(it.file, look, it.noted) }
+                        connection.shoot(quadrant, Recipe(look),
+                            onAccepted = darkroom::dismissCaptureProblems, // They were on this screen until now.
+                            onSaved = { darkroom.registerCapture(it.file, look, it.noted) },
+                            onProblem = darkroom::reportCaptureProblem)
                     }
                     .semantics { contentDescription = "Capture RAW photo" }
                     .padding(6.dp).background(if (ready) Color.White else Color.DarkGray, CircleShape))

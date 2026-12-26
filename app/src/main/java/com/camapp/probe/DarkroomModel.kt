@@ -29,13 +29,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 
 private const val OPEN_FRAME = "open"
 private const val OPEN_RECIPE = "recipe"
-private const val LOOK_NOT_NOTED =
-    "CamApp couldn't store a note of the look of your last photo. Check that it has the right one, and free up storage."
 private const val ORIGINAL_UNAVAILABLE = "Original unavailable. It is no longer on this phone."
+
+/** How long an import waits for the app that keeps the file. */
+private const val IMPORT_STALL_MILLIS = 30_000L
 
 // Shared by the whole process, because a copy or the current step of a render can outlive the screen
 // that started it. The next one has to wait for it, whether it is for the editor or for the queue.
@@ -56,11 +58,12 @@ private class Opening(val negative: Negative, val recipe: Recipe, val scan: Scan
  *
  * The [queue] develops the roll while no photo is open and the [phone] allows it. [render] turns an
  * original into a JPEG on a background thread, see [renderJpeg]. [openExport] opens the file that an
- * original is copied to, and must empty it. [publish] adds a JPEG to Gallery under the name it is given,
- * unless the same file is there. [cleanPending] removes what a crash during that left behind, and is
- * called once on a background thread. [renderPart] is like [render], but makes the pixels of a part of
+ * original is copied to, and must empty it. Closing that has to fail if it is known that the copy didn't get
+ * there. [publish] adds a JPEG to Gallery under the name it is given, unless the same file is there.
+ * [cleanPending] removes what a crash during that left behind, and is called once on a background thread. [renderPart] is like [render], but makes the pixels of a part of
  * the photo for the [inspector]. [isPublished] tells whether Gallery has a JPEG, or throws an exception if
- * it can't. [savedLook] keeps the [newPhotoLook], and [negatives] the originals.
+ * it can't. [savedLook] keeps the [newPhotoLook], and [negatives] the originals. [openImport] opens a file to
+ * import, which fails if nothing comes from there for [stallMillis], see [ProviderInput].
  */
 internal class DarkroomModel(
     app: Application,
@@ -68,20 +71,19 @@ internal class DarkroomModel(
     queue: FrameQueue,
     phone: Phone = AndroidPhone(app),
     private val render: RenderScan = ::renderJpeg,
-    // Truncate, or replacing a longer file would leave its tail behind the DNG.
-    private val openExport: (Uri) -> OutputStream? = { app.contentResolver.openOutputStream(it, "wt") },
+    private val openExport: (Uri) -> OutputStream? = app.contentResolver::openToReplace,
     private val publish: (String, ByteArray) -> PublishResult = app.contentResolver::publishJpeg,
     cleanPending: () -> Unit = { app.contentResolver.cleanPendingJpegs(app.packageName) },
     intake: Intake = Intake.of(queue),
     renderPart: RenderPart = ::renderRegion,
     private val isPublished: (ByteArray) -> Boolean = app.contentResolver::hasJpeg,
     private val savedLook: NewPhotoLook = NewPhotoLook(File(app.noBackupFilesDir, "new-photo-look.txt")),
-    val negatives: Negatives = Negatives(app.noBackupFilesDir),
+    val negatives: Negatives = Negatives(app.noBackupFilesDir, roomToDevelop = queue::hasRoomNow),
+    private val openImport: (Uri) -> InputStream? = app.contentResolver::openInputStream,
+    private val stallMillis: Long = IMPORT_STALL_MILLIS,
 ) : AndroidViewModel(app) {
     /** The one that Android calls. It looks for exactly these parameters, so a default won't do. */
     constructor(app: Application, saved: SavedStateHandle) : this(app, saved, queueOf(app))
-
-    private val resolver = app.contentResolver
 
     /**
      * What photos start with when they are taken or imported. Change it with [chooseNewPhotoLook]. Null
@@ -207,6 +209,12 @@ internal class DarkroomModel(
     /** Originals that are safe, but that storage has kept off the roll so far. */
     val waitingToJoin: StateFlow<Set<File>> get() = desk.waitingToJoin
 
+    /**
+     * What went wrong with photos that were just taken, whichever screen that was on. The roll and the camera
+     * show it until the user [leaves the roll][leaveRoll] or the camera takes the next one.
+     */
+    val captureProblems: StateFlow<List<CaptureProblem>> get() = desk.captureProblems
+
     init {
         viewModelScope.launch(Dispatchers.IO) { cleanPending() }
         saved.get<String>(OPEN_FRAME)?.let { name ->
@@ -251,12 +259,12 @@ internal class DarkroomModel(
     fun onMemoryPressure() = desk.checkResources()
 
     fun pauseQueue() {
-        trouble = null
+        clearTrouble()
         desk.setPaused(true)
     }
 
     fun resumeQueue() {
-        trouble = null
+        clearTrouble()
         desk.setPaused(false)
     }
 
@@ -264,7 +272,7 @@ internal class DarkroomModel(
     fun retryQueue() = desk.retry()
 
     fun retryFrame(number: Long) {
-        trouble = null
+        clearTrouble()
         desk.retryFrame(number)
     }
 
@@ -291,13 +299,19 @@ internal class DarkroomModel(
 
     /**
      * Puts a finished original on the roll, to start with the [look] that was chosen when it was taken.
-     * Unless that was [noted] beside it, the roll says that the look needs a check. Can be called from any
+     * Unless that was [noted] beside it, the user hears that the look needs a check. Can be called from any
      * thread, even once this is cleared.
      */
     fun registerCapture(file: File, look: Look, noted: Boolean = true) {
         desk.enlistLater(file, Recipe(look))
-        if (!noted) viewModelScope.launch { reportTrouble(LOOK_NOT_NOTED) }
+        if (!noted) reportCaptureProblem(CaptureProblem.LookNotNoted)
     }
+
+    /** Adds to the [captureProblems]. Can be called from any thread, even once this is cleared. */
+    fun reportCaptureProblem(problem: CaptureProblem) = desk.report(problem)
+
+    /** For when the user has seen the [captureProblems]. Can be called from any thread. */
+    fun dismissCaptureProblems() = desk.dismissCaptureProblems()
 
     /** Opens a frame of the roll. Without its original, only the scan that the queue made is left. */
     fun open(entry: QueueFrame) = develop(entry.negative)
@@ -519,10 +533,7 @@ internal class DarkroomModel(
     /** Has the last request for [negative] end unnoticed, and takes back what the roll says about it. */
     private fun forgetRequest(negative: Negative) {
         requests -= negative
-        if (troubled == negative) {
-            trouble = null
-            troubled = null
-        }
+        if (troubled == negative) clearTrouble()
     }
 
     /**
@@ -687,6 +698,8 @@ internal class DarkroomModel(
             val there = withContext(Dispatchers.IO) {
                 try {
                     isPublished(scan.jpeg)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     null // Saving it looks again, and then says so.
                 }
@@ -706,7 +719,7 @@ internal class DarkroomModel(
         cancelOpening()
         development?.cancel()
         dismissNotice()
-        if (frame == null) trouble = null // The user has seen it on the roll.
+        if (frame == null) clearTrouble() // The user has seen it on the roll.
         savedCheck?.cancel()
         for (key in listOf(OPEN_FRAME, OPEN_RECIPE)) saved.remove<Any>(key)
         frame = null
@@ -714,6 +727,12 @@ internal class DarkroomModel(
         inspector.close()
         forgetFrame()
         updateEditing()
+    }
+
+    /** For when the user goes back from the roll to the camera, having seen what went wrong. */
+    fun leaveRoll() {
+        closeFrame() // One may still be about to open.
+        dismissCaptureProblems()
     }
 
     /** Drops what is only true of the negative that was open until now. */
@@ -738,9 +757,9 @@ internal class DarkroomModel(
     ) {
         readingLook.join()
         val recipe = Recipe(newPhotoLook ?: factoryLook) // Now, as the copy takes a while.
-        // Not to be cancelled in between, or the original would be there without a place on the roll.
-        val enlisted = withContext(NonCancellable + imports) {
-            desk.enlist(checkNotNull(resolver.openInputStream(source)).use { negatives.admit(it, recipe) }, recipe)
+        desk.takeStock() // The app may have only just started, after Android stopped it behind the file picker.
+        val enlisted = ProviderInput(stallMillis) { openImport(source) }.lend(imports) {
+            desk.enlist(negatives.admit(it, recipe), recipe)
         }
         if (enlisted) "Imported. Open it to see the photo."
         else "Imported. The original is safe." // What keeps it off the roll is up to waitingToJoin.
@@ -765,6 +784,8 @@ internal class DarkroomModel(
             withContext(Dispatchers.IO) {
                 desk.holding(negative.file) { publish(jpegName(negative, scan.recipe), scan.jpeg) } ?: throw PhotoGone()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             settleSaved(scan, false) // It may have been, but its copy can be gone by now.
             throw e
@@ -789,6 +810,7 @@ internal class DarkroomModel(
             desk.withOriginal(negative.file) { original ->
                 checkNotNull(openExport(target)).use { output ->
                     original.inputStream().use { it.copyTo(output) }
+                    output.flush()
                 }
             } ?: throw PhotoGone()
         }
@@ -803,6 +825,11 @@ internal class DarkroomModel(
     private fun reportTrouble(text: String, about: Negative? = null) {
         trouble = Notice(text, failed = true)
         troubled = about
+    }
+
+    private fun clearTrouble() {
+        trouble = null
+        troubled = null
     }
 
     /** Runs [work] unless [origin] is already busy, then reports the message it returns there. */
@@ -856,6 +883,7 @@ internal fun jpegName(negative: Negative, recipe: Recipe): String {
 /** The DNG reader words its IllegalArgumentExceptions for people. Other messages are for developers. */
 private fun refusal(error: Exception) = when (error) {
     is TooWarmException -> error.reason
+    is StalledException -> error.message
     is IllegalArgumentException -> error.message
     else -> null
 } ?: "The file couldn't be read."

@@ -6,6 +6,9 @@ import android.hardware.camera2.CameraManager
 import android.os.Handler
 import android.os.Looper
 
+/** Shared by all connections, and only used on the [cameraQueue]. */
+private val cameraTurn = CameraTurn()
+
 /** UI-thread handle. Discard callbacks belonging to a retired surface. */
 internal class CameraConnection {
     private val ui = Handler(Looper.getMainLooper())
@@ -26,7 +29,7 @@ internal class CameraConnection {
             { text -> ui.post { if (current === session) onMessage(text) } },
         )
         current = session
-        cameraQueue.post { session.open() }
+        cameraQueue.post { cameraTurn.begin { session.open() } }
     }
 
     fun exposure(index: Int) = current?.let { cameraQueue.post { it.setExposure(index) } }
@@ -39,19 +42,25 @@ internal class CameraConnection {
         }
     }
 
-    /** See [CameraSession.shoot]. [onSaved] is never dropped, as the photo is there whatever became of the surface. */
-    fun shoot(quadrant: Int, recipe: Recipe, onSaved: (Negatives.Capture) -> Unit) =
-        current?.let { cameraQueue.post { it.shoot(quadrant, recipe, onSaved) } }
+    /**
+     * See [CameraSession.shoot]. Neither [onSaved] nor [onProblem] is ever dropped, as the user has to hear what
+     * became of the photo even if the surface is gone. [onAccepted] comes before either of them, on the thread
+     * of the camera, and not at all if the camera takes no photo now.
+     */
+    fun shoot(
+        quadrant: Int,
+        recipe: Recipe,
+        onAccepted: () -> Unit,
+        onSaved: (Negatives.Capture) -> Unit,
+        onProblem: (CaptureProblem) -> Unit,
+    ) = current?.let { cameraQueue.post { it.shoot(quadrant, recipe, onAccepted, onSaved, onProblem) } }
 
+    /** See [CameraSession.retire]. The [texture] stays until the camera is closed. */
     fun detach(texture: SurfaceTexture) {
         val previous = current
         current = null
         cameraQueue.post {
-            try {
-                previous?.close()
-            } finally {
-                texture.release()
-            }
+            if (previous == null) texture.release() else cameraTurn.end(previous::retire, texture::release)
         }
     }
 }
