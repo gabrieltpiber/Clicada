@@ -34,6 +34,12 @@ impl<S: Source> Neutral<S> {
         self.upright.size()
     }
 
+    /// How many bands [`develop_region`](Self::develop_region) hands over, unless it is stopped. Refuses
+    /// the same regions.
+    pub fn bands(&self, region: Area) -> Result<usize> {
+        Ok(self.upright.sensor_area(region)?.height.div_ceil(BAND_ROWS))
+    }
+
     /// Develops the scan in bands of a few rows and hands each to `place`. If `place` fails, no
     /// further rows are developed.
     pub fn develop<E: From<Error>>(

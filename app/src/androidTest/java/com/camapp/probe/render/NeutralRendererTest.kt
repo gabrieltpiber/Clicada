@@ -58,6 +58,58 @@ class NeutralRendererTest {
         assertEquals(2, checks)
     }
 
+    /** Turned upright, the sensor's rows are columns. They still make the bands: 48 of them take two. */
+    @Test fun reportsEachBandToTheCallingThread() {
+        for (orientation in listOf(1, 6)) {
+            val file = write(ChartDng.encode(orientation))
+            val caller = Thread.currentThread()
+            val reports = mutableListOf<Pair<Int, Int>>()
+            var checks = 0
+            NeutralRenderer.render(file, Look.Neutral, onProgress = { done, total ->
+                assertSame(caller, Thread.currentThread())
+                assertEquals("Checks before band $done", done, checks)
+                reports += done to total
+            }) { checks++ }
+            assertEquals("Orientation $orientation", listOf(1 to 2, 2 to 2), reports)
+        }
+    }
+
+    @Test fun passesOnWhatTheReportThrows() {
+        val file = write(ChartDng.encode(orientation = 1))
+        for (look in listOf(Look.Neutral, Look.Tungsten)) {
+            val reason = CancellationException()
+            var reports = 0
+            val thrown = assertThrows("$look", CancellationException::class.java) {
+                NeutralRenderer.render(file, look, threads = 1, onProgress = { _, _ ->
+                    reports++
+                    throw reason
+                })
+            }
+            assertSame(reason, thrown)
+            assertEquals("$look went on", 1, reports)
+        }
+    }
+
+    @Test fun refusesThreadsItCannotWorkOn() {
+        val file = write(ChartDng.encode(orientation = 1))
+        val region = Region(0, 0, 9, 9)
+        for (look in listOf(Look.Neutral, Look.Tungsten)) {
+            for (threads in listOf(0, -1, 9, Int.MIN_VALUE, Int.MAX_VALUE)) {
+                val renders = listOf<(() -> Unit) -> Bitmap>(
+                    { NeutralRenderer.render(file, look, threads = threads, checkActive = it) },
+                    { NeutralRenderer.renderRegion(file, look, region = region, threads = threads, checkActive = it) },
+                )
+                for (render in renders) {
+                    var checks = 0
+                    val refusal = assertThrows(IllegalArgumentException::class.java) { render { checks++ } }
+                    assertEquals("A photo develops on 1 to 8 threads, not $threads.", refusal.message)
+                    assertEquals("$look had begun", 0, checks)
+                }
+            }
+            for (threads in listOf(1, 8)) NeutralRenderer.render(file, look, threads = threads)
+        }
+    }
+
     @Test fun refusesATruncatedNegative() {
         val whole = ChartDng.encode(orientation = 6)
         val cuts = mapOf(

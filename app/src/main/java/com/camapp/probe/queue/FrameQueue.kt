@@ -69,7 +69,10 @@ internal data class QueueFrame(
     val stage: Stage,
     /** Why development failed, worded for the user. Null unless [stage] is [Stage.Failed]. */
     val failure: String?,
-    /** The last finished scan. Unless [stage] is [Stage.Ready], it was made with an earlier recipe. */
+    /**
+     * The last finished scan. Unless [stage] is [Stage.Ready], it was made with an earlier recipe. Even
+     * then its recipe can be another one than [recipe], if it was [adopted][FrameQueue.adoptScan].
+     */
     val scan: CachedScan?,
 )
 
@@ -180,12 +183,30 @@ internal class FrameQueue(
     /**
      * Sends a frame to the end of the queue, to change its recipe or to retry it after a failure. The
      * strip stays in order. Asking for what is already there or on its way changes nothing, and going
-     * back to the recipe of the last scan makes the frame ready at once. If the original is missing,
-     * the request holds for when it comes back.
+     * back to the recipe of the last scan makes the frame ready at once. A scan that was
+     * [adopted][adoptScan] with another recipe is not what is asked for, so it only stays until there is
+     * one with [recipe]. If the original is missing, the request holds for when it comes back.
      */
     suspend fun develop(number: Long, recipe: String) = exclusively {
         dao.find(number)?.let { request(it, recipe) }
         Unit
+    }
+
+    /**
+     * Makes [jpeg] the scan of a frame, as if the queue had developed it, although it was made elsewhere
+     * and with [recipe]. The frame keeps its own, which still has to be [baseRecipe], or this changes
+     * nothing. So if the scan ever gets lost, the queue develops the frame with that one again.
+     *
+     * Returns whether the frame has such a scan now. Throws an IOException if it can't be stored, and
+     * then the frame keeps the scan it had.
+     */
+    suspend fun adoptScan(number: Long, recipe: String, jpeg: ByteArray, baseRecipe: String): Boolean {
+        val wanting: suspend () -> FrameRow? = { dao.find(number)?.takeIf { it.recipe == baseRecipe } }
+        // Asked before anything is written too. That also gets the recovery out of the way, which would
+        // sweep up a scan that belongs to no frame yet.
+        val row = exclusively { wanting() } ?: return false
+        if (row.stage == Stage.Ready && row.scan?.recipe == recipe) return true
+        return store(UUID.randomUUID().toString(), jpeg, recipe, wanting)
     }
 
     /**
@@ -288,7 +309,9 @@ internal class FrameQueue(
         val failure = try {
             val jpeg = whileWanted(job, render)
             developed = true
-            return if (store(job, jpeg)) DevelopmentOutcome.Developed else DevelopmentOutcome.Stopped
+            // By now the frame may have been deleted, or need something else.
+            val stored = store(job, jpeg) { dao.findJob(job) }
+            return if (stored) DevelopmentOutcome.Developed else DevelopmentOutcome.Stopped
         } catch (e: CancellationException) {
             throw e
         } catch (_: OutOfMemoryError) {
@@ -319,22 +342,31 @@ internal class FrameQueue(
         rendering.await().also { watch.cancel() }
     }
 
-    /** Stores the scan of [job]. Returns false if its frame has been deleted or needs something else by now. */
-    private suspend fun store(job: String, jpeg: ByteArray): Boolean = withContext(Dispatchers.IO + NonCancellable) {
+    /**
+     * Stores [jpeg] under the new [id], as the scan of the frame that [find] returns once it is written.
+     * Unless there is a [recipe], it was made with that of the frame. Returns false without a frame.
+     */
+    private suspend fun store(
+        id: String,
+        jpeg: ByteArray,
+        recipe: String? = null,
+        find: suspend () -> FrameRow?,
+    ): Boolean = withContext(Dispatchers.IO + NonCancellable) {
         var stored = false
         try {
-            val size = scans.write(job, jpeg) // Before the lock, as a new photo may be waiting for that.
+            val size = scans.write(id, jpeg) // Before the lock, as a new photo may be waiting for that.
             exclusively {
-                dao.findJob(job)?.let {
-                    val scan = ScanRow(job, it.recipe, size.width, size.height)
-                    dao.update(it.copy(stage = Stage.Ready, job = null, interruptions = 0, scan = scan))
+                find()?.let {
+                    val scan = ScanRow(id, recipe ?: it.recipe, size.width, size.height)
+                    val ready = it.copy(stage = Stage.Ready, failure = null, interruptions = 0, scan = scan)
+                    dao.update(ready.copy(job = null)) // Which also stops any other render of the frame.
                     stored = true
                     it.scan?.let { old -> retired += old.id }
                     removeRetired()
                 }
             }
         } finally {
-            if (!stored) scans.remove(job)
+            if (!stored) scans.remove(id)
         }
         stored
     }
@@ -445,6 +477,7 @@ internal class FrameQueue(
         val idle = row.copy(job = null, missing = !hasOriginal, scan = scan)
         return when {
             scan?.recipe == row.recipe -> idle.copy(stage = Stage.Ready, failure = null, interruptions = 0)
+            row.stage == Stage.Ready && scan != null -> idle // The scan was adopted.
             row.stage == Stage.Ready -> idle.copy(stage = Stage.Waiting) // Its scan is damaged or gone.
             row.stage != Stage.Developing -> idle
             row.interruptions + 1 < MAX_INTERRUPTIONS ->
