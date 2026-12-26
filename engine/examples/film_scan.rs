@@ -13,7 +13,8 @@
 //! - `look`: the name of a [`Look`], such as NightCity, in upper or lower case. Tungsten if skipped.
 //!   The film ends up in `output-prefix-film.ppm`. With `all`, there is one for every look instead,
 //!   such as `output-prefix-NightCity.ppm`.
-//! - `kelvin` that the film is balanced for, from 2000 to 7500. That of the look if skipped.
+//! - `kelvin` that the film is balanced for, from 2000 to 7500, or 1 for the white balance that the
+//!   camera recorded. That of the look if skipped.
 //! - `glow` around lamps, from 0 for none to 2 for twice that of the look. 1 if skipped.
 //! - `lift` of the scan in stops, from -2 to 2. 0 if skipped.
 //!
@@ -23,6 +24,12 @@
 //! ```text
 //! film_scan night.dng out/night 0 4 - all
 //! film_scan night.dng out/bright 0 4 - NightCity - 1.5 0.7
+//! ```
+//!
+//! Daylight balanced as shot, for a photo under lamps with a tint:
+//!
+//! ```text
+//! film_scan office.dng out/office 0 4 - Daylight 1
 //! ```
 
 use std::error::Error;

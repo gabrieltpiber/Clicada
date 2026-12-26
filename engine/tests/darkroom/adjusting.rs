@@ -1,8 +1,9 @@
 //! Adjusts looks: exposure, white point, glow and the lift of the scan.
 
-use camapp_engine::film::{Film, Look};
+use camapp_engine::film::{AS_SHOT, Film, Look};
 
 use crate::Scan;
+use crate::file::*;
 use crate::film::*;
 use crate::light::*;
 
@@ -51,6 +52,90 @@ fn balances_the_film_for_the_light_it_is_told() {
     }
 }
 
+/// Lights off the black body curve: greenish, as from a fluorescent tube, and pinkish.
+const TINTED: [(f64, [f64; 2]); 2] = [(4000.0, [0.38, 0.42]), (4000.0, [0.39, 0.345])];
+
+/// How many stops the red and the blue layer are over the green one.
+fn over_green([red, green, blue]: [f64; 3]) -> [f64; 2] {
+    [red - green, blue - green]
+}
+
+#[test]
+fn balances_tinted_light_only_as_shot() {
+    for light in TINTED {
+        let file = negative((40, 30), light).encode(grey(light, |_, _| 0.18));
+        let layers =
+            |kelvin| even_stops(codes(adjusted(&file, 0.0, Look::Tungsten, (kelvin, 1.0, 0.0))));
+        let apart = |kelvin| {
+            let [red, blue] = over_green(layers(kelvin));
+            red.abs().max(blue.abs())
+        };
+        assert!(apart(AS_SHOT) < 0.01, "{} in {light:?}", apart(AS_SHOT));
+        // Neither the look nor any colour temperature gets the tint out.
+        for kelvin in [0].into_iter().chain((2000..=7500).step_by(500)) {
+            assert!(apart(kelvin) > 0.2, "{} at {kelvin} K in {light:?}", apart(kelvin));
+        }
+        // Matching the exposure keeps green the same in any light that doesn't clip, as every balance
+        // weighs the camera's channels alike for it. So 0.01 stops, or 20 codes, is only for rounding.
+        // Without the match, green would be about 0.3 stops off in the first light and 0.2 in the
+        // second.
+        let [usual, as_shot] = [0, AS_SHOT].map(|kelvin| layers(kelvin)[1]);
+        assert!((as_shot - usual).abs() < 0.01, "green is {as_shot}, not {usual}, in {light:?}");
+    }
+}
+
+/// Grey as shot is what grey is in the light of the look: tinted by its filter and by nothing else.
+#[test]
+fn keeps_the_filter_of_a_look_as_shot() {
+    let card = |light| negative((40, 30), light).encode(grey(light, |_, _| 0.18));
+    for (look, own_light) in LOOKS {
+        let expected = over_green(stops(&card(own_light), look));
+        for light in TINTED {
+            let file = card(light);
+            let film = adjusted(&file, 0.0, look, (AS_SHOT, 1.0, 0.0));
+            let layers = over_green(even_stops(codes(film)));
+            let same = layers.iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.05);
+            assert!(same, "{layers:?} instead of {expected:?} in {look:?}");
+        }
+    }
+}
+
+/// With one calibration the neutral moves nothing but the balance. The one here is far too green for
+/// any lamp, so an estimate of its colour temperature could not make grey of it.
+#[test]
+fn takes_the_neutral_from_the_file_as_shot() {
+    let mut dng = TestDng::sized(40, 30, 30);
+    dng.shot.insert(tag::COLOR_MATRIX_1, decimals(&TUNGSTEN.color));
+    dng.shot.insert(tag::CAMERA_CALIBRATION_1, decimals(&diagonal(TUNGSTEN.response)));
+    dng.shot.insert(tag::ANALOG_BALANCE, decimals(&ANALOG_BALANCE));
+    dng.mosaic.insert(tag::WHITE_LEVEL, longs(&[65535]));
+    let recorded: [f64; 3] = [0.5, 1.0, 0.625];
+    let encode = |dng: &TestDng| {
+        dng.encode(|x, y| (0.18 * recorded[x % 2 + y % 2] * 65535.0).round() as u16)
+    };
+    let layers = |dng: &TestDng, kelvin| {
+        let file = encode(dng);
+        over_green(even_stops(codes(adjusted(&file, 0.0, Look::Tungsten, (kelvin, 1.0, 0.0)))))
+    };
+    let [usual, manual] = [0, 5500].map(|kelvin| layers(&dng, kelvin));
+    let as_shot = layers(&dng, AS_SHOT);
+    assert!(as_shot.iter().all(|stops| stops.abs() < 0.01), "{as_shot:?}");
+
+    // The same samples, but the camera took a redder light for white.
+    dng.shot.insert(tag::AS_SHOT_NEUTRAL, rationals(&[[1, 1], [1, 1], [5, 8]]));
+    assert_eq!([0, 5500].map(|kelvin| layers(&dng, kelvin)), [usual, manual]);
+    let [red, _] = layers(&dng, AS_SHOT);
+    assert!(red < -0.5, "red is {red} stops over green");
+
+    // White that one channel hardly saw. Only film balanced for it has to refuse.
+    dng.shot.insert(tag::AS_SHOT_NEUTRAL, rationals(&[[1, 1], [1, 1], [1, 10_000]]));
+    let file = encode(&dng);
+    let open = |kelvin| Film::open_adjusted(&file[..], 0.0, Look::Tungsten, kelvin, 1.0, 0.0);
+    assert!(open(0).is_ok() && open(5500).is_ok());
+    let refusal = open(AS_SHOT).err().unwrap().to_string();
+    assert!(refusal.contains("AsShotNeutral"), "{refusal}");
+}
+
 /// The balance says nothing about light whose colour is lost, and must not dim it.
 #[test]
 fn keeps_a_blown_window_white_in_any_balance() {
@@ -58,7 +143,7 @@ fn keeps_a_blown_window_white_in_any_balance() {
         let file = negative((40, 30), light).encode(|_, _| u16::MAX);
         let window = |kelvin| middle(&print(adjusted(&file, 0.0, look, (kelvin, 1.0, 0.0))));
         let usual = window(0);
-        for kelvin in [2000, 2700, 3200, 4000, 5500, 7500] {
+        for kelvin in [AS_SHOT, 2000, 2700, 3200, 4000, 5500, 7500] {
             let other = window(kelvin);
             let same = other.iter().zip(usual).all(|(other, usual)| other.abs_diff(usual) <= 1);
             assert!(same, "{other:?} instead of {usual:?} at {kelvin} K in {look:?}");
@@ -163,11 +248,11 @@ fn refuses_adjustments_out_of_range() {
     let open = |(kelvin, glow, lift)| {
         Film::open_adjusted(&file[..], 0.0, Look::NightCity, kelvin, glow, lift)
     };
-    for edge in [(2000, 0.0, -2.0), (7500, 2.0, 2.0), (0, -0.0, -0.0)] {
+    for edge in [(2000, 0.0, -2.0), (7500, 2.0, 2.0), (0, -0.0, -0.0), (AS_SHOT, 1.0, 0.0)] {
         assert!(open(edge).is_ok(), "{edge:?}");
     }
     for (adjustments, reason) in [
-        ((1, 1.0, 0.0), "from 2000 K to 7500 K"),
+        ((2, 1.0, 0.0), "from 2000 K to 7500 K"),
         ((1999, 1.0, 0.0), "from 2000 K to 7500 K"),
         ((7501, 1.0, 0.0), "from 2000 K to 7500 K"),
         ((u32::MAX, 1.0, 0.0), "from 2000 K to 7500 K"),
