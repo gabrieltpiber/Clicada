@@ -77,6 +77,7 @@ internal fun Roll(model: DarkroomModel, scroll: LazyGridState, close: () -> Unit
         controls = {
             QueueControls(model, frames.orEmpty())
             joiningNote(waiting.size)?.let { StatusText(it, failed = true, MaterialTheme.typography.bodyMedium) }
+            model.trouble?.let { StatusText(it.text, it.failed, MaterialTheme.typography.bodyMedium) }
             StatusLine(
                 model.status,
                 hint = "Originals live only in CamApp and are deleted if you uninstall it. Export the ones you want to keep.",

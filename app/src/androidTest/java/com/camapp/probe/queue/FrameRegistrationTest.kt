@@ -175,6 +175,56 @@ class FrameRegistrationTest {
         assertEquals(COOL, queue.find(other)?.recipe)
     }
 
+    /** As if the app stopped right after the camera had finished the file. */
+    @Test fun aRecoveryUsesTheRecipeThatWasNotedWithTheOriginal() = test {
+        val original = original("CAM_1_1.dng")
+        val bytes = original.readBytes()
+        notes.write(original, COOL)
+        old.recipes[original.name] = WARM
+        assertEquals(COOL, queue.find(original)?.recipe)
+        assertArrayEquals(bytes, original.readBytes())
+        assertEquals(emptyList<String>(), notesLeft())
+    }
+
+    @Test fun aNoteStaysUntilTheFrameHasItsRecipe() = test {
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER broken BEFORE INSERT ON frames BEGIN SELECT RAISE(ABORT, 'Broken'); END")
+        val original = original("CAM_1_1.dng")
+        notes.write(original, COOL)
+        repeat(2) {
+            assertNotNull(runCatching { queue.ensureRegistered(original, COOL) }.exceptionOrNull())
+            restart()
+        }
+        assertEquals(listOf("CAM_1_1.recipe"), notesLeft())
+        sql.execSQL("DROP TRIGGER broken")
+        assertEquals(COOL, queue.frames.first().single().recipe)
+        assertEquals(emptyList<String>(), notesLeft())
+    }
+
+    @Test fun aRecoveryRemovesOnlyTheNotesThatNobodyNeeds() = test {
+        val first = original("CAM_1_1.dng")
+        queue.ensureRegistered(first)
+        notes.write(first, COOL) // As if the app had stopped before it could be removed.
+        notes.write(File(originals, "CAM_2_1.dng"), COOL) // Its original never came to be.
+        val third = File(originals, "CAM_3_1.dng")
+        val unfinished = original("CAM_3_1.part") // The camera is about to finish it.
+        notes.write(third, COOL)
+        restart()
+        assertEquals(WARM, queue.find(first)?.recipe)
+        assertEquals(listOf("CAM_3_1.recipe"), notesLeft())
+
+        assertTrue(unfinished.renameTo(third))
+        assertEquals(COOL, queue.ensureRegistered(third)?.recipe)
+        assertEquals(emptyList<String>(), notesLeft())
+    }
+
+    @Test fun aHalfWrittenNoteDoesNotCount() = test {
+        val original = original("CAM_1_1.dng")
+        File(originals, "CAM_1_1.recipe").writeText(COOL)
+        assertEquals(WARM, queue.find(original)?.recipe)
+        assertEquals(emptyList<String>(), notesLeft())
+    }
+
     @Test fun aRequestedRecipeGoesBeforeTheOldOne() = test {
         val original = original("CAM_1_1.dng")
         old.recipes[original.name] = COOL
@@ -184,6 +234,10 @@ class FrameRegistrationTest {
     private fun restart() {
         queue = FrameQueue(database, originals, WARM, old)
     }
+
+    private val notes get() = RecipeNotes(originals)
+
+    private fun notesLeft() = originals.list().orEmpty().filter { it.endsWith(".recipe") }
 
     private fun original(name: String) = File(originals, name).apply { writeText("The negative $name") }
 

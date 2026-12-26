@@ -11,6 +11,7 @@ import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -33,6 +34,7 @@ private const val MIB = 1L shl 20
 private const val WARM = "1 warm"
 private const val COOL = "1 cool"
 private const val GRAINY = "1 warm, with grain"
+private const val NOT_A_JPEG = "This is not a JPEG."
 
 /** The queue never looks inside an original, so any bytes will do. Rendering is up to each test. */
 class FrameQueueTest {
@@ -44,8 +46,11 @@ class FrameQueueTest {
     /** One run of the app on [originals]. Whatever the next run knows, it has read from there. */
     private inner class Run(val originals: File = folder.newFolder()) {
         var freeBytes = Long.MAX_VALUE
+
+        /** See [scanFiles]. */
+        @Volatile var onWritten: () -> Unit = {}
         val database = QueueDatabase.open(context, originals)
-        val queue = FrameQueue(database, originals, defaultRecipe = WARM) { freeBytes }
+        val queue = FrameQueue(database, originals, WARM, scans = scanFiles(originals) { onWritten() }) { freeBytes }
         val scans = File(originals, "queue/scans")
 
         init {
@@ -64,6 +69,30 @@ class FrameQueueTest {
         suspend fun frame(number: Long) = strip().single { it.number == number }
 
         suspend fun develop(jpeg: ByteArray = photo()) = queue.developNext { jpeg }
+
+        /** Hands the queue a scan that was made elsewhere. */
+        suspend fun keep(
+            number: Long,
+            madeWith: String,
+            recipe: String = WARM,
+            jpeg: ByteArray = photo(),
+            onlyIfCurrent: Boolean = false,
+        ) = queue.keepScan(frame(number).original, recipe, jpeg, madeWith, onlyIfCurrent)
+
+        /** From now on, notes what each change makes of a frame: its recipe, its stage and the recipe of its scan. */
+        fun recordChanges(): () -> List<List<String?>> {
+            val sql = database.openHelper.writableDatabase
+            sql.execSQL("CREATE TABLE changes (recipe TEXT, stage TEXT, scan TEXT)")
+            sql.execSQL(
+                "CREATE TRIGGER recorded AFTER UPDATE ON frames " +
+                    "BEGIN INSERT INTO changes VALUES (NEW.recipe, NEW.stage, NEW.scan_recipe); END",
+            )
+            return {
+                sql.query("SELECT recipe, stage, scan FROM changes ORDER BY rowid").use { rows ->
+                    buildList<List<String?>> { while (rows.moveToNext()) add(List(3) { rows.getString(it) }) }
+                }
+            }
+        }
 
         suspend fun assertCannotDelete(number: Long) {
             val failure = runCatching { queue.delete(number) }.exceptionOrNull()
@@ -214,7 +243,7 @@ class FrameQueueTest {
     @Test fun leavesNothingBehindWhenAScanCannotBeStored() = test {
         val app = Run()
         app.register("CAM_1_1.dng")
-        app.develop("This is not a JPEG.".toByteArray())
+        app.develop(NOT_A_JPEG.toByteArray())
 
         assertEquals(Stage.Failed, app.frame(1).stage)
         assertTrue(app.frame(1).failure.orEmpty().contains("stored"))
@@ -528,13 +557,13 @@ class FrameQueueTest {
         assertEquals(1, app.scans.listFiles()!!.size)
     }
 
-    @Test fun adoptsAScanWithoutChangingTheRecipe() = test {
+    @Test fun keepsAScanThatWasMadeWithAnotherRecipe() = test {
         val app = Run()
         app.register("CAM_1_1.dng")
         app.develop()
         val replaced = app.frame(1).scan!!
         val jpeg = photo(width = 300)
-        assertTrue(app.queue.adoptScan(1, GRAINY, jpeg, baseRecipe = WARM))
+        assertEquals(Kept.Scan, app.keep(1, GRAINY, jpeg = jpeg))
         assertFalse(replaced.jpeg.exists())
 
         for (run in listOf(app, Run(app.snapshot()))) {
@@ -546,7 +575,7 @@ class FrameQueueTest {
             assertTrue(scan.thumbnail.isFile)
             assertEquals(DevelopmentOutcome.Idle, run.develop())
             // Nor does it need to be stored twice.
-            assertTrue(run.queue.adoptScan(1, GRAINY, photo(), baseRecipe = WARM))
+            assertEquals(Kept.Scan, run.keep(1, GRAINY))
             assertEquals(scan, run.frame(1).scan)
             assertEquals(1, run.scans.listFiles()!!.size)
         }
@@ -557,36 +586,36 @@ class FrameQueueTest {
         assertEquals(COOL, app.frame(1).scan!!.recipe)
     }
 
-    @Test fun askingForTheRecipeOfTheFrameReplacesAnAdoptedScan() = test {
+    @Test fun askingForTheRecipeOfTheFrameReplacesAScanMadeWithAnother() = test {
         val app = Run()
         app.register("CAM_1_1.dng")
-        app.queue.adoptScan(1, GRAINY, photo(), baseRecipe = WARM)
+        app.keep(1, GRAINY)
         app.queue.develop(1, WARM)
 
         // It stays until then, as it may be all that is left if the original gets lost.
         for (run in listOf(app, Run(app.snapshot()))) {
             assertEquals(WARM to Stage.Waiting, run.frame(1).run { recipe to stage })
-            val adopted = run.frame(1).scan!!
-            assertEquals(GRAINY, adopted.recipe)
-            assertTrue(adopted.jpeg.isFile)
+            val grainy = run.frame(1).scan!!
+            assertEquals(GRAINY, grainy.recipe)
+            assertTrue(grainy.jpeg.isFile)
 
             assertEquals(DevelopmentOutcome.Developed, run.develop())
             assertEquals(WARM, run.frame(1).scan!!.recipe)
-            assertFalse(adopted.jpeg.exists())
+            assertFalse(grainy.jpeg.exists())
             assertEquals(1, run.scans.listFiles()!!.size)
         }
     }
 
-    @Test fun anAdoptedScanSparesAFrameItsRender() = test {
+    @Test fun aScanFromElsewhereSparesAFrameItsRender() = test {
         val app = Run()
         app.register("CAM_1_1.dng")
         app.queue.developNext { throw IOException() }
-        assertTrue(app.queue.adoptScan(1, WARM, photo(), baseRecipe = WARM))
+        assertEquals(Kept.Scan, app.keep(1, WARM))
         assertEquals(Stage.Ready to null, app.frame(1).run { stage to failure })
 
         app.register("CAM_2_1.dng")
         assertEquals(DevelopmentOutcome.Stopped, app.queue.developNext {
-            assertTrue(app.queue.adoptScan(2, GRAINY, photo(), baseRecipe = WARM))
+            assertEquals(Kept.Scan, app.keep(2, GRAINY))
             awaitCancellation()
         })
         assertEquals(Stage.Ready, app.frame(2).stage)
@@ -594,13 +623,13 @@ class FrameQueueTest {
         assertEquals(2, app.scans.listFiles()!!.size)
     }
 
-    @Test fun aScanThatIsReplacedByAnAdoptedOneStaysUntilItsReaderIsDone() = test {
+    @Test fun aScanThatIsReplacedByOneFromElsewhereStaysUntilItsReaderIsDone() = test {
         val app = Run()
         app.register("CAM_1_1.dng")
         val jpeg = photo(width = 300)
         app.develop(jpeg)
         val old = checkNotNull(app.queue.withScan(1) { scan ->
-            assertTrue(app.queue.adoptScan(1, GRAINY, photo(), baseRecipe = WARM))
+            assertEquals(Kept.Scan, app.keep(1, GRAINY))
             assertEquals(GRAINY, app.frame(1).scan!!.recipe)
             assertArrayEquals(jpeg, scan.jpeg.readBytes())
             assertTrue(scan.thumbnail.exists())
@@ -610,35 +639,127 @@ class FrameQueueTest {
         assertEquals(1, app.scans.listFiles()!!.size)
     }
 
-    @Test fun adoptsNothingForAFrameThatHasMovedOn() = test {
+    @Test fun aLookAndItsScanChangeInOneStep() = test {
         val app = Run()
         app.register("CAM_1_1.dng")
         app.develop()
-        app.queue.develop(1, COOL)
-        app.develop()
-        val cool = app.frame(1)
-        assertFalse(app.queue.adoptScan(1, GRAINY, photo(), baseRecipe = WARM))
-        assertEquals(cool, app.frame(1))
+        val changes = app.recordChanges()
+        val grainyCool = "$COOL, with grain"
+        val change = listOf(COOL, "Ready", grainyCool)
+        assertEquals(Kept.Scan, app.keep(1, grainyCool, recipe = COOL))
+        assertEquals(listOf(change), changes())
+        assertEquals(COOL to Stage.Ready, app.frame(1).run { recipe to stage })
+        assertEquals(DevelopmentOutcome.Idle, app.develop())
 
-        // One that can't be stored leaves the last one in place.
-        val failure = runCatching {
-            app.queue.adoptScan(1, GRAINY, "This is not a JPEG.".toByteArray(), baseRecipe = COOL)
-        }.exceptionOrNull()
-        assertTrue("$failure", failure is IOException)
-        assertEquals(cool, app.frame(1))
-        assertTrue(cool.scan!!.jpeg.exists())
+        // So does giving it up. The scan is still there until then.
+        app.queue.redevelop(app.frame(1).original) { COOL.takeIf { _ -> it == grainyCool } }
+        assertEquals(listOf(change, listOf(COOL, "Waiting", grainyCool)), changes())
+        // By now there is nothing left to give up.
+        app.queue.redevelop(app.frame(1).original) { throw AssertionError("Asked about a frame that waits") }
+        assertEquals(DevelopmentOutcome.Developed, app.develop())
+        app.queue.redevelop(app.frame(1).original) { madeWith -> null.also { assertEquals(COOL, madeWith) } }
+        assertEquals(Stage.Ready, app.frame(1).stage)
+    }
+
+    /** The worker is free to start on the frame while the files of its scan are being written. */
+    @Test fun aRenderThatStartsWhileAScanIsBeingKeptIsStopped() = test {
+        val app = Run()
+        app.register("CAM_1_1.dng")
+        val started = CompletableDeferred<String>()
+        lateinit var worker: Deferred<DevelopmentOutcome>
+        app.onWritten = {
+            app.onWritten = {}
+            worker = async {
+                app.queue.developNext {
+                    started.complete(it.recipe)
+                    awaitCancellation()
+                }
+            }
+            // It never gets to see the new look without its scan.
+            assertEquals(WARM, runBlocking { started.await() })
+        }
+        assertEquals(Kept.Scan, app.keep(1, GRAINY, recipe = COOL))
+        assertEquals(DevelopmentOutcome.Stopped, worker.await())
+        assertEquals(Triple(COOL, Stage.Ready, GRAINY), app.frame(1).run { Triple(recipe, stage, scan?.recipe) })
+        assertEquals(DevelopmentOutcome.Idle, app.develop())
+        assertEquals(1, app.scans.listFiles()!!.size)
+    }
+
+    @Test fun aCrashWhileAScanIsBeingKeptChangesNothing() = test {
+        val app = Run()
+        app.register("CAM_1_1.dng")
+        val jpeg = photo(width = 300)
+        app.develop(jpeg)
+        lateinit var disk: File
+        app.onWritten = { disk = app.snapshot() }
+        assertEquals(Kept.Scan, app.keep(1, GRAINY, recipe = COOL))
+        assertEquals(2, File(disk, "queue/scans").listFiles()!!.size)
+
+        val next = Run(disk)
+        assertEquals(WARM to Stage.Ready, next.frame(1).run { recipe to stage })
+        assertArrayEquals(jpeg, next.frame(1).scan!!.jpeg.readBytes())
+        assertEquals(1, next.scans.listFiles()!!.size)
+        assertEquals(DevelopmentOutcome.Idle, next.develop())
+    }
+
+    @Test fun keepsNoScanOfAFrameThatChangesInTheMeantime() = test {
+        val app = Run()
+        val original = app.register("CAM_1_1.dng").original
+        app.develop()
+        val warm = app.frame(1).scan
+        app.onWritten = { runBlocking { app.queue.develop(1, COOL) } }
+        assertEquals(Kept.Nothing, app.keep(1, GRAINY))
+        assertEquals(Triple(COOL, Stage.Waiting, warm), app.frame(1).run { Triple(recipe, stage, scan) })
         assertEquals(1, app.scans.listFiles()!!.size)
 
-        app.queue.delete(1)
-        assertFalse(app.queue.adoptScan(1, GRAINY, photo(), baseRecipe = COOL))
+        app.onWritten = { runBlocking { app.queue.delete(1) } }
+        assertEquals(Kept.Scan, app.keep(1, COOL, recipe = COOL))
+        app.onWritten = { throw AssertionError("Wrote a scan of a deleted frame") }
+        assertEquals(Kept.Scan, app.queue.keepScan(original, WARM, photo()))
         assertEquals(emptyList<File>(), app.scans.listFiles().orEmpty().toList())
     }
 
-    @Test fun developsTheRecipeOfTheFrameOnceAnAdoptedScanIsDamaged() = test {
+    @Test fun leavesAnotherRecipeAloneIfItWasToldTo() = test {
         val app = Run()
         app.register("CAM_1_1.dng")
         app.develop()
-        app.queue.adoptScan(1, GRAINY, photo(), baseRecipe = WARM)
+        val warm = app.frame(1)
+        assertEquals(Kept.Nothing, app.keep(1, COOL, recipe = COOL, onlyIfCurrent = true))
+        assertEquals(warm, app.frame(1))
+        assertEquals(Kept.Scan, app.keep(1, GRAINY, onlyIfCurrent = true))
+        assertEquals(GRAINY, app.frame(1).scan!!.recipe)
+    }
+
+    @Test fun keepsTheLookOfAScanThatCannotBeStored() = test {
+        val app = Run()
+        app.register("CAM_1_1.dng")
+        app.develop()
+        val warm = app.frame(1)
+        assertEquals(Kept.Look, app.keep(1, GRAINY, jpeg = NOT_A_JPEG.toByteArray()))
+        assertEquals(warm, app.frame(1)) // It has that look already, and a scan to go with it.
+
+        app.onWritten = { throw IOException("No space left") }
+        assertEquals(Kept.Look, app.keep(1, COOL, recipe = COOL))
+        app.onWritten = {}
+        assertEquals(Triple(COOL, Stage.Waiting, warm.scan), app.frame(1).run { Triple(recipe, stage, scan) })
+        assertTrue(warm.scan!!.jpeg.exists())
+        assertEquals(1, app.scans.listFiles()!!.size)
+
+        // Without the database, not even that is possible.
+        val before = app.frame(1)
+        val sql = app.database.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER broken BEFORE UPDATE ON frames BEGIN SELECT RAISE(ABORT, 'Broken'); END")
+        assertNotNull(runCatching { app.keep(1, GRAINY) }.exceptionOrNull())
+        sql.execSQL("DROP TRIGGER broken")
+        assertEquals(before, app.frame(1))
+        assertEquals(1, app.scans.listFiles()!!.size)
+    }
+
+    @Test fun developsTheRecipeOfTheFrameOnceAScanMadeWithAnotherIsDamaged() = test {
+        val app = Run()
+        app.register("CAM_1_1.dng")
+        app.develop()
+        app.keep(1, GRAINY)
         val snapshot = app.snapshot()
 
         app.queue.invalidateScan(1, app.frame(1).scan!!)
@@ -808,6 +929,19 @@ class FrameQueueTest {
     private fun File.copy(): File = folder.newFolder().also { copyRecursively(it, overwrite = true) }
 
     private fun test(body: suspend CoroutineScope.() -> Unit) = runBlocking { withTimeout(TIMEOUT_MILLIS) { body() } }
+}
+
+/**
+ * The scans of a queue for [originals]. [onWritten] is called on a background thread each time that the files of
+ * one are complete, but the queue has yet to give it to its frame. It isn't locked then, so anything can come in
+ * between. An IOException counts as a failure to write them.
+ */
+internal fun scanFiles(originals: File, onWritten: () -> Unit): ScanFiles {
+    val root = File(originals, "queue/scans")
+    return ScanFiles(root) {
+        it.syncDirectory()
+        if (it == root) onWritten()
+    }
 }
 
 internal fun photo(width: Int = 120, height: Int = 80): ByteArray {

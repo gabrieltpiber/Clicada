@@ -157,7 +157,8 @@ class MainActivity : ComponentActivity() {
         }
         val inUse = allowed && hold == CameraHold.Open
         val raw = profile?.raw
-        val ready = active && raw != null && status == CameraStatus.Streaming && phone.canUseCamera
+        val newLook = darkroom.newPhotoLook
+        val ready = active && raw != null && newLook != null && status == CameraStatus.Streaming && phone.canUseCamera
         CameraLayout(header = {
             ScreenHeader("CamApp") {
                 TextButton({ info = true }, enabled = allowed && profile != null) { Text("Sensor") }
@@ -206,7 +207,10 @@ class MainActivity : ComponentActivity() {
                 inDarkroom = true
             }
             // Imports start with this look too, and they don't need the camera.
-            NewPhotosButton(darkroom.newPhotoLook, enabled = !shooting) { choosingLook = true }
+            NewPhotosButton(newLook, enabled = !shooting) { choosingLook = true }
+            darkroom.newPhotoLookProblem?.let {
+                StatusText(it.text, it.failed, MaterialTheme.typography.bodySmall)
+            }
             if (inUse) {
                 val message = if (unreadable != null) "Camera unavailable" else when (status) {
                     CameraStatus.Opening -> "Opening camera…"
@@ -245,17 +249,18 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.padding(bottom = 12.dp).size(76.dp).clip(CircleShape)
                     .border(2.dp, if (ready) amber else Color.Gray, CircleShape)
                     .clickable(enabled = ready, role = Role.Button) {
-                        val look = darkroom.newPhotoLook // Another may be chosen before the photo is saved.
-                        connection.shoot(quadrant) { darkroom.registerCapture(it, look) }
+                        // Another may be chosen before the photo is saved.
+                        val look = darkroom.newPhotoLook ?: return@clickable
+                        connection.shoot(quadrant, Recipe(look)) { darkroom.registerCapture(it.file, look, it.noted) }
                     }
                     .semantics { contentDescription = "Capture RAW photo" }
                     .padding(6.dp).background(if (ready) Color.White else Color.DarkGray, CircleShape))
             }
         })
         if (info) SensorDialog(profile) { info = false }
-        if (choosingLook) {
+        if (choosingLook && newLook != null) {
             val close = { choosingLook = false }
-            LookList(darkroom.newPhotoLook, close, "New photos start as", NEW_PHOTOS_HINT) {
+            LookList(newLook, close, "New photos start as", NEW_PHOTOS_HINT) {
                 close()
                 darkroom.chooseNewPhotoLook(it)
             }
@@ -263,13 +268,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** Says what new photos start with, and leads to the other looks. */
+/** Says what new photos start with, once that is known, and leads to the other looks. */
 @Composable
-private fun NewPhotosButton(look: Look, enabled: Boolean, open: () -> Unit) = TextButton(
+private fun NewPhotosButton(look: Look?, enabled: Boolean, open: () -> Unit) = TextButton(
     open,
     Modifier.heightIn(min = 48.dp).semantics { onClick("Choose another look", action = null) },
-    enabled,
-) { Text("New photos: ${look.label}") }
+    enabled && look != null,
+) { Text("New photos: ${look?.label ?: "…"}") }
 
 /**
  * The picture above its controls, or beside them where there is little height to share. If that isn't

@@ -15,7 +15,7 @@ internal sealed interface Scan {
         val height: Int,
         val jpeg: ByteArray,
     ) : Scan {
-        /** Whether this very render was saved to Gallery. The user can have deleted it there since. */
+        /** Whether Gallery has this very render, as far as the darkroom has found out. */
         var saved by mutableStateOf(false)
     }
     class Failed(val reason: String) : Scan

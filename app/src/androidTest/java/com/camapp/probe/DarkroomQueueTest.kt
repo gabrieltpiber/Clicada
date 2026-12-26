@@ -287,6 +287,181 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         await { (model.unremembered == null).takeIf { it } }
     }
 
+    /** The queue is busy when the grain is finished, so all that follows has to wait in line. */
+    @Test fun grainThatIsTurnedOffWhileItIsBeingKeptDoesNotComeBack() {
+        val entry = developed()
+        closeDarkrooms()
+        val silver = Recipe(Look.Silver, grain = true)
+        lateinit var release: () -> Unit
+        model = darkroom(develop = { file, recipe, checkActive ->
+            if (recipe == silver) release = occupyQueue()
+            render(file, recipe, checkActive)
+        })
+        onMain { model.develop(entry.negative, silver) }
+        awaitScan(silver)
+        onMain {
+            model.setGrain(false)
+            model.closeFrame()
+        }
+        release()
+        closeDarkrooms() // Waits for everything that was on its way.
+
+        model = darkroom()
+        onMain { model.open(entry) }
+        assertEquals(Recipe(Look.Silver), await { model.frame?.recipe })
+    }
+
+    /** No render ever ends here after the first grain. */
+    @Test fun turningGrainOffAlsoCountsForTheLookThatThePhotoLastCameOutWith() {
+        val entry = developed()
+        developGrain(entry)
+        awaitKept(grainy)
+        stuck = entry.original
+        onMain {
+            model.choose(Look.Silver)
+            assertEquals(Recipe(Look.Silver, grain = true), model.frame?.recipe)
+            model.setGrain(false)
+            model.closeFrame()
+            model.open(entry)
+        }
+        assertEquals(Recipe(), await { model.frame?.recipe })
+        stuck = null
+        awaitScan(Recipe())
+    }
+
+    @Test fun saysWhenGrainCannotBeKeptAndTriesAgainOnceTheUserIsBack() {
+        val entry = developed()
+        breakGrain()
+        val scan = developGrain(entry)
+        val notice = await { model.unremembered }
+        assertTrue(notice.text, notice.failed && "Save the JPEG" in notice.text)
+        assertSame(scan, onMain { model.frame?.scan })
+        assertEquals(entry, onMain { frame(1) }) // The last good scan stays.
+        assertTrue(entry.scan!!.jpeg.exists())
+
+        database.openHelper.writableDatabase.execSQL("DROP TRIGGER broken")
+        onMain {
+            model.setVisible(false)
+            model.setVisible(true)
+        }
+        assertArrayEquals(scan.jpeg, awaitKept(grainy).scan!!.jpeg.readBytes())
+        await { (model.unremembered == null).takeIf { it } }
+    }
+
+    @Test fun saysOnTheRollWhenGrainIsLostAfterThePhotoWasClosed() {
+        val entry = developed()
+        closeDarkrooms()
+        breakGrain()
+        lateinit var release: () -> Unit
+        model = darkroom(develop = { file, recipe, checkActive ->
+            if (recipe == grainy) release = occupyQueue()
+            render(file, recipe, checkActive)
+        })
+        onMain { model.develop(entry.negative, grainy) }
+        awaitScan(grainy)
+        onMain {
+            model.closeFrame()
+            assertNull(model.trouble)
+        }
+        release()
+        assertTrue(await { model.trouble }.failed)
+        assertEquals(entry.scan, await { frame(1) }.scan)
+        onMain {
+            model.closeFrame() // As when leaving the roll.
+            assertNull(model.trouble)
+        }
+    }
+
+    /** The worker is free to go on once the photo is closed, but there must be nothing for it to do. */
+    @Test fun closingAPhotoWhileItsGrainIsBeingKeptStartsNoRender() {
+        val entry = developed()
+        val silver = Recipe(Look.Silver, grain = true)
+        onMain { model.open(entry) }
+        awaitScan(Recipe())
+        val gate = holdNextScan()
+        onMain { model.develop(entry.negative, silver) }
+        val scan = awaitScan(silver)
+        gate.awaitArrival()
+        onMain { model.closeFrame() }
+        SystemClock.sleep(300) // Long enough to start, if it was going to.
+        assertEquals(entry, onMain { frame(1) })
+
+        gate.open()
+        val kept = awaitKept(silver)
+        assertEquals(Recipe(Look.Silver).format() to Stage.Ready, kept.run { recipe to stage })
+        assertArrayEquals(scan.jpeg, kept.scan!!.jpeg.readBytes())
+        SystemClock.sleep(300)
+        assertEquals(2, renders.get())
+    }
+
+    /** The second attempt begins while the first can still fail, so it mustn't count on that one. */
+    @Test fun aLookIsKeptAlthoughAnEarlierAttemptAtItFails() {
+        val entry = developed()
+        val silver = Recipe(Look.Silver)
+        onMain { model.open(entry) }
+        awaitScan(Recipe())
+        val sql = database.openHelper.writableDatabase
+        val gate = Gate()
+        onWritten = {
+            onWritten = { sql.execSQL("DROP TRIGGER broken") } // Just in time for the second.
+            sql.execSQL("CREATE TRIGGER broken BEFORE UPDATE ON frames BEGIN SELECT RAISE(ABORT, 'Broken'); END")
+            gate.pass()
+        }
+        onMain { model.choose(Look.Silver) }
+        val scan = awaitScan(silver)
+        gate.awaitArrival()
+        onMain {
+            model.compare()
+            model.compare() // Which finishes the same film again.
+            assertSame(scan, model.frame?.scan)
+        }
+        gate.open()
+
+        val kept = awaitKept(silver)
+        assertEquals(silver.format() to Stage.Ready, kept.run { recipe to stage })
+        assertArrayEquals(scan.jpeg, kept.scan!!.jpeg.readBytes())
+        closeDarkrooms() // Waits for everything that was on its way.
+        assertNull(model.unremembered ?: model.trouble)
+    }
+
+    @Test fun aPhotoThatIsOpenAgainHearsNothingOfALossFromBefore() {
+        val entry = developed()
+        breakGrain()
+        val ways = listOf<() -> Unit>(
+            { model.open(entry) }, // Waits until the queue has given up on the grain.
+            { model.develop(entry.negative, Recipe()) }, // Is there before that.
+        )
+        for (reopen in ways) {
+            val gate = holdNextScan()
+            developGrain(entry)
+            gate.awaitArrival()
+            onMain {
+                model.closeFrame()
+                reopen()
+            }
+            gate.open()
+            val scan = awaitScan(Recipe())
+            closeDarkrooms() // Waits for everything that was on its way.
+            assertSame(scan, model.frame?.scan)
+            assertNull(model.unremembered ?: model.trouble)
+            assertEquals(entry.scan, runBlocking { queue.find(entry.original) }?.scan)
+            model = darkroom()
+        }
+    }
+
+    /** By the time that a retry gets its turn, there can be nothing left to retry. */
+    @Test fun aLateRetryKeepsTheGrain() {
+        val entry = developed()
+        developGrain(entry)
+        awaitKept(grainy)
+        onMain {
+            model.closeFrame()
+            model.retryFrame(1)
+            model.open(entry) // Waits for the retry.
+        }
+        awaitScan(grainy)
+    }
+
     @Test fun aPhotoWhoseGrainIsUnfinishedOpensSmooth() {
         val entry = developed()
         onMain { model.open(entry) }
@@ -402,6 +577,12 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
     }
 
     private val grainy = Recipe(grain = true)
+
+    /** From now on, the queue can't take a scan with grain, but anything else. */
+    private fun breakGrain() = database.openHelper.writableDatabase.execSQL(
+        "CREATE TRIGGER broken BEFORE UPDATE ON frames WHEN NEW.scan_recipe LIKE '%grain=true%' " +
+            "BEGIN SELECT RAISE(ABORT, 'Broken'); END",
+    )
 
     /** Opens a photo that the queue has developed, and has the editor give it grain. */
     private fun developGrain(entry: QueueFrame): Scan.Ready {

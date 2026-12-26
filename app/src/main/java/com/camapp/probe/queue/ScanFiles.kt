@@ -22,8 +22,13 @@ private const val END_OF_JPEG = 0xFFD9
 /**
  * Finished scans, each with a thumbnail in a directory of its own under [root]. A scan is there whole
  * or not at all, and is never changed afterwards. All of them can be developed again.
+ *
+ * [syncDirectory] makes what was renamed in a directory last. For [root], it is the final step of [write].
  */
-internal class ScanFiles(private val root: File) {
+internal class ScanFiles(
+    private val root: File,
+    private val syncDirectory: (File) -> Unit = File::syncDirectory,
+) {
     fun jpegFile(id: String) = File(File(root, id), "scan.jpg")
 
     fun thumbnailFile(id: String) = File(File(root, id), "thumbnail.jpg")
@@ -40,9 +45,9 @@ internal class ScanFiles(private val root: File) {
                 val written = thumbnail.compress(Bitmap.CompressFormat.JPEG, THUMBNAIL_QUALITY, it)
                 if (!written) throw IOException("Can't write the thumbnail.")
             }
-            unfinished.syncDirectory()
+            syncDirectory(unfinished)
             if (!unfinished.renameTo(File(root, id))) throw IOException("Can't finish ${unfinished.name}.")
-            root.syncDirectory()
+            syncDirectory(root)
             return size
         } finally {
             thumbnail.recycle()

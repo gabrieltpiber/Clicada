@@ -5,9 +5,11 @@ import android.hardware.camera2.TotalCaptureResult
 import android.media.Image
 import android.media.ExifInterface
 import android.util.Size
+import com.camapp.probe.queue.RecipeNotes
 import com.camapp.probe.render.NeutralRenderer
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.text.DateFormat
@@ -20,16 +22,25 @@ private const val IMPORTED = "IMP_"
 
 /**
  * The private originals. A DNG appears here whole or not at all, and is never changed afterwards.
- * An import only becomes one if [requireDevelopable] accepts it.
+ * An import only becomes one if [requireDevelopable] accepts it. Until a new one is on the roll, one of
+ * the [notes] says what to develop it with. An import without that note is refused, as it can be repeated. A
+ * photo can't, so it is kept all the same.
  */
 internal class Negatives(
     private val directory: File,
     private val requireDevelopable: (File) -> Unit = { NeutralRenderer.check(it) },
+    private val notes: RecipeNotes = RecipeNotes(directory),
 ) {
     data class Negative(val file: File, val modified: Long, val size: Long) {
         val imported get() = file.name.startsWith(IMPORTED)
         val label: String get() = DateFormat.getDateTimeInstance().format(Date(modified))
     }
+
+    /**
+     * The original of a photo that was just taken. Unless its recipe was [noted], a crash before it is on the
+     * roll loses that.
+     */
+    class Capture(val file: File, val noted: Boolean)
 
     fun hasRoom(size: Size) = hasRoom(mosaicBytes(size.width, size.height))
 
@@ -40,7 +51,13 @@ internal class Negatives(
 
     fun find(name: String): Negative? = File(directory, name).takeIf { it.isFile }?.let(::describe)
 
-    fun save(profile: CameraProfile, result: TotalCaptureResult, image: Image, rotation: Int): File {
+    fun save(
+        profile: CameraProfile,
+        result: TotalCaptureResult,
+        image: Image,
+        rotation: Int,
+        recipe: Recipe,
+    ): Capture {
         val orientation = when (rotation) {
             0 -> ExifInterface.ORIENTATION_NORMAL
             90 -> ExifInterface.ORIENTATION_ROTATE_90
@@ -48,30 +65,51 @@ internal class Negatives(
             270 -> ExifInterface.ORIENTATION_ROTATE_270
             else -> error("Unexpected rotation")
         }
-        return commit(CAPTURED, mosaicBytes(image.width, image.height), write = { stream ->
+        return capture(mosaicBytes(image.width, image.height), recipe) { stream ->
             DngCreator(profile.info, result).use { writer ->
                 writer.setOrientation(orientation)
                 writer.writeImage(stream, image)
             }
-        })
+        }
+    }
+
+    /** Keeps the photo that [write] writes, of about [bytes] bytes, to be developed with [recipe]. */
+    fun capture(bytes: Long, recipe: Recipe, write: (OutputStream) -> Unit): Capture {
+        var noted = true
+        val file = commit(CAPTURED, bytes, recipe, write, unnoted = { noted = false })
+        return Capture(file, noted)
     }
 
     /**
-     * Copies a DNG from outside the app, judging it only by its contents. Refusals are
-     * IllegalArgumentExceptions whose message can be shown.
+     * Copies a DNG from outside the app, to be developed with [recipe]. Judges it only by its contents.
+     * Refusals are IllegalArgumentExceptions whose message can be shown.
      */
-    fun admit(source: InputStream): File =
-        commit(IMPORTED, MAX_IMPORT_BYTES, write = source::copyWithinLimit, verify = requireDevelopable)
+    fun admit(source: InputStream, recipe: Recipe): File = commit(
+        IMPORTED,
+        MAX_IMPORT_BYTES,
+        recipe,
+        write = source::copyWithinLimit,
+        verify = requireDevelopable,
+        unnoted = { throw IllegalArgumentException("CamApp couldn't store its look. Check free storage and try again.", it) },
+    )
 
-    /** Each prefix must have a single writer: its .part files are taken for leftovers and deleted. */
+    /**
+     * Each prefix must have a single writer: its .part files are taken for leftovers and deleted. If the note
+     * of the [recipe] fails, [unnoted] decides: the original is dropped if that throws, and kept otherwise.
+     */
     private fun commit(
         prefix: String,
         bytes: Long,
-        write: (FileOutputStream) -> Unit,
+        recipe: Recipe,
+        write: (OutputStream) -> Unit,
         verify: (File) -> Unit = {},
+        unnoted: (IOException) -> Unit,
     ): File {
         directory.listFiles { file -> file.name.startsWith(prefix) && file.extension == "part" }
-            ?.forEach { it.delete() }
+            ?.forEach {
+                notes.forget(it)
+                it.delete()
+            }
         require(hasRoom(bytes)) { "There isn't enough free space on this phone." }
         val temporary = File.createTempFile("$prefix${System.currentTimeMillis()}_", ".part", directory)
         val target = File(directory, temporary.nameWithoutExtension + ".dng")
@@ -81,10 +119,17 @@ internal class Negatives(
                 stream.fd.sync()
             }
             verify(temporary)
-            check(temporary.length() > 0 && temporary.renameTo(target)) { "Could not finish DNG." }
+            check(temporary.length() > 0) { "Could not finish DNG." }
+            try {
+                notes.write(target, recipe.format()) // First, or a crash right after the rename would lose it.
+            } catch (e: IOException) {
+                unnoted(e)
+            }
+            check(temporary.renameTo(target)) { "Could not finish DNG." }
             return target
         } finally {
             temporary.delete()
+            if (!target.exists()) notes.forget(target)
         }
     }
 
