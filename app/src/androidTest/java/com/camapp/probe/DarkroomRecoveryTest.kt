@@ -93,7 +93,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         val release = occupyQueue()
         try {
             onMain {
-                model.deleteFrame(1) // A task on the roll doesn't hide it.
+                model.deleteFrame(frame(1)!!) // A task on the roll doesn't hide it.
                 model.chooseNewPhotoLook(Look.Ochre)
                 model.chooseNewPhotoLook(Look.Silver)
             }
@@ -210,7 +210,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         capture("CAM_2_1.dng")
         awaitStage(2, Stage.Waiting)
         model.reportCaptureProblem(CaptureProblem.Lost)
-        onMain { model.deleteFrame(2) } // On the roll, as none is open.
+        onMain { model.deleteFrame(frame(2)!!) } // On the roll, as none is open.
         await { model.queueFrames.value?.takeIf { it.size == 1 } }
         assertEquals(problems, onMain { model.captureProblems.value })
 
@@ -221,7 +221,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         assertEquals(problems, onMain { model.captureProblems.value })
         onMain { model.open(first) }
         await { model.frame }
-        onMain { model.deleteFrame(1) }
+        onMain { model.deleteFrame(frame(1)!!) }
         await { model.queueFrames.value?.isEmpty()?.takeIf { it } }
         assertEquals(problems, onMain { model.captureProblems.value })
     }
@@ -281,7 +281,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
             onMain { model.importDng(Uri.fromFile(source)) }
             val notice = await { model.status as? Notice }
             assertFalse(notice.text, notice.failed)
-            onMain { model.deleteFrame(1) }
+            onMain { model.deleteFrame(frame(1)!!) }
             await { model.queueFrames.value?.takeIf { frames -> frames.none { it.number == 1L } } }
         } finally {
             gate.open()
@@ -300,7 +300,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
 
         onMain { model.open(frame(1)!!) }
         await { model.frame?.scan as? Scan.Ready }
-        onMain { model.deleteFrame(1) }
+        onMain { model.deleteFrame(frame(1)!!) }
         await { model.queueFrames.value?.isEmpty()?.takeIf { it } }
         await { model.status as? Notice } // Or the roll would still be busy.
 
@@ -355,7 +355,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         awaitStage(1, Stage.Waiting)
         val silver = Recipe(Look.Silver).format()
         runBlocking {
-            queue.develop(1, silver)
+            queue.develop(file, silver)
             assertTrue(intake.enlist(file, Recipe(Look.Midnight).format()))
         }
         assertEquals(silver, await { frame(1)?.takeIf { it.recipe == silver } }.recipe)

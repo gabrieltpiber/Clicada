@@ -63,6 +63,9 @@ class FrameQueueTest {
             setLastModified(modified)
         }
 
+        /** The original that most tests give the frame with this [number], even after it is deleted. */
+        fun negative(number: Long) = File(originals, "CAM_${number}_1.dng")
+
         suspend fun register(name: String) = checkNotNull(queue.ensureRegistered(original(name)))
 
         suspend fun strip() = queue.frames.first()
@@ -96,7 +99,7 @@ class FrameQueueTest {
         }
 
         suspend fun assertCannotDelete(number: Long) {
-            val failure = runCatching { queue.delete(number) }.exceptionOrNull()
+            val failure = runCatching { queue.delete(negative(number)) }.exceptionOrNull()
             assertTrue("$failure", failure is IOException)
         }
 
@@ -140,9 +143,9 @@ class FrameQueueTest {
         val app = Run()
         app.register("CAM_1_1.dng")
         val second = app.register("CAM_2_1.dng")
-        app.queue.delete(second.number)
+        app.queue.delete(second.original)
         assertEquals(3L, app.register("CAM_3_1.dng").number)
-        app.queue.delete(3)
+        app.queue.delete(app.negative(3))
 
         val next = Run(app.snapshot())
         assertEquals(4L, next.register("CAM_4_1.dng").number)
@@ -159,7 +162,7 @@ class FrameQueueTest {
 
         // The same can happen while a new photo is waiting to be registered.
         val found = File(next.originals, original.name)
-        next.queue.develop(2, COOL)
+        next.queue.develop(next.negative(2), COOL)
         repeat(2) { assertEquals(2L, next.queue.ensureRegistered(found)?.number) }
         assertEquals(listOf(COOL, WARM), next.strip().map { it.recipe })
     }
@@ -220,7 +223,7 @@ class FrameQueueTest {
         val app = Run()
         app.register("CAM_1_1.dng")
         val outcome = app.queue.developNext {
-            withContext(NonCancellable) { app.queue.develop(1, COOL) }
+            withContext(NonCancellable) { app.queue.develop(app.negative(1), COOL) }
             photo()
         }
         assertEquals(DevelopmentOutcome.Stopped, outcome)
@@ -233,7 +236,7 @@ class FrameQueueTest {
         for (index in 1..3) app.register("CAM_${index}_1.dng")
         app.queue.developNext { throw IOException() }
 
-        app.queue.develop(1, WARM)
+        app.queue.develop(app.negative(1), WARM)
         assertEquals(listOf(3L, 2L, 1L), app.strip().map { it.number })
         assertNull(app.frame(1).failure)
         val order = mutableListOf<Long>()
@@ -264,7 +267,7 @@ class FrameQueueTest {
         assertEquals(DevelopmentOutcome.Developed, third.queue.developNext { assertEquals(2L, it.number); photo() })
 
         // A retry starts counting from zero.
-        third.queue.develop(1, WARM)
+        third.queue.develop(third.negative(1), WARM)
         val fourth = Run(third.snapshotWhileDeveloping())
         assertEquals(Stage.Waiting, fourth.frame(1).stage)
         assertEquals(Stage.Ready, fourth.frame(2).stage)
@@ -373,14 +376,14 @@ class FrameQueueTest {
         app.develop()
         val warm = app.frame(1).scan!!
 
-        app.queue.develop(1, COOL)
+        app.queue.develop(app.negative(1), COOL)
         assertEquals(COOL to Stage.Waiting, app.frame(1).run { recipe to stage })
         assertEquals(warm, app.frame(1).scan)
-        app.queue.develop(1, WARM)
+        app.queue.develop(app.negative(1), WARM)
         assertEquals(Stage.Ready, app.frame(1).stage)
         assertEquals(DevelopmentOutcome.Idle, app.develop())
 
-        app.queue.develop(1, COOL)
+        app.queue.develop(app.negative(1), COOL)
         app.develop()
         assertEquals(COOL, app.frame(1).scan!!.recipe)
         assertFalse(warm.jpeg.exists())
@@ -391,9 +394,9 @@ class FrameQueueTest {
         val app = Run()
         app.register("CAM_1_1.dng")
         assertEquals(DevelopmentOutcome.Stopped, app.queue.developNext {
-            app.queue.develop(1, WARM) // Already on its way.
+            app.queue.develop(app.negative(1), WARM) // Already on its way.
             assertEquals(Stage.Developing, app.frame(1).stage)
-            app.queue.develop(1, COOL)
+            app.queue.develop(app.negative(1), COOL)
             awaitCancellation()
         })
         assertNull(app.frame(1).scan)
@@ -408,7 +411,7 @@ class FrameQueueTest {
         app.develop()
         val kept = app.frame(2).original.readBytes()
 
-        app.queue.delete(1)
+        app.queue.delete(app.negative(1))
         for (run in listOf(app, Run(app.snapshot()))) {
             assertEquals(listOf(2L), run.strip().map { it.number })
             assertFalse(File(run.originals, "CAM_1_1.dng").exists())
@@ -418,7 +421,7 @@ class FrameQueueTest {
 
         // Also while it is being developed.
         assertEquals(DevelopmentOutcome.Stopped, app.queue.developNext {
-            app.queue.delete(it.number)
+            app.queue.delete(it.original)
             awaitCancellation()
         })
         assertEquals(emptyList<QueueFrame>(), app.strip())
@@ -457,7 +460,7 @@ class FrameQueueTest {
         // It is in nobody else's way.
         app.register("CAM_2_1.dng")
         app.register("CAM_3_1.dng")
-        app.queue.delete(3)
+        app.queue.delete(app.negative(3))
         assertEquals(DevelopmentOutcome.Developed, app.develop())
         assertEquals(listOf(2L), app.strip().map { it.number })
         assertTrue(original.exists())
@@ -466,22 +469,22 @@ class FrameQueueTest {
         assertEquals(listOf(2L), app.strip().map { it.number })
         assertFalse(original.exists())
         assertEquals(listOf(2L), app.database.queue().all().map { it.number })
-        app.queue.delete(1)
+        app.queue.delete(app.negative(1))
     }
 
     @Test fun aDeletionWaitsForReaders() = test {
         val app = Run()
-        val readers = listOf<suspend (Long, suspend (File) -> ByteArray) -> ByteArray?>(
-            { number, read -> app.queue.withOriginal(number, read) },
-            { number, read -> app.queue.withScan(number) { read(it.jpeg) } },
+        val readers = listOf<suspend (File, suspend (File) -> ByteArray) -> ByteArray?>(
+            { original, read -> app.queue.withOriginal(original, read) },
+            { original, read -> app.queue.withScan(original) { read(it.jpeg) } },
         )
         readers.forEachIndexed { index, reader ->
-            val number = app.register("CAM_${index}_1.dng").number
+            val original = app.register("CAM_${index}_1.dng").original
             app.develop()
             val started = CompletableDeferred<File>()
             val finish = CompletableDeferred<Unit>()
             val export = async {
-                reader(number) { file ->
+                reader(original) { file ->
                     started.complete(file)
                     finish.await()
                     file.readBytes()
@@ -491,10 +494,10 @@ class FrameQueueTest {
             val bytes = file.readBytes()
 
             // Giving up on the deletion leaves the frame as it was.
-            assertNull(withTimeoutOrNull(WAITING_MILLIS) { app.queue.delete(number) })
-            assertEquals(Stage.Ready, app.frame(number).stage)
+            assertNull(withTimeoutOrNull(WAITING_MILLIS) { app.queue.delete(original) })
+            assertEquals(Stage.Ready, app.queue.find(original)?.stage)
 
-            val deletion = launch { app.queue.delete(number) }
+            val deletion = launch { app.queue.delete(original) }
             assertNull(withTimeoutOrNull(WAITING_MILLIS) { deletion.join() })
             assertTrue(file.exists())
             finish.complete(Unit)
@@ -502,26 +505,28 @@ class FrameQueueTest {
             deletion.join()
             assertFalse(file.exists())
             assertEquals(emptyList<QueueFrame>(), app.strip())
-            assertNull(reader(number) { throw AssertionError("Read a deleted frame") })
+            assertNull(reader(original) { throw AssertionError("Read a deleted frame") })
         }
     }
 
     @Test fun aReaderThatFailsOrIsStoppedHoldsUpNoDeletion() = test {
         val app = Run()
         app.register("CAM_1_1.dng")
-        val failure = runCatching { app.queue.withOriginal<Unit>(1) { throw IOException("Full") } }.exceptionOrNull()
+        val failure = runCatching {
+            app.queue.withOriginal<Unit>(app.negative(1)) { throw IOException("Full") }
+        }.exceptionOrNull()
         assertEquals("Full", failure?.message)
 
         val started = CompletableDeferred<Unit>()
         val export = launch {
-            app.queue.withOriginal<Unit>(1) {
+            app.queue.withOriginal<Unit>(app.negative(1)) {
                 started.complete(Unit)
                 awaitCancellation()
             }
         }
         started.await()
         export.cancelAndJoin()
-        app.queue.delete(1)
+        app.queue.delete(app.negative(1))
         assertEquals(emptyList<QueueFrame>(), app.strip())
     }
 
@@ -534,7 +539,7 @@ class FrameQueueTest {
         val finish = List(2) { CompletableDeferred<Unit>() }
         val exports = List(2) { index ->
             async {
-                app.queue.withScan(1) { scan ->
+                app.queue.withScan(app.negative(1)) { scan ->
                     started[index].complete(scan)
                     finish[index].await()
                     assertTrue(scan.thumbnail.exists())
@@ -544,10 +549,10 @@ class FrameQueueTest {
         }
         val warm = started.map { it.await() }.first()
 
-        app.queue.develop(1, COOL)
+        app.queue.develop(app.negative(1), COOL)
         assertEquals(DevelopmentOutcome.Developed, app.develop())
         assertEquals(COOL, app.frame(1).scan!!.recipe)
-        assertEquals(COOL, app.queue.withScan(1) { it.recipe })
+        assertEquals(COOL, app.queue.withScan(app.negative(1)) { it.recipe })
         for (index in exports.indices) {
             assertTrue(warm.jpeg.exists())
             finish[index].complete(Unit)
@@ -567,7 +572,7 @@ class FrameQueueTest {
         val release = CompletableDeferred<Unit>()
         var releasedInTime = false
         lateinit var change: Deferred<Unit>
-        val old = checkNotNull(app.queue.withScan(1) { scan ->
+        val old = checkNotNull(app.queue.withScan(app.negative(1)) { scan ->
             assertEquals(Kept.Scan, app.keep(1, GRAINY))
             change = async {
                 app.queue.redevelop(original) {
@@ -612,7 +617,7 @@ class FrameQueueTest {
         }
 
         // Another recipe still takes a render.
-        app.queue.develop(1, COOL)
+        app.queue.develop(app.negative(1), COOL)
         assertEquals(DevelopmentOutcome.Developed, app.develop())
         assertEquals(COOL, app.frame(1).scan!!.recipe)
     }
@@ -621,7 +626,7 @@ class FrameQueueTest {
         val app = Run()
         app.register("CAM_1_1.dng")
         app.keep(1, GRAINY)
-        app.queue.develop(1, WARM)
+        app.queue.develop(app.negative(1), WARM)
 
         // It stays until then, as it may be all that is left if the original gets lost.
         for (run in listOf(app, Run(app.snapshot()))) {
@@ -659,7 +664,7 @@ class FrameQueueTest {
         app.register("CAM_1_1.dng")
         val jpeg = photo(width = 300)
         app.develop(jpeg)
-        val old = checkNotNull(app.queue.withScan(1) { scan ->
+        val old = checkNotNull(app.queue.withScan(app.negative(1)) { scan ->
             assertEquals(Kept.Scan, app.keep(1, GRAINY))
             assertEquals(GRAINY, app.frame(1).scan!!.recipe)
             assertArrayEquals(jpeg, scan.jpeg.readBytes())
@@ -738,12 +743,12 @@ class FrameQueueTest {
         val original = app.register("CAM_1_1.dng").original
         app.develop()
         val warm = app.frame(1).scan
-        app.onWritten = { runBlocking { app.queue.develop(1, COOL) } }
+        app.onWritten = { runBlocking { app.queue.develop(app.negative(1), COOL) } }
         assertEquals(Kept.Nothing, app.keep(1, GRAINY))
         assertEquals(Triple(COOL, Stage.Waiting, warm), app.frame(1).run { Triple(recipe, stage, scan) })
         assertEquals(1, app.scans.listFiles()!!.size)
 
-        app.onWritten = { runBlocking { app.queue.delete(1) } }
+        app.onWritten = { runBlocking { app.queue.delete(app.negative(1)) } }
         assertEquals(Kept.Scan, app.keep(1, COOL, recipe = COOL))
         app.onWritten = { throw AssertionError("Wrote a scan of a deleted frame") }
         assertEquals(Kept.Scan, app.queue.keepScan(original, WARM, photo()))
@@ -803,7 +808,7 @@ class FrameQueueTest {
         app.keep(1, GRAINY)
         val snapshot = app.snapshot()
 
-        app.queue.invalidateScan(1, app.frame(1).scan!!)
+        app.queue.invalidateScan(app.negative(1), app.frame(1).scan!!)
         // Or it is found out by a restart.
         val id = File(snapshot, "queue/scans").listFiles()!!.single().name
         ScanFiles(File(snapshot, "queue/scans")).jpegFile(id).writeBytes(ByteArray(0))
@@ -818,7 +823,7 @@ class FrameQueueTest {
         val app = Run()
         app.register("CAM_1_1.dng")
         app.develop()
-        app.queue.develop(1, COOL)
+        app.queue.develop(app.negative(1), COOL)
         app.register("CAM_2_1.dng")
         val snapshot = app.snapshot()
         for (name in listOf("CAM_1_1.dng", "CAM_2_1.dng")) assertTrue(File(snapshot, name).delete())
@@ -829,13 +834,13 @@ class FrameQueueTest {
         assertTrue(next.frame(1).scan!!.jpeg.exists())
         assertEquals(Stage.Failed, next.frame(2).stage)
 
-        next.queue.develop(1, COOL)
-        next.queue.develop(2, COOL)
+        next.queue.develop(next.negative(1), COOL)
+        next.queue.develop(next.negative(2), COOL)
         assertEquals(DevelopmentOutcome.Idle, next.develop())
         assertEquals(WARM to Stage.Ready, next.frame(1).run { recipe to stage })
         assertEquals(Stage.Failed, next.frame(2).stage)
-        assertNull(next.queue.withOriginal(1) { it })
-        assertEquals(WARM, next.queue.withScan(1) { it.recipe })
+        assertNull(next.queue.withOriginal(next.negative(1)) { it })
+        assertEquals(WARM, next.queue.withScan(next.negative(1)) { it.recipe })
         next.freeBytes = (64 + 256) * MIB
         assertTrue("They need no room", next.queue.hasRoom(0))
     }
@@ -844,7 +849,7 @@ class FrameQueueTest {
         val app = Run()
         app.register("CAM_1_1.dng")
         app.develop()
-        app.queue.develop(1, COOL)
+        app.queue.develop(app.negative(1), COOL)
         app.register("CAM_2_1.dng")
         val snapshot = app.snapshot()
         val names = listOf("CAM_1_1.dng", "CAM_2_1.dng")

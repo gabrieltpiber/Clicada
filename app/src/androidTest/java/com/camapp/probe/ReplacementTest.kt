@@ -212,7 +212,7 @@ internal class ReplacementTest : QueuedDarkroom() {
     private fun openBlackSun(): Scan.Ready {
         capture("CAM_1_1.dng")
         val entry = awaitStage(1, Stage.Waiting)
-        runBlocking { queue.develop(1, blackSun.format()) }
+        runBlocking { queue.develop(entry.original, blackSun.format()) }
         onMain { model.open(entry) }
         return awaitScan(blackSun)
     }

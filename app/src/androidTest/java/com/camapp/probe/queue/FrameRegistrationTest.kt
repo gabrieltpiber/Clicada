@@ -45,7 +45,7 @@ class FrameRegistrationTest {
     @Test fun registeringAgainChangesNothing() = test {
         val original = original("CAM_1_1.dng")
         assertEquals(WARM, queue.ensureRegistered(original)?.recipe)
-        queue.develop(1, COOL)
+        queue.develop(original, COOL)
         queue.developNext { photo() }
         val before = queue.find(original)
         assertEquals(COOL to Stage.Ready, before?.recipe to before?.stage)
@@ -75,7 +75,7 @@ class FrameRegistrationTest {
         assertEquals(COOL, queue.find(original)?.recipe)
 
         // That settled it, so another file by that name has nothing to do with it.
-        queue.delete(1)
+        queue.delete(original)
         original("CAM_1_1.dng")
         assertEquals(WARM, queue.ensureRegistered(original)?.recipe)
     }
@@ -83,7 +83,7 @@ class FrameRegistrationTest {
     @Test fun aDeletedOriginalDoesNotComeBack() = test {
         val original = original("CAM_1_1.dng")
         queue.ensureRegistered(original)
-        queue.delete(1)
+        queue.delete(original)
         assertNull(queue.ensureRegistered(original))
         assertEquals(emptyList<QueueFrame>(), queue.frames.first())
     }
@@ -95,13 +95,13 @@ class FrameRegistrationTest {
         database.openHelper.writableDatabase.execSQL(
             "CREATE TRIGGER broken BEFORE DELETE ON frames BEGIN SELECT RAISE(ABORT, 'Broken'); END",
         )
-        assertTrue(runCatching { queue.delete(1) }.exceptionOrNull() is IOException)
+        assertTrue(runCatching { queue.delete(original) }.exceptionOrNull() is IOException)
         assertTrue(database.queue().all().single().deleting)
 
         original("CAM_1_1.dng")
         // Every call tries to complete the deletion first, and takes the file along.
         assertNull(queue.find(original))
-        assertNull(queue.withFrame<Unit>(1) { throw AssertionError("Used a frame that is being deleted") })
+        assertNull(queue.withFrame<Unit>(original) { throw AssertionError("Used a frame that is being deleted") })
         original("CAM_1_1.dng")
         assertNull(queue.ensureRegistered(original))
         assertEquals(1, database.queue().all().size)
@@ -118,14 +118,14 @@ class FrameRegistrationTest {
         val started = CompletableDeferred<Unit>()
         val finish = CompletableDeferred<Unit>()
         val save = async {
-            queue.withFrame(1) {
+            queue.withFrame(original) {
                 started.complete(Unit)
                 finish.await()
                 it.number
             }
         }
         started.await()
-        val deletion = async { queue.delete(1) }
+        val deletion = async { queue.delete(original) }
         assertNotNull(queue.find(original))
         assertFalse(deletion.isCompleted)
         finish.complete(Unit)
@@ -139,14 +139,14 @@ class FrameRegistrationTest {
         queue.ensureRegistered(original)
         queue.developNext { photo() }
         val damaged = queue.find(original)!!.scan!!
-        queue.invalidateScan(1, damaged)
+        queue.invalidateScan(original, damaged)
         assertEquals(Stage.Waiting to null, queue.find(original)!!.run { stage to scan })
         assertFalse(damaged.jpeg.exists())
         assertEquals(DevelopmentOutcome.Developed, queue.developNext { photo() })
 
         // By now it is another one, which stays.
         val repaired = queue.find(original)
-        queue.invalidateScan(1, damaged)
+        queue.invalidateScan(original, damaged)
         assertEquals(repaired, queue.find(original))
         assertTrue(repaired!!.scan!!.jpeg.exists())
     }
@@ -158,7 +158,7 @@ class FrameRegistrationTest {
         assertEquals(COOL, queue.find(first)?.recipe)
         assertEquals(emptyMap<String, String>(), old.recipes)
 
-        queue.develop(1, WARM)
+        queue.develop(first, WARM)
         old.recipes[first.name] = COOL // As if it couldn't be removed.
         restart()
         assertEquals(WARM, queue.find(first)?.recipe)
