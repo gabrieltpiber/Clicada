@@ -81,6 +81,7 @@ impl Treatment {
 }
 
 impl Look {
+    /// The app knows looks by their places in this, so new ones go at the end and none ever moves.
     pub const ALL: [Self; 14] = [
         Self::Tungsten,
         Self::Midnight,
@@ -97,6 +98,11 @@ impl Look {
         Self::BlackSun,
         Self::Ortho,
     ];
+
+    /// The colour temperature of the light that its film is balanced for on its own.
+    pub fn kelvin(self) -> u32 {
+        self.treatment().kelvin
+    }
 
     /// Whether it prints greys alone, whatever the colour of the light.
     pub fn is_black_and_white(self) -> bool {
@@ -475,3 +481,30 @@ static ORTHO: Treatment = Treatment {
     // A little softer in the dark than Silver, as that is where reds and deep skin end up.
     finish: Finish::BlackAndWhite(Paper { black: 2.7, bend: 1.62, base: 0.0 }),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// LookTest.kt has the same table for the other side.
+    #[test]
+    fn keeps_the_places_and_balances_that_the_app_knows() {
+        let known = [
+            (Look::Tungsten, 3200),
+            (Look::Midnight, 3200),
+            (Look::Silver, 3200),
+            (Look::NightCity, 4000),
+            (Look::Daylight, 5500),
+            (Look::Ochre, 5500),
+            (Look::ThreeStrip, 5500),
+            (Look::Portrait, 5500),
+            (Look::BleachBypass, 5500),
+            (Look::Lagoon, 5000),
+            (Look::Instant, 5500),
+            (Look::Super16, 5000),
+            (Look::BlackSun, 5500),
+            (Look::Ortho, 5500),
+        ];
+        assert_eq!(Look::ALL.map(|look| (look, look.kelvin())), known);
+    }
+}

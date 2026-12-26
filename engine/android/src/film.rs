@@ -15,8 +15,8 @@ use crate::java::{Failure, Progress, Runnable};
 /// them up.
 const BAND_ROWS: usize = 64;
 
-/// The most threads that can be asked for, as in NeutralRenderer.kt.
-const MAX_THREADS: usize = 8;
+/// The most threads that can be asked for. EngineContractTest.kt compares it with NeutralRenderer.kt.
+pub const MAX_THREADS: usize = 8;
 
 /// How a photo is to be developed on film.
 pub struct Recipe {
@@ -28,8 +28,17 @@ pub struct Recipe {
     lift: f32,
 }
 
-/// The recipe for the look that an `id` of Look.kt stands for, with the numbers of Adjustments.kt.
-/// The neutral scan has none, as it isn't film.
+/// The look that an `id` of Look.kt stands for: its place in [`Look::ALL`], counted from 1. The neutral
+/// scan is 0 and has none, as it isn't film.
+pub fn look(id: jint) -> Result<Option<Look>, Failure> {
+    const UNKNOWN: Failure = Failure::Misused(c"The engine doesn't know this look.");
+    let id = usize::try_from(id).map_err(|_| UNKNOWN)?;
+    let Some(place) = id.checked_sub(1) else { return Ok(None) };
+    Look::ALL.get(place).copied().map(Some).ok_or(UNKNOWN)
+}
+
+/// The recipe for the [`look`] with this `id`, with the numbers of Adjustments.kt. The neutral scan has
+/// none.
 pub fn recipe(
     id: jint,
     stops: jfloat,
@@ -37,24 +46,7 @@ pub fn recipe(
     glow: jfloat,
     lift: jfloat,
 ) -> Result<Option<Recipe>, Failure> {
-    let look = match id {
-        0 => return Ok(None),
-        1 => Look::Tungsten,
-        2 => Look::Midnight,
-        3 => Look::Silver,
-        4 => Look::NightCity,
-        5 => Look::Daylight,
-        6 => Look::Ochre,
-        7 => Look::ThreeStrip,
-        8 => Look::Portrait,
-        9 => Look::BleachBypass,
-        10 => Look::Lagoon,
-        11 => Look::Instant,
-        12 => Look::Super16,
-        13 => Look::BlackSun,
-        14 => Look::Ortho,
-        _ => return Err(Failure::Misused(c"The engine doesn't know this look.")),
-    };
+    let Some(look) = look(id)? else { return Ok(None) };
     // Java has no unsigned numbers.
     let kelvin =
         u32::try_from(kelvin).map_err(|_| Failure::Misused(c"The film's balance is negative."))?;

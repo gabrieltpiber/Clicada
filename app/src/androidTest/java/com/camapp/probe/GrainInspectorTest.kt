@@ -22,8 +22,6 @@ import com.camapp.probe.resources.COOLING_MS
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -443,21 +441,19 @@ internal class GrainInspectorTest : QueuedDarkroom() {
     }
 
     @Test fun aDeletionWaitsForTheInspection() {
-        val reached = CountDownLatch(1)
-        val released = CountDownLatch(1)
+        val gate = Gate()
         val saved = SavedStateHandle()
         scanSize = Size(2000, 1500)
         // Deaf to a cancellation, like the engine between two checks.
         model = darkroom(saved, developPart = { file, recipe, region, _ ->
-            reached.countDown()
-            check(released.await(2 * AWAIT_MILLIS, TimeUnit.MILLISECONDS)) { "Never released." }
+            gate.pass()
             renderPart(file, recipe, region) {} // It also checks that the file is still there.
         })
         val original = capture("CAM_1_1.dng")
         openPhoto(awaitStage(1, Stage.Waiting))
         try {
             onMain { model.inspect(InspectionMode.Grain) }
-            assertTrue(reached.await(AWAIT_MILLIS, TimeUnit.MILLISECONDS))
+            gate.awaitArrival()
             onMain {
                 assertNotNull(saved.get<String>("loupe"))
                 model.deleteFrame(1)
@@ -468,7 +464,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             assertTrue(original.exists())
             assertEquals(Task.Delete, onMain { model.status })
         } finally {
-            released.countDown()
+            gate.open()
         }
         val notice = await { model.status as? Notice }
         assertFalse(notice.text, notice.failed)
