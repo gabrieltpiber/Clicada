@@ -1,6 +1,7 @@
 package com.camapp.probe.queue
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -53,6 +54,18 @@ internal enum class DevelopmentOutcome {
     Idle,
 }
 
+/** What [FrameQueue.keepScan] has kept. */
+internal enum class Kept {
+    /** The frame has that scan, or has been deleted. */
+    Scan,
+
+    /** The frame has the recipe that goes with the scan, but still has to be developed with it. */
+    Look,
+
+    /** The frame is as it was before. */
+    Nothing,
+}
+
 /** One frame of the strip. To read its files, use [FrameQueue.withOriginal] and [FrameQueue.withScan]. */
 internal data class QueueFrame(
     /** Stays with the frame for good. No other frame gets it, not even after this one is deleted. */
@@ -71,7 +84,7 @@ internal data class QueueFrame(
     val failure: String?,
     /**
      * The last finished scan. Unless [stage] is [Stage.Ready], it was made with an earlier recipe. Even
-     * then its recipe can be another one than [recipe], if it was [adopted][FrameQueue.adoptScan].
+     * then its recipe can be another one than [recipe], if it was [made elsewhere][FrameQueue.keepScan].
      */
     val scan: CachedScan?,
 )
@@ -98,9 +111,9 @@ internal interface OldRecipes {
  *
  * Whatever is used first also recovers from how the last process ended: it numbers originals that
  * have no frame yet, finishes deletions and sends an interrupted render back to the queue. Only
- * [delete] ever removes an original. The recipe of a frame is kept here and nowhere else. Those in
- * [oldRecipes] only count for an original that recovery finds without a frame, and are cleared then. An
- * original that has none there either gets the [defaultRecipe].
+ * [delete] ever removes an original. The recipe of a frame is kept here and nowhere else. An original
+ * that recovery finds without a frame gets the one in its [note][RecipeNotes], or else in [oldRecipes], or
+ * else the [defaultRecipe]. Notes and old recipes are gone once the frames have them.
  *
  * Calls can come from any thread. A change that has begun is completed even if its caller is
  * cancelled. When the phone's storage is full or broken, any call can throw and [frames] can fail.
@@ -112,10 +125,11 @@ internal class FrameQueue(
     private val originals: File,
     private val defaultRecipe: String,
     private val oldRecipes: OldRecipes? = null,
+    private val scans: ScanFiles = ScanFiles(File(originals, "queue/scans")),
     private val freeBytes: () -> Long = { originals.usableSpace },
 ) {
     private val dao = database.queue()
-    private val scans = ScanFiles(File(originals, "queue/scans"))
+    private val notes = RecipeNotes(originals)
     private val lane = Mutex()
     private val changes = Mutex()
     private var recovered = false
@@ -160,7 +174,7 @@ internal class FrameQueue(
      * Gives a committed original the next number and a place at the end of the queue, to be developed
      * with [recipe], unless it has them already. So this can be repeated: a frame keeps its recipe, and
      * one whose original was missing goes on. If the app dies before this returns, the next launch does
-     * it, but as if there was no [recipe]. Then it is the one in [oldRecipes], or else the default.
+     * it, but as if there was no [recipe]. So one that matters has to be in a [note][RecipeNotes] too.
      *
      * Returns null if the file is gone or its frame is being deleted.
      */
@@ -184,8 +198,8 @@ internal class FrameQueue(
      * Sends a frame to the end of the queue, to change its recipe or to retry it after a failure. The
      * strip stays in order. Asking for what is already there or on its way changes nothing, and going
      * back to the recipe of the last scan makes the frame ready at once. A scan that was
-     * [adopted][adoptScan] with another recipe is not what is asked for, so it only stays until there is
-     * one with [recipe]. If the original is missing, the request holds for when it comes back.
+     * [made elsewhere][keepScan] with another recipe is not what is asked for, so it only stays until there
+     * is one with [recipe]. If the original is missing, the request holds for when it comes back.
      */
     suspend fun develop(number: Long, recipe: String) = exclusively {
         dao.find(number)?.let { request(it, recipe) }
@@ -193,20 +207,65 @@ internal class FrameQueue(
     }
 
     /**
-     * Makes [jpeg] the scan of a frame, as if the queue had developed it, although it was made elsewhere
-     * and with [recipe]. The frame keeps its own, which still has to be [baseRecipe], or this changes
-     * nothing. So if the scan ever gets lost, the queue develops the frame with that one again.
+     * Gives the frame of [original] this [recipe] and makes [jpeg] its scan, as if the queue had developed
+     * it, although it was [made with another recipe][madeWith] elsewhere. So if the scan ever gets lost, the
+     * queue develops the frame with [recipe]. Both change in one step: not even a crash leaves a frame that
+     * waits for a render which nobody needs.
      *
-     * Returns whether the frame has such a scan now. Throws an IOException if it can't be stored, and
-     * then the frame keeps the scan it had.
+     * If only the scan can't be stored, the frame still gets the recipe, and keeps the scan it had until it
+     * is developed again. A frame that gets another recipe in the meantime is left alone. With
+     * [onlyIfCurrent], so is one that doesn't have this [recipe] already. Throws if storage fails altogether,
+     * and then the frame is as it was.
      */
-    suspend fun adoptScan(number: Long, recipe: String, jpeg: ByteArray, baseRecipe: String): Boolean {
-        val wanting: suspend () -> FrameRow? = { dao.find(number)?.takeIf { it.recipe == baseRecipe } }
+    suspend fun keepScan(
+        original: File,
+        recipe: String,
+        jpeg: ByteArray,
+        madeWith: String = recipe,
+        onlyIfCurrent: Boolean = false,
+    ): Kept {
         // Asked before anything is written too. That also gets the recovery out of the way, which would
         // sweep up a scan that belongs to no frame yet.
-        val row = exclusively { wanting() } ?: return false
-        if (row.stage == Stage.Ready && row.scan?.recipe == recipe) return true
-        return store(UUID.randomUUID().toString(), jpeg, recipe, wanting)
+        val before = exclusively { dao.findFile(original.name) } ?: return Kept.Scan
+        if (describe(before).run { stage == Stage.Ready && scan?.recipe == madeWith }) return Kept.Scan
+        val expected = if (onlyIfCurrent) recipe else before.recipe
+        if (before.recipe != expected) return Kept.Nothing
+
+        val stored = try {
+            store(UUID.randomUUID().toString(), jpeg, madeWith) {
+                dao.find(before.number)?.takeIf { it.recipe == expected }?.copy(recipe = recipe)
+            }
+        } catch (_: IOException) {
+            false
+        } catch (_: SQLiteException) {
+            false
+        } catch (_: OutOfMemoryError) { // The thumbnail didn't fit.
+            false
+        }
+        if (stored) return Kept.Scan
+        return exclusively {
+            val row = dao.find(before.number)
+            when {
+                row == null -> Kept.Scan
+                row.recipe != expected -> Kept.Nothing
+                else -> {
+                    request(row, recipe)
+                    Kept.Look
+                }
+            }
+        }
+    }
+
+    /**
+     * Has the frame of [original] developed again if it is ready with a scan, and [instead] returns a recipe to
+     * replace the one it was made with. The scan stays until then. Looking and changing are one step, so no
+     * other scan can take its place in between.
+     */
+    suspend fun redevelop(original: File, instead: (madeWith: String) -> String?) = exclusively {
+        val row = dao.findFile(original.name) ?: return@exclusively
+        val scan = describe(row).takeIf { it.stage == Stage.Ready }?.scan ?: return@exclusively
+        instead(scan.recipe)?.let { request(row, it) }
+        Unit
     }
 
     /**
@@ -343,8 +402,9 @@ internal class FrameQueue(
     }
 
     /**
-     * Stores [jpeg] under the new [id], as the scan of the frame that [find] returns once it is written.
-     * Unless there is a [recipe], it was made with that of the frame. Returns false without a frame.
+     * Stores [jpeg] under the new [id], as the scan of the frame that [find] returns once it is written. What
+     * [find] has changed about the frame is stored in the same step. Unless there is a [recipe], the scan was
+     * made with that of the frame. Returns false without a frame, and leaves no files behind then.
      */
     private suspend fun store(
         id: String,
@@ -408,11 +468,14 @@ internal class FrameQueue(
                 file = file.name,
                 modified = file.lastModified(),
                 size = file.length(),
-                recipe = requested[file.name] ?: oldRecipes?.find(file) ?: defaultRecipe,
+                recipe = requested[file.name] ?: notes.find(file) ?: oldRecipes?.find(file) ?: defaultRecipe,
                 position = tail + index,
             )
         })
-        files.forEach { requested -= it.name }
+        files.forEach {
+            requested -= it.name
+            notes.forget(it) // Not before, or a crash would lose what it says.
+        }
     }
 
     private suspend fun request(row: FrameRow, recipe: String) {
@@ -464,6 +527,7 @@ internal class FrameQueue(
             admit(unregistered.sortedWith(compareBy({ it.lastModified() }, { it.name })))
         }
         oldRecipes?.clear() // By now the frames have them. The rest are of photos that were deleted.
+        notes.sweep(registered = known + unregistered.map { it.name }) // What a crash has left behind.
         scans.sweep(keep = current.mapNotNullTo(mutableSetOf()) { it.scan?.id })
     }
 
@@ -477,7 +541,7 @@ internal class FrameQueue(
         val idle = row.copy(job = null, missing = !hasOriginal, scan = scan)
         return when {
             scan?.recipe == row.recipe -> idle.copy(stage = Stage.Ready, failure = null, interruptions = 0)
-            row.stage == Stage.Ready && scan != null -> idle // The scan was adopted.
+            row.stage == Stage.Ready && scan != null -> idle // The scan was made elsewhere.
             row.stage == Stage.Ready -> idle.copy(stage = Stage.Waiting) // Its scan is damaged or gone.
             row.stage != Stage.Developing -> idle
             row.interruptions + 1 < MAX_INTERRUPTIONS ->

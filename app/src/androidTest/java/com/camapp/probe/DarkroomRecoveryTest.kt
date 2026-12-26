@@ -6,10 +6,14 @@ import android.provider.MediaStore
 import android.provider.MediaStore.Images.Media
 import androidx.lifecycle.SavedStateHandle
 import com.camapp.probe.queue.QueueFrame
+import com.camapp.probe.queue.RecipeNotes
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.render.Adjustments
+import com.camapp.probe.render.ChartDng
 import com.camapp.probe.render.Look
 import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -56,11 +60,110 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         // A directory with something in it can't be replaced by a file.
         val obstacle = File(originals, "new-photo-look.txt/in the way").apply { assertTrue(mkdirs()) }
         onMain { model.chooseNewPhotoLook(Look.Silver) }
-        val notice = await { model.status as? Notice }
-        assertTrue(notice.text, notice.failed)
+        val notice = await { model.newPhotoLookProblem }
+        assertTrue(notice.text, notice.failed && "Silver" in notice.text)
         assertTrue(obstacle.exists())
         // Until the app stops, it applies all the same.
         assertEquals(Look.Silver, onMain { model.newPhotoLook })
+
+        // The user leaves to make room, and comes back.
+        assertTrue(File(originals, "new-photo-look.txt").deleteRecursively())
+        onMain {
+            model.setVisible(false)
+            model.setVisible(true)
+        }
+        await { (model.newPhotoLookProblem == null).takeIf { it } }
+        assertEquals(Look.Silver, NewPhotoLook(File(originals, "new-photo-look.txt")).read())
+    }
+
+    /** Silver can't be saved here, and every other look can. */
+    @Test fun onlyTheLastChoiceSaysWhetherItIsRemembered() {
+        val file = File(originals, "new-photo-look.txt")
+        model = darkroom(savedLook = NewPhotoLook(file) {
+            if (file.readText() == Look.Silver.name) throw IOException("No space left")
+        })
+        capture("CAM_1_1.dng")
+        awaitStage(1, Stage.Waiting)
+        val release = occupyQueue()
+        try {
+            onMain {
+                model.deleteFrame(1) // A task on the roll doesn't hide it.
+                model.chooseNewPhotoLook(Look.Ochre)
+                model.chooseNewPhotoLook(Look.Silver)
+            }
+            assertTrue("Silver" in await { model.newPhotoLookProblem }.text)
+            assertEquals(Task.Delete, onMain { model.status })
+            onMain {
+                model.chooseNewPhotoLook(Look.Silver)
+                model.chooseNewPhotoLook(Look.Midnight)
+            }
+            await { (model.newPhotoLookProblem == null).takeIf { it } }
+            assertEquals(Look.Midnight.name, file.readText())
+        } finally {
+            release()
+        }
+    }
+
+    @Test fun aPhotoKeepsItsLookIfTheAppStopsBeforeItIsOnTheRoll() {
+        onMain { model.chooseNewPhotoLook(Look.Silver) }
+        breakStorage()
+        val source = File(folder.root, "picked").apply { writeBytes(ChartDng.encode(orientation = 1)) }
+        onMain { model.importDng(Uri.fromFile(source)) }
+        val notice = await { model.status as? Notice }
+        assertTrue(notice.text, !notice.failed && "safe" in notice.text)
+        val original = model.negatives.list().single().file
+        stopTheApp()
+
+        // Storage still fails when the app starts again, and that must not cost the look either.
+        startQueue()
+        assertNotNull(runCatching { runBlocking { queue.find(original) } }.exceptionOrNull())
+        stopTheApp()
+
+        repairStorage()
+        startQueue()
+        model = darkroom()
+        assertEquals(Recipe(Look.Silver).format(), awaitStage(1, Stage.Waiting).recipe)
+        assertArrayEquals(source.readBytes(), original.readBytes())
+        assertEquals(emptyList<File>(), originals.listFiles { file -> file.extension == "recipe" }.orEmpty().toList())
+    }
+
+    @Test fun anImportWhoseLookCannotBeNotedIsRefused() {
+        model = darkroom(negatives = withoutRoomForNotes())
+        val source = File(folder.root, "picked").apply { writeBytes(ChartDng.encode(orientation = 1)) }
+        onMain { model.importDng(Uri.fromFile(source)) }
+        val refusal = await { model.status as? Notice }
+        assertTrue(refusal.text, refusal.failed && "look" in refusal.text)
+        assertEquals(emptyList<String>(), originals.list().orEmpty().filter { it.startsWith("IMP_") })
+
+        // Nothing is in the way of another try.
+        model = darkroom()
+        onMain { model.importDng(Uri.fromFile(source)) }
+        val notice = await { model.status as? Notice }
+        assertFalse(notice.text, notice.failed)
+        assertArrayEquals(source.readBytes(), awaitStage(1, Stage.Waiting).original.readBytes())
+    }
+
+    @Test fun aCaptureWhoseLookCannotBeNotedIsKeptAndSaysSo() {
+        val bytes = "A negative".toByteArray()
+        val silver = Recipe(Look.Silver)
+        fun shoot(): Negatives.Capture {
+            val taken = model.negatives.capture(bytes.size.toLong(), silver) { it.write(bytes) }
+            model.registerCapture(taken.file, silver.look, taken.noted)
+            return taken
+        }
+        model = darkroom(negatives = withoutRoomForNotes())
+        val taken = shoot()
+        assertFalse(taken.noted)
+        assertArrayEquals(bytes, taken.file.readBytes())
+        val notice = await { model.trouble }
+        assertTrue(notice.text, notice.failed && "look" in notice.text)
+        // It still reaches the queue, as the app hasn't stopped.
+        assertEquals(taken.file to silver.format(), awaitStage(1, Stage.Waiting).run { original to recipe })
+
+        model = darkroom()
+        assertTrue(shoot().noted)
+        awaitStage(2, Stage.Waiting)
+        assertNull(onMain { model.trouble })
     }
 
     @Test fun retriesEndAndStartAgainWhenTheAppIsBack() {
@@ -203,6 +306,15 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         onMain { model.open(entry) }
         val cyberpunk = Recipe(Look.NightCity, adjustments = Adjustments(-.5f, 4000, 2f, 1f))
         assertEquals(cyberpunk, await { model.frame?.scan as? Scan.Ready }.recipe)
+    }
+
+    private fun withoutRoomForNotes() =
+        Negatives(originals, notes = RecipeNotes(originals) { throw IOException("No space left") })
+
+    /** Forgets everything that isn't on disk, such as the retries of the [intake]. */
+    private fun stopTheApp() {
+        closeDarkrooms()
+        runBlocking { background.coroutineContext.job.children.toList().forEach { it.cancelAndJoin() } }
     }
 
     /** Closes the darkroom, and restarts the queue as that only notices when the app starts. */

@@ -5,7 +5,6 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraManager
 import android.os.Handler
 import android.os.Looper
-import java.io.File
 
 /** UI-thread handle. Discard callbacks belonging to a retired surface. */
 internal class CameraConnection {
@@ -41,8 +40,8 @@ internal class CameraConnection {
     }
 
     /** See [CameraSession.shoot]. [onSaved] is never dropped, as the photo is there whatever became of the surface. */
-    fun shoot(quadrant: Int, onSaved: (File) -> Unit) =
-        current?.let { cameraQueue.post { it.shoot(quadrant, onSaved) } }
+    fun shoot(quadrant: Int, recipe: Recipe, onSaved: (Negatives.Capture) -> Unit) =
+        current?.let { cameraQueue.post { it.shoot(quadrant, recipe, onSaved) } }
 
     fun detach(texture: SurfaceTexture) {
         val previous = current

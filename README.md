@@ -51,7 +51,7 @@ Ortho takes the place of **Black Sun**, which you can no longer pick. A photo al
 
 **Look into the grain.** The films are smooth at first. **Crystal grain** develops the whole photo crystal by crystal, which can take minutes. To see grain sooner, switch from **Frame** to **Grain**: a microscope develops only a 256 × 256 pixel square. **Detail** shows a 512 × 512 square of the photo as it is. Tap the small overview or use the arrows to move from a bright window to a deep shadow, and tap **Neutral render** to see the same spot without film.
 
-**Take it with you.** **Save JPEG** puts the full-size photo in the CamApp album in Gallery, with its look in the file name, such as `_Tungsten` or `_Cyberpunk_Grain_Adjusted`. The button then reads **Saved**, and tapping it again never makes a second copy, but brings the photo back if you deleted it in Gallery. **Export DNG** copies the untouched original wherever you choose, including its metadata and any location in it.
+**Take it with you.** **Save JPEG** puts the full-size photo in the CamApp album in Gallery, with its look in the file name, such as `_Tungsten` or `_Cyberpunk_Grain_Adjusted`. The button then reads **Saved**, also when you open the photo again later. Tapping it again never makes a second copy, but brings the photo back if you deleted it in Gallery. If Gallery can't say whether it has the photo, CamApp adds nothing and asks you to try again. **Export DNG** copies the untouched original wherever you choose, including its metadata and any location in it.
 
 > [!IMPORTANT]
 > Originals live only inside CamApp, and **uninstalling CamApp deletes them**. CamApp opts out of Android’s backup and device transfer. Other transfer tools may behave differently, so don’t count on one to move your photos or to leave them out. Export the originals you want to keep.
@@ -75,7 +75,7 @@ Our first physical test phone is a Samsung Galaxy S23 (SM-S911B) with Android 17
 - Nothing develops in the background. The queue stops when you leave CamApp, and so does a photo you have open. If it wasn’t done, it starts over when you come back.
 - An open photo can keep developing while the queue is paused. When the phone gets too warm, it stops and says so. Tap **Try again** once the phone has cooled.
 - Crystal grain needs at least 1000 pixels on the long side. It shows how much of the photo is done, but no estimate of the time left. Turn it off or close the photo to stop it. Switching to **Detail** or **Grain** before it is done stops it too and turns **Crystal grain** off.
-- A finished grain render is kept when you close the photo. The photo then reopens with its grain, ready to save, until you turn grain off or develop the photo with another look or other adjustments. An unfinished one is discarded, and the photo reopens as it last came out.
+- A finished grain render is kept when you close the photo. The photo then reopens with its grain, ready to save, until you turn grain off or develop the photo with another look or other adjustments. If there is no room to keep it, CamApp says so while you can still save the JPEG. An unfinished one is discarded, and the photo reopens as it last came out.
 - Zooming in **Frame** enlarges a preview of up to 2048 pixels on the long side. **Detail**, **Grain** and the saved JPEG use the full resolution.
 
 ## Build it

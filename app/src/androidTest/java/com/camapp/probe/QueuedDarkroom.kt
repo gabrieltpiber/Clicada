@@ -15,18 +15,22 @@ import com.camapp.probe.queue.OldRecipes
 import com.camapp.probe.queue.QueueDatabase
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
+import com.camapp.probe.queue.scanFiles
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.Region
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -34,6 +38,21 @@ import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 
 internal const val AWAIT_MILLIS = 15_000L
+
+/** Holds up whoever passes it until the test has seen what it wanted to. */
+internal class Gate {
+    private val reached = CountDownLatch(1)
+    private val opened = CountDownLatch(1)
+
+    fun pass() {
+        reached.countDown()
+        check(opened.await(2 * AWAIT_MILLIS, TimeUnit.MILLISECONDS)) { "Never opened." }
+    }
+
+    fun awaitArrival() = check(reached.await(AWAIT_MILLIS, TimeUnit.MILLISECONDS)) { "Never reached." }
+
+    fun open() = opened.countDown()
+}
 
 /** Sets up a darkroom with a real queue, on a made-up phone and with renders that take no time. */
 internal abstract class QueuedDarkroom {
@@ -65,6 +84,12 @@ internal abstract class QueuedDarkroom {
 
     /** How large the next photos come out. */
     @Volatile protected var scanSize = Size(120, 80)
+
+    /** What the [queue] does the next time that it looks for free space. See [occupyQueue]. */
+    @Volatile private var occupation: (() -> Unit)? = null
+
+    /** What comes between the files of a scan and its frame, see [scanFiles]. Also for the scans of the editor. */
+    @Volatile protected var onWritten: () -> Unit = {}
 
     /** What the next renders throw instead of returning a photo. */
     @Volatile protected var failure: Throwable? = null
@@ -105,7 +130,10 @@ internal abstract class QueuedDarkroom {
         oldRecipes: OldRecipes? = null,
         retryMillis: Long = 500,
     ) {
-        queue = FrameQueue(database, directory, Recipe().format(), oldRecipes)
+        queue = FrameQueue(database, directory, Recipe().format(), oldRecipes, scanFiles(directory) { onWritten() }) {
+            occupation?.invoke()
+            Long.MAX_VALUE
+        }
         intake = Intake(queue, background, retryMillis)
     }
 
@@ -115,12 +143,40 @@ internal abstract class QueuedDarkroom {
         intake = Intake(queue, background)
     }
 
+    /**
+     * Makes every other call to the [queue] wait, in the order they come, until what this returns is called.
+     * So a test decides what comes in between, however fast the phone is.
+     */
+    protected fun occupyQueue(): () -> Unit {
+        val reached = CountDownLatch(1)
+        val released = CountDownLatch(1)
+        occupation = {
+            occupation = null
+            reached.countDown()
+            released.await(2 * AWAIT_MILLIS, TimeUnit.MILLISECONDS)
+        }
+        background.launch(Dispatchers.IO) { queue.hasRoom(0) } // Which asks for the free space while it has the queue.
+        check(reached.await(AWAIT_MILLIS, TimeUnit.MILLISECONDS)) { "Never reached." }
+        return released::countDown
+    }
+
+    /** Holds up the next scan that the queue is given at the returned gate, when its frame is about to get it. */
+    protected fun holdNextScan(): Gate = Gate().also {
+        onWritten = {
+            onWritten = {}
+            it.pass()
+        }
+    }
+
     protected fun darkroom(
         saved: SavedStateHandle = SavedStateHandle(),
         publish: (String, ByteArray) -> PublishResult = app.contentResolver::publishJpeg,
         cleanPending: () -> Unit = {},
         develop: (File, Recipe, () -> Unit) -> ByteArray = ::render,
         developPart: (File, Recipe, Region, () -> Unit) -> Bitmap = ::renderRegion,
+        isPublished: (ByteArray) -> Boolean = app.contentResolver::hasJpeg,
+        savedLook: NewPhotoLook = NewPhotoLook(File(originals, "new-photo-look.txt")),
+        negatives: Negatives = Negatives(originals),
         openExport: (Uri) -> OutputStream? = { app.contentResolver.openOutputStream(it, "wt") },
     ): DarkroomModel = onMain {
         val render: RenderScan = { file, recipe, checkActive, threads, onProgress ->
@@ -131,9 +187,11 @@ internal abstract class QueuedDarkroom {
             partPaces += Pace(threads, onProgress)
             developPart(file, recipe, region, checkActive)
         }
-        DarkroomModel(app, saved, queue, phone, render, openExport, publish, cleanPending, intake, renderPart)
-            .also { darkrooms += it }
-    }
+        DarkroomModel(
+            app, saved, queue, phone, render, openExport, publish, cleanPending, intake, renderPart, isPublished, savedLook,
+            negatives,
+        ).also { darkrooms += it }
+    }.also { made -> await<Look> { made.newPhotoLook } } // It is read in the background.
 
     /** Closes them as Android does, and waits for what they were doing, as the database may be closed next. */
     protected fun closeDarkrooms() {
@@ -147,7 +205,7 @@ internal abstract class QueuedDarkroom {
         darkrooms.clear()
     }
 
-    private fun render(file: File, recipe: Recipe, checkActive: () -> Unit): ByteArray {
+    protected fun render(file: File, recipe: Recipe, checkActive: () -> Unit): ByteArray {
         renders.incrementAndGet()
         while (stuck == file) {
             checkActive()
@@ -161,7 +219,7 @@ internal abstract class QueuedDarkroom {
 
     protected fun show() = onMain { model.setVisible(true) }
 
-    protected fun capture(name: String, look: Look = model.newPhotoLook): File {
+    protected fun capture(name: String, look: Look = checkNotNull(model.newPhotoLook)): File {
         val file = File(originals, name).apply { writeText("The negative $name") }
         model.registerCapture(file, look)
         return file
@@ -183,6 +241,7 @@ internal abstract class QueuedDarkroom {
             onMain(read)?.let { return it }
             SystemClock.sleep(10)
         }
+        if (!::model.isInitialized) throw AssertionError("Timed out before there was a darkroom.")
         throw AssertionError("Timed out. Status: ${model.status?.text}, frames: ${model.queueFrames.value}")
     }
 

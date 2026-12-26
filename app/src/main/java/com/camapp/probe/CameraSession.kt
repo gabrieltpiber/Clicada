@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
-import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
@@ -185,10 +184,10 @@ internal class CameraSession(
     }
 
     /**
-     * Takes one photo, unless another is still under way. [saved] gets its finished DNG, on a background
-     * thread and even if the session has closed by then.
+     * Takes one photo to be developed with [recipe], unless another is still under way. [saved] gets its
+     * finished original, on a background thread and even if the session has closed by then.
      */
-    fun shoot(quadrant: Int, saved: (File) -> Unit) = guarded {
+    fun shoot(quadrant: Int, recipe: Recipe, saved: (Negatives.Capture) -> Unit) = guarded {
         if (session == null || reader == null || focus.shooting || writing) return@guarded
         if (!negatives.hasRoom(requireNotNull(profile.raw))) {
             message("Not enough space to save a DNG.")
@@ -196,10 +195,10 @@ internal class CameraSession(
         }
         val rotation = captureRotation(profile.orientation, quadrant)
         status(CameraStatus.Capturing)
-        focus.shoot { capture(rotation, saved) }
+        focus.shoot { capture(rotation, recipe, saved) }
     }
 
-    private fun capture(rotation: Int, saved: (File) -> Unit) {
+    private fun capture(rotation: Int, recipe: Recipe, saved: (Negatives.Capture) -> Unit) {
         val stream = checkNotNull(session)
         val target = checkNotNull(reader).surface
         val request = stream.device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
@@ -214,7 +213,7 @@ internal class CameraSession(
             }
         }.build()
         val shot = Shot<Image, TotalCaptureResult>(
-            { frame, result -> write(frame, result, rotation, saved) },
+            { frame, result -> write(frame, result, rotation, recipe, saved) },
             { fail("The image and exposure timestamps did not match.") },
         )
         pending = shot
@@ -236,7 +235,13 @@ internal class CameraSession(
         }, cameraQueue)
     }
 
-    private fun write(image: Image, result: TotalCaptureResult, rotation: Int, saved: (File) -> Unit) {
+    private fun write(
+        image: Image,
+        result: TotalCaptureResult,
+        rotation: Int,
+        recipe: Recipe,
+        saved: (Negatives.Capture) -> Unit,
+    ) {
         cameraQueue.removeCallbacks(timeout)
         pending = null
         if (profile.raw?.width != image.width || profile.raw.height != image.height) {
@@ -248,7 +253,7 @@ internal class CameraSession(
         status(CameraStatus.Writing)
         writer.execute {
             val outcome = runCatching {
-                image.use { negatives.save(profile, result, it, rotation) }.also(saved)
+                image.use { negatives.save(profile, result, it, rotation, recipe) }.also(saved)
             }
             cameraQueue.post {
                 writing = false
@@ -258,6 +263,7 @@ internal class CameraSession(
                 }
                 val feedback = outcome.fold(
                     onSuccess = {
+                        if (!it.noted) return@fold "Saved DNG, but its look may be lost. Check free storage."
                         listOfNotNull(
                             "Saved DNG",
                             result[CaptureResult.SENSOR_SENSITIVITY]?.let { "ISO $it" },

@@ -10,6 +10,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.camapp.probe.Negatives.Negative
 import com.camapp.probe.queue.FrameQueue
+import com.camapp.probe.queue.Kept
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.Look
@@ -32,6 +33,8 @@ import java.io.OutputStream
 
 private const val OPEN_FRAME = "open"
 private const val OPEN_RECIPE = "recipe"
+private const val LOOK_NOT_NOTED =
+    "CamApp couldn't store a note of the look of your last photo. Check that it has the right one, and free up storage."
 private const val ORIGINAL_UNAVAILABLE = "Original unavailable. It is no longer on this phone."
 
 // Shared by the whole process, because a copy or the current step of a render can outlive the screen
@@ -56,7 +59,8 @@ private class Opening(val negative: Negative, val recipe: Recipe, val scan: Scan
  * original is copied to, and must empty it. [publish] adds a JPEG to Gallery under the name it is given,
  * unless the same file is there. [cleanPending] removes what a crash during that left behind, and is
  * called once on a background thread. [renderPart] is like [render], but makes the pixels of a part of
- * the photo for the [inspector].
+ * the photo for the [inspector]. [isPublished] tells whether Gallery has a JPEG, or throws an exception if
+ * it can't. [savedLook] keeps the [newPhotoLook], and [negatives] the originals.
  */
 internal class DarkroomModel(
     app: Application,
@@ -70,17 +74,33 @@ internal class DarkroomModel(
     cleanPending: () -> Unit = { app.contentResolver.cleanPendingJpegs(app.packageName) },
     intake: Intake = Intake.of(queue),
     renderPart: RenderPart = ::renderRegion,
+    private val isPublished: (ByteArray) -> Boolean = app.contentResolver::hasJpeg,
+    private val savedLook: NewPhotoLook = NewPhotoLook(File(app.noBackupFilesDir, "new-photo-look.txt")),
+    val negatives: Negatives = Negatives(app.noBackupFilesDir),
 ) : AndroidViewModel(app) {
     /** The one that Android calls. It looks for exactly these parameters, so a default won't do. */
     constructor(app: Application, saved: SavedStateHandle) : this(app, saved, queueOf(app))
 
-    val negatives = Negatives(app.noBackupFilesDir)
     private val resolver = app.contentResolver
-    private val savedLook = NewPhotoLook(File(app.noBackupFilesDir, "new-photo-look.txt"))
 
-    /** What photos start with when they are taken or imported. Change it with [chooseNewPhotoLook]. */
-    var newPhotoLook by mutableStateOf(savedLook.read())
+    /**
+     * What photos start with when they are taken or imported. Change it with [chooseNewPhotoLook]. Null
+     * for the first moment, until it has been read.
+     */
+    var newPhotoLook by mutableStateOf<Look?>(null)
         private set
+
+    /** Says that a restart won't bring back the [newPhotoLook], as long as that is so. */
+    var newPhotoLookProblem by mutableStateOf<Notice?>(null)
+        private set
+
+    /** Goes up with each [chooseNewPhotoLook]. */
+    private var lookChoices = 0
+
+    private val readingLook = viewModelScope.launch {
+        val last = withContext(preferences) { savedLook.read() }
+        if (newPhotoLook == null) newPhotoLook = last
+    }
 
     private var opening: Job? = null
     private var development: Job? = null
@@ -116,17 +136,37 @@ internal class DarkroomModel(
     private var neutral: Scan.Ready? = null
 
     /**
-     * The last recipe of the open negative that was sent to the queue, which never has grain. Null if
-     * the queue may have another one, or a scan that has grain although the user has turned it off.
+     * The recipe that the queue has said it has for the open negative, which never has grain. Null as long
+     * as an answer is on its way, so that a request never counts on another one that can still fail.
      */
-    private var remembered: Recipe? = null
+    private var confirmed: Recipe? = null
 
     /**
-     * Says that the open photo won't reopen with its look, as long as that is so. It stands beside
-     * [status], where a running task or its result would hide it.
+     * Says that the open photo won't reopen with its look or its grain, as long as that is so. It stands
+     * beside [status], where a running task or its result would hide it.
      */
     var unremembered by mutableStateOf<Notice?>(null)
         private set
+
+    /**
+     * The last thing that the queue was asked to do with each photo, until it has answered. It can be closed
+     * by then, and even open again: that forgets the request, so an answer to it no longer matters.
+     */
+    private val requests = mutableMapOf<Negative, Any>()
+
+    /**
+     * What storage got in the way of, for the roll to show. It stands beside [status] for the same reason,
+     * until the user tries again or leaves the roll.
+     */
+    var trouble by mutableStateOf<Notice?>(null)
+        private set
+
+    /** The closed photo that the [trouble] is about, if it is about one. */
+    private var troubled: Negative? = null
+
+    /** Looks for the scan on screen in Gallery. */
+    private var savedCheck: Job? = null
+    private var checkedScan: Scan.Ready? = null
 
     /**
      * Keyed by the frame each status belongs to, or null for the roll. A task that finishes after its
@@ -150,7 +190,7 @@ internal class DarkroomModel(
                 render(file, recipe, { ensureActive() }, NeutralRenderer.DEFAULT_THREADS, onProgress)
             }
         },
-        onTrouble = ::reportTrouble,
+        onTrouble = { reportTrouble(it) },
     )
 
     /** Looks closer at the open photo. Start with [inspect]. */
@@ -194,28 +234,48 @@ internal class DarkroomModel(
             progress = null
         } else {
             frame?.takeIf { it.scan == Scan.Developing }?.let { startRender(it) }
+            catchUp()
         }
         inspector.setPaused(hidden)
     }
 
+    /** For when the user is back, who may have made room on the phone or changed the album in Gallery. */
+    private fun catchUp() {
+        if (newPhotoLookProblem != null) newPhotoLook?.let { chooseNewPhotoLook(it) }
+        val open = frame?.takeUnless { comparing } ?: return
+        val scan = open.scan as? Scan.Ready ?: return
+        if (unremembered != null) remember(open.negative, scan)
+        checkSaved(scan)
+    }
+
     fun onMemoryPressure() = desk.checkResources()
 
-    fun pauseQueue() = desk.setPaused(true)
+    fun pauseQueue() {
+        trouble = null
+        desk.setPaused(true)
+    }
 
-    fun resumeQueue() = desk.setPaused(false)
+    fun resumeQueue() {
+        trouble = null
+        desk.setPaused(false)
+    }
 
     /** Carries on after a [queueProblem]. */
     fun retryQueue() = desk.retry()
 
-    fun retryFrame(number: Long) = desk.retryFrame(number)
+    fun retryFrame(number: Long) {
+        trouble = null
+        desk.retryFrame(number)
+    }
 
     /**
      * Has photos start with [look] from now on, also after a restart. Those that were already taken keep
-     * what they have.
+     * what they have. If storage fails, the [newPhotoLookProblem] says so, and choosing it again tries again.
      */
     fun chooseNewPhotoLook(look: Look) {
         require(look.offered) { "${look.label} can't be picked any more." }
         newPhotoLook = look
+        val choice = ++lookChoices
         viewModelScope.launch {
             // To its end even if the darkroom closes, and one at a time, so that the last choice stays.
             val written = withContext(NonCancellable + preferences) {
@@ -224,15 +284,20 @@ internal class DarkroomModel(
                     true
                 } ?: false
             }
-            if (!written) reportTrouble("CamApp couldn't remember the look for new photos. Check free storage.")
+            // How an earlier one went doesn't matter any more, as the last one replaces it.
+            if (choice == lookChoices) newPhotoLookProblem = if (written) null else lookNotSaved(look)
         }
     }
 
     /**
      * Puts a finished original on the roll, to start with the [look] that was chosen when it was taken.
-     * Can be called from any thread, even once this is cleared.
+     * Unless that was [noted] beside it, the roll says that the look needs a check. Can be called from any
+     * thread, even once this is cleared.
      */
-    fun registerCapture(file: File, look: Look) = desk.enlistLater(file, Recipe(look))
+    fun registerCapture(file: File, look: Look, noted: Boolean = true) {
+        desk.enlistLater(file, Recipe(look))
+        if (!noted) viewModelScope.launch { reportTrouble(LOOK_NOT_NOTED) }
+    }
 
     /** Opens a frame of the roll. Without its original, only the scan that the queue made is left. */
     fun open(entry: QueueFrame) = develop(entry.negative)
@@ -249,6 +314,7 @@ internal class DarkroomModel(
             deletingOpen = frame != null || opening?.isActive == true
             closeFrame()
         }
+        if (negative != null) forgetRequest(negative)
         val rendering = development.takeIf { frame == null }
         perform(
             origin = null,
@@ -336,6 +402,7 @@ internal class DarkroomModel(
             // After process death, the microscope goes back to its place in the photo that was open.
             if (saved.get<String>(OPEN_FRAME) != negative.file.name) inspector.close()
             forgetFrame()
+            forgetRequest(negative) // Of the last time that it was open.
         }
         // During a comparison, the last scan of the film rather than the Neutral on screen.
         val finished = scan ?: film?.finished ?: open?.finished
@@ -420,23 +487,41 @@ internal class DarkroomModel(
             }
             else -> {
                 cancelOpening()
-                if (base.recipe.grain && next == base.recipe.copy(grain = false)) dropGrain(base.negative, next)
+                if (base.recipe.grain && next == base.recipe.copy(grain = false)) dropGrain(base.negative)
                 start(base.negative, next)
             }
         }
     }
 
     /**
-     * Has a photo whose grain was turned off open without it from now on. Doesn't wait until the [smooth]
-     * scan is there, as the photo or the app may be closed before that.
+     * Has a photo whose grain was turned off open without it from now on, even if it last came out with
+     * another look. Doesn't wait until the smooth scan is there, as the photo or the app may be closed
+     * before that.
      */
-    private fun dropGrain(negative: Negative, smooth: Recipe) {
-        remembered = null // Or that scan might not try again what fails here.
+    private fun dropGrain(negative: Negative) {
+        val request = newRequest(negative)
         viewModelScope.launch {
             withContext(NonCancellable) {
-                val dropped = desk.dropGrain(negative.file, smooth)
-                if (!dropped && frame?.negative == negative) unremembered = lookNotKept()
+                val dropped = desk.dropGrain(negative.file)
+                if (requests.remove(negative, request) && frame?.negative == negative) {
+                    unremembered = if (dropped) null else lookNotKept()
+                }
             }
+        }
+    }
+
+    /** Takes the place of any earlier one for the open [negative]. Its answer only counts while it is in [requests]. */
+    private fun newRequest(negative: Negative): Any {
+        confirmed = null
+        return Any().also { requests[negative] = it }
+    }
+
+    /** Has the last request for [negative] end unnoticed, and takes back what the roll says about it. */
+    private fun forgetRequest(negative: Negative) {
+        requests -= negative
+        if (troubled == negative) {
+            trouble = null
+            troubled = null
         }
     }
 
@@ -450,7 +535,10 @@ internal class DarkroomModel(
         film = null
         keepOpen(open.negative, open.recipe)
         when (open.scan) {
-            is Scan.Ready -> remember(open.negative, open.scan)
+            is Scan.Ready -> {
+                remember(open.negative, open.scan)
+                checkSaved(open.scan)
+            }
             is Scan.Failed -> show(open.negative, open.recipe, open.finished)
             Scan.Developing -> Unit // Remembered once it is ready.
         }
@@ -553,28 +641,64 @@ internal class DarkroomModel(
     private fun finish(negative: Negative, scan: Scan.Ready) {
         place(Frame(negative, scan.recipe, scan, scan))
         if (!scan.recipe.film) neutral = scan
-        if (!comparing) remember(negative, scan)
+        if (!comparing) {
+            remember(negative, scan)
+            checkSaved(scan)
+        }
     }
 
     /**
-     * Has the queue keep the recipe of [scan] and then the scan itself, unless that was already done.
-     * Without the scan, the queue would develop the photo with that recipe, but never with grain. Closing
-     * the photo or the darkroom right away doesn't stop this.
+     * Has the queue keep the recipe of [scan] and the scan itself, unless that was already done. Without
+     * the scan, the queue would develop the photo with that recipe, but never with grain. So a loss of grain
+     * is always reported, while the scan can still be saved to Gallery if the photo is open. Closing the
+     * photo or the darkroom right away doesn't stop this.
      */
     private fun remember(negative: Negative, scan: Scan.Ready) {
-        val persisted = scan.recipe.copy(grain = false)
-        val known = persisted == remembered && unremembered == null
-        remembered = persisted
+        val smooth = scan.recipe.copy(grain = false)
+        val known = smooth == confirmed
+        val request = newRequest(negative)
         viewModelScope.launch {
             withContext(NonCancellable) {
-                if (!known) {
-                    val failure = if (desk.setRecipe(negative.file, scan.recipe)) null else lookNotKept()
-                    // By now another photo may be open, or a newer recipe on its way to the queue.
-                    if (frame?.negative == negative && remembered == persisted) unremembered = failure
+                val kept = desk.keep(negative.file, scan.recipe, scan.jpeg, lookIsKnown = known)
+                if (!requests.remove(negative, request)) return@withContext
+                val grainLost = scan.recipe.grain && kept != Kept.Scan
+                if (frame?.negative == negative) {
+                    confirmed = smooth.takeIf { kept != Kept.Nothing }
+                    unremembered = when {
+                        grainLost -> grainNotKept()
+                        kept == Kept.Nothing -> lookNotKept()
+                        else -> null // The queue can make a smooth scan again.
+                    }
+                } else if (grainLost) {
+                    reportTrouble(
+                        "The grain of ${negative.label} couldn't be kept. Check free storage before you develop it again.",
+                        about = negative,
+                    )
                 }
-                desk.adoptScan(negative.file, scan.recipe, scan.jpeg)
             }
         }
+    }
+
+    /** Finds out whether Gallery has [scan], as it may have been saved earlier, or deleted there since. */
+    private fun checkSaved(scan: Scan.Ready) {
+        savedCheck?.cancel()
+        checkedScan = scan
+        savedCheck = viewModelScope.launch {
+            val there = withContext(Dispatchers.IO) {
+                try {
+                    isPublished(scan.jpeg)
+                } catch (_: Exception) {
+                    null // Saving it looks again, and then says so.
+                }
+            }
+            if (there != null) scan.saved = there
+        }
+    }
+
+    /** What a save has found out beats a [checkSaved] that began before it was over. */
+    private fun settleSaved(scan: Scan.Ready, saved: Boolean) {
+        if (checkedScan === scan) savedCheck?.cancel()
+        scan.saved = saved
     }
 
     /** Closes the open photo, or stops one that is about to open. */
@@ -582,6 +706,8 @@ internal class DarkroomModel(
         cancelOpening()
         development?.cancel()
         dismissNotice()
+        if (frame == null) trouble = null // The user has seen it on the roll.
+        savedCheck?.cancel()
         for (key in listOf(OPEN_FRAME, OPEN_RECIPE)) saved.remove<Any>(key)
         frame = null
         progress = null
@@ -595,8 +721,9 @@ internal class DarkroomModel(
         film = null
         replacement = null
         neutral = null
-        remembered = null
+        confirmed = null
         unremembered = null
+        // Its request goes on, as the roll has to say if that loses its grain.
     }
 
     /** A running task stays, so its result is there on return. */
@@ -609,10 +736,11 @@ internal class DarkroomModel(
         Task.Import,
         failure = { "Not imported. ${refusal(it)}" },
     ) {
-        val recipe = Recipe(newPhotoLook) // Now, as the copy takes a while.
+        readingLook.join()
+        val recipe = Recipe(newPhotoLook ?: factoryLook) // Now, as the copy takes a while.
         // Not to be cancelled in between, or the original would be there without a place on the roll.
         val enlisted = withContext(NonCancellable + imports) {
-            desk.enlist(checkNotNull(resolver.openInputStream(source)).use { negatives.admit(it) }, recipe)
+            desk.enlist(checkNotNull(resolver.openInputStream(source)).use { negatives.admit(it, recipe) }, recipe)
         }
         if (enlisted) "Imported. Open it to see the photo."
         else "Imported. The original is safe." // What keeps it off the roll is up to waitingToJoin.
@@ -626,8 +754,11 @@ internal class DarkroomModel(
         origin = negative,
         Task.SaveJpeg,
         failure = {
-            if (it is PhotoGone) "This photo has been deleted."
-            else "The ${scan.recipe.label} JPEG of ${negative.label} wasn't saved. Check free storage and try again."
+            when (it) {
+                is PhotoGone -> "This photo has been deleted."
+                is GalleryUnsure -> "Gallery can't say whether it already has this JPEG, so nothing was added. Try again."
+                else -> "The ${scan.recipe.label} JPEG of ${negative.label} wasn't saved. Check free storage and try again."
+            }
         },
     ) {
         val result = try {
@@ -635,10 +766,10 @@ internal class DarkroomModel(
                 desk.holding(negative.file) { publish(jpegName(negative, scan.recipe), scan.jpeg) } ?: throw PhotoGone()
             }
         } catch (e: Exception) {
-            scan.saved = false // It may have been, but its copy can be gone by now.
+            settleSaved(scan, false) // It may have been, but its copy can be gone by now.
             throw e
         }
-        scan.saved = true
+        settleSaved(scan, true)
         when (result) {
             PublishResult.Published ->
                 "${scan.recipe.label} JPEG of ${negative.label} saved to the $GALLERY_FOLDER album in Gallery."
@@ -668,9 +799,10 @@ internal class DarkroomModel(
         statuses += frame?.negative to Notice("This phone has no app for choosing files.", failed = true)
     }
 
-    /** Tells the user on the roll, unless that has a task to report on. */
-    private fun reportTrouble(text: String) {
-        if (statuses[null] !is Task) statuses += null to Notice(text, failed = true)
+    /** Tells the user on the roll, now or once they are back there. What is [about] a photo ends once it is opened again. */
+    private fun reportTrouble(text: String, about: Negative? = null) {
+        trouble = Notice(text, failed = true)
+        troubled = about
     }
 
     /** Runs [work] unless [origin] is already busy, then reports the message it returns there. */
@@ -703,6 +835,16 @@ internal fun queueOf(app: Application): FrameQueue =
 
 private fun lookNotKept() =
     Notice("CamApp couldn't remember the look of this photo. Check free storage.", failed = true)
+
+private fun grainNotKept() = Notice(
+    "CamApp couldn't keep this photo with its grain. Save the JPEG before you close it, or free up storage and come back.",
+    failed = true,
+)
+
+private fun lookNotSaved(look: Look) = Notice(
+    "New photos start as ${look.label} only until CamApp restarts. Check free storage, then choose it again.",
+    failed = true,
+)
 
 /** What Gallery calls the JPEG of [negative] made with [recipe]. */
 internal fun jpegName(negative: Negative, recipe: Recipe): String {

@@ -6,11 +6,16 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.MediaStore.Images.Media
+import androidx.lifecycle.viewModelScope
 import com.camapp.probe.Negatives.Negative
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.render.Adjustments
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.job
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -53,10 +58,94 @@ internal class GallerySaveTest : QueuedDarkroom() {
         // Once reopened, the darkroom no longer knows that it was saved, but Gallery does.
         onMain { model.closeFrame() }
         val reopened = openPhoto()
-        assertFalse(reopened.saved)
+        assertNotSame(scan, reopened)
+        await { reopened.saved.takeIf { it } }
         assertEquals(ALREADY_THERE, save(reopened).text)
         assertTrue(reopened.saved)
         assertEquals(1, entries().size)
+    }
+
+    @Test fun noticesThatACopyWasDeletedInGalleryOnceTheUserIsBack() {
+        show()
+        val scan = openPhoto()
+        save(scan)
+        assertTrue(scan.saved)
+        onMain { model.setVisible(false) }
+        assertEquals(1, resolver.delete(entries().single().uri, null, null))
+        show()
+        await { (!scan.saved).takeIf { it } }
+        assertSame(scan, onMain { model.frame?.scan })
+    }
+
+    /** The check began before the save, so what it says is no longer true. */
+    @Test fun aSlowCheckDoesNotOverruleASave() {
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        val answered = CountDownLatch(1)
+        model = darkroom(
+            develop = { _, recipe, _ -> render(recipe) },
+            publish = { _, _ -> PublishResult.Published },
+            isPublished = {
+                asked.countDown()
+                check(answer.await(2 * AWAIT_MILLIS, TimeUnit.MILLISECONDS)) { "Never answered." }
+                answered.countDown()
+                false
+            },
+        )
+        val jobs = model.viewModelScope.coroutineContext.job.children
+        val idle = jobs.count()
+        val scan = openPhoto()
+        assertTrue(asked.await(AWAIT_MILLIS, TimeUnit.MILLISECONDS))
+        save(scan)
+        assertTrue(scan.saved)
+        answer.countDown()
+        assertTrue(answered.await(AWAIT_MILLIS, TimeUnit.MILLISECONDS))
+        await { (jobs.count() <= idle).takeIf { it } } // Until the check has done whatever it was going to.
+        assertTrue(scan.saved)
+    }
+
+    /** The first check is about the photo as it was open before. The second one fails. */
+    @Test fun aLateOrFailedCheckSaysNothingAboutAReopenedPhoto() {
+        val gate = Gate()
+        val checks = AtomicInteger()
+        model = darkroom(
+            develop = { _, recipe, _ -> render(recipe) },
+            publish = { _, _ -> PublishResult.Published },
+            isPublished = {
+                if (checks.incrementAndGet() > 1) throw SecurityException("Not now")
+                gate.pass()
+                true
+            },
+        )
+        val jobs = model.viewModelScope.coroutineContext.job.children
+        val idle = jobs.count()
+        val scan = openPhoto()
+        gate.awaitArrival()
+        onMain { model.closeFrame() }
+        val reopened = openPhoto()
+        assertNotSame(scan, reopened)
+        await { checks.get().takeIf { it == 2 } }
+        gate.open()
+        await { (jobs.count() <= idle).takeIf { it } } // Until both have done whatever they were going to.
+        assertFalse(scan.saved || reopened.saved)
+        assertSame(reopened, onMain { model.frame?.scan })
+        assertNull(onMain { model.status })
+
+        val notice = save(reopened)
+        assertFalse(notice.text, notice.failed)
+        assertTrue(reopened.saved)
+    }
+
+    @Test fun addsNothingIfGalleryCannotSayWhatItHas() {
+        model = darkroom(
+            develop = { _, recipe, _ -> render(recipe) },
+            publish = { _, _ -> throw GalleryUnsure(IOException("Busy")) },
+            isPublished = { throw GalleryUnsure(IOException("Busy")) },
+        )
+        val scan = openPhoto()
+        val notice = save(scan)
+        assertTrue(notice.text, notice.failed && "nothing was added" in notice.text)
+        assertFalse(scan.saved)
     }
 
     @Test fun savingAgainBringsBackACopyThatWasDeletedInGallery() {
@@ -88,7 +177,7 @@ internal class GallerySaveTest : QueuedDarkroom() {
 
         // The first one was rendered anew, but Gallery still has it.
         val again = adjust(first.recipe.adjustments)
-        assertFalse(again.saved)
+        await { again.saved.takeIf { it } }
         assertEquals(ALREADY_THERE, save(again).text)
         assertEquals(2, entries().size)
     }

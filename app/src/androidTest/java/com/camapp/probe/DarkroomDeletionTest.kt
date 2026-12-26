@@ -6,28 +6,11 @@ import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.render.ChartDng
 import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
 /** That a deletion neither gets in the way of anything nor leaves anything behind. */
 internal class DarkroomDeletionTest : QueuedDarkroom() {
-    /** Holds up a copy until the test has seen what it wanted to. */
-    private class Gate {
-        private val reached = CountDownLatch(1)
-        private val opened = CountDownLatch(1)
-
-        fun pass() {
-            reached.countDown()
-            check(opened.await(2 * AWAIT_MILLIS, TimeUnit.MILLISECONDS)) { "Never opened." }
-        }
-
-        fun awaitArrival() = assertTrue(reached.await(AWAIT_MILLIS, TimeUnit.MILLISECONDS))
-
-        fun open() = opened.countDown()
-    }
-
     private val gate = Gate()
 
     @Test fun deletingAnOpenPhotoClosesItAndRemovesEverything() {
