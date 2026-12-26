@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -70,10 +72,12 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
     Workbench(title, model::closeFrame,
         content = { modifier ->
             Box(modifier.background(Color.Black), Alignment.Center) {
-                ScanView(frame, missing, zoom) { model.develop(negative, it) }
+                ScanView(frame, model.progress, missing, zoom) { model.develop(negative, it) }
             }
         },
-        caption = { PhotoCaption(frame, model.compared, if (missing) null else model::compare, zoom) },
+        caption = {
+            PhotoCaption(frame, model.progress, model.compared, if (missing) null else model::compare, zoom)
+        },
         controls = {
             // Stays enabled where a closer look isn't possible, as choosing one explains why.
             ModeBar(InspectionMode.Frame, enabled = frame.shown != null) {
@@ -105,7 +109,13 @@ private fun ReplaceDialog(old: Look, new: Look, dismiss: () -> Unit, replace: ()
 
 /** The photo to look at can come from an earlier recipe, and then [PhotoCaption] says so. */
 @Composable
-private fun ScanView(frame: Frame, missing: Boolean, zoom: Zoom, develop: (Recipe) -> Unit) {
+private fun ScanView(
+    frame: Frame,
+    progress: RenderProgressState?,
+    missing: Boolean,
+    zoom: Zoom,
+    develop: (Recipe) -> Unit,
+) {
     val recipe = frame.recipe
     val shown = frame.shown
     val scan = frame.scan
@@ -127,7 +137,19 @@ private fun ScanView(frame: Frame, missing: Boolean, zoom: Zoom, develop: (Recip
         Message(
             if (missing) "Opening the photo…" else "Developing ${recipe.label}…",
             patienceNote(missing, recipe.grain),
-        ) { CircularProgressIndicator() }
+        ) {
+            // Below the message rather than in it, as that is announced whenever it changes.
+            if (progress == null) {
+                CircularProgressIndicator()
+            } else {
+                LinearProgressIndicator(
+                    { progress.fraction },
+                    Modifier.widthIn(max = 240.dp).fillMaxWidth(),
+                    drawStopIndicator = {},
+                )
+                Text("${progress.percent}%", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
     }
 }
 

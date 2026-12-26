@@ -20,6 +20,7 @@ import com.camapp.probe.render.Region
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +52,13 @@ internal abstract class QueuedDarkroom {
 
     /** Counts the renders that were begun, for the queue and for the editor. */
     protected val renders = AtomicInteger()
+
+    /** What a render was told besides what to make. The made-up ones have no bands, so a test reports them. */
+    protected class Pace(val threads: Int, val onProgress: (done: Int, total: Int) -> Unit)
+
+    /** The pace of each render that was begun, and of each part. */
+    protected val paces = CopyOnWriteArrayList<Pace>()
+    protected val partPaces = CopyOnWriteArrayList<Pace>()
 
     /** The original whose renders don't end until this changes. */
     @Volatile protected var stuck: File? = null
@@ -115,7 +123,15 @@ internal abstract class QueuedDarkroom {
         developPart: (File, Recipe, Region, () -> Unit) -> Bitmap = ::renderRegion,
         openExport: (Uri) -> OutputStream? = { app.contentResolver.openOutputStream(it, "wt") },
     ): DarkroomModel = onMain {
-        DarkroomModel(app, saved, queue, phone, develop, openExport, publish, cleanPending, intake, developPart)
+        val render: RenderScan = { file, recipe, checkActive, threads, onProgress ->
+            paces += Pace(threads, onProgress)
+            develop(file, recipe, checkActive)
+        }
+        val renderPart: RenderPart = { file, recipe, region, checkActive, threads, onProgress ->
+            partPaces += Pace(threads, onProgress)
+            developPart(file, recipe, region, checkActive)
+        }
+        DarkroomModel(app, saved, queue, phone, render, openExport, publish, cleanPending, intake, renderPart)
             .also { darkrooms += it }
     }
 

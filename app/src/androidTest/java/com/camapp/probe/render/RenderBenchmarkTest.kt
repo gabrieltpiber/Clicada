@@ -28,12 +28,13 @@ private const val MOST_FILES = 3
  *
  *     adb shell am instrument -w -r -e class com.camapp.probe.render.RenderBenchmarkTest
  *         -e camappBench true [-e benchFile CAM_1.dng] [-e benchLooks Tungsten,Daylight,Super16]
- *         [-e benchGrain true] [-e benchRuns 1]
+ *         [-e benchGrain true] [-e benchRuns 1] [-e benchThreads 3]
  *         com.camapp.probe.test/androidx.test.runner.AndroidJUnitRunner
  *
  * Each render makes one line of key=value pairs, both in the output of that command and in the log
- * under CamAppBench. Equal checksums mean equal pixels. A render that fails has an error on its line
- * instead of measurements. The others still go ahead, and the test fails at the end.
+ * under CamAppBench. Equal checksums mean equal pixels, and the number of threads must never change
+ * them. A render that fails has an error on its line instead of measurements. The others still go
+ * ahead, and the test fails at the end.
  */
 class RenderBenchmarkTest {
     @get:Rule val folder = TemporaryFolder()
@@ -59,14 +60,14 @@ class RenderBenchmarkTest {
     @Test fun smokeBenchmarkFormat() {
         folder.newFile("chart.dng").writeBytes(ChartDng.encode(orientation = 1))
         val lines = mutableListOf<String>()
-        benchmark(Plan.of(smooth("benchRuns" to "2"), folder.root)) { lines += it }
+        benchmark(Plan.of(smooth("benchRuns" to "2", "benchThreads" to "5"), folder.root)) { lines += it }
 
         val runs = lines.map(::fields)
         assertEquals(listOf("1", "2"), runs.map { it["run"] })
         for (run in runs) {
             assertEquals(
                 listOf(
-                    "device", "api", "file", "look", "mode", "run",
+                    "device", "api", "file", "look", "mode", "threads", "run",
                     "size", "ms", "checksum", "pssMiB", "thermalBefore", "thermalAfter",
                 ),
                 run.keys.toList(),
@@ -74,6 +75,7 @@ class RenderBenchmarkTest {
             assertEquals("chart.dng", run["file"])
             assertEquals("Tungsten", run["look"])
             assertEquals("smooth", run["mode"])
+            assertEquals("5", run["threads"])
             assertEquals("${ChartDng.CROP_WIDTH}x${ChartDng.CROP_HEIGHT}", run["size"])
             assertTrue("$run", run.getValue("ms").toDouble() > 0)
             assertTrue("$run", run.getValue("checksum").matches(Regex("[0-9a-f]{16}")))
@@ -93,7 +95,10 @@ class RenderBenchmarkTest {
 
         assertTrue("$failure", failure.message.orEmpty().startsWith("1 of 2 renders failed"))
         val (broken, rendered) = lines.map(::fields)
-        assertEquals(listOf("device", "api", "file", "look", "mode", "run", "error"), broken.keys.toList())
+        assertEquals(
+            listOf("device", "api", "file", "look", "mode", "threads", "run", "error"),
+            broken.keys.toList(),
+        )
         assertEquals("broken.dng", broken["file"])
         assertEquals("chart.dng", rendered["file"])
         assertFalse("$rendered", "error" in rendered)
@@ -108,11 +113,13 @@ class RenderBenchmarkTest {
         }
 
         folder.newFile("chart.dng")
+        assertEquals(NeutralRenderer.DEFAULT_THREADS, Plan.of(Bundle(), folder.root).threads)
         val mistakes = listOf(
             "benchFile" to "missing.dng", "benchFile" to "../chart.dng",
             "benchLooks" to "Tungsten,Sepia", "benchLooks" to "",
             "benchGrain" to "yes",
             "benchRuns" to "0", "benchRuns" to "many",
+            "benchThreads" to "0", "benchThreads" to "9", "benchThreads" to "many",
         )
         for (mistake in mistakes) assertRefused(mistake.first) { Plan.of(bundle(mistake), folder.root) }
     }
@@ -148,9 +155,10 @@ class RenderBenchmarkTest {
                     "file" to file.name,
                     "look" to look.name,
                     "mode" to if (grain) "grain" else "smooth",
+                    "threads" to plan.threads,
                     "run" to run,
                 )
-                val outcome = runCatching { measure(file, look, grain) }.getOrElse { failure ->
+                val outcome = runCatching { measure(file, look, grain, plan.threads) }.getOrElse { failure ->
                     failures += failure
                     listOf("error" to failure)
                 }
@@ -167,10 +175,10 @@ class RenderBenchmarkTest {
     /** Values can't have spaces, as those separate the pairs. */
     private fun Any.asWord() = toString().replace(Regex("\\s+"), "_")
 
-    private fun measure(file: File, look: Look, grain: Boolean): List<Pair<String, Any>> {
+    private fun measure(file: File, look: Look, grain: Boolean, threads: Int): List<Pair<String, Any>> {
         val thermalBefore = power.currentThermalStatus
         val started = SystemClock.elapsedRealtimeNanos()
-        val bitmap = NeutralRenderer.render(file, look, grain)
+        val bitmap = NeutralRenderer.render(file, look, grain, threads = threads)
         val elapsed = SystemClock.elapsedRealtimeNanos() - started
         try {
             val thermalAfter = power.currentThermalStatus
@@ -203,7 +211,13 @@ class RenderBenchmarkTest {
     }
 
     /** What to render: each file in each look, smooth and perhaps then with grain, [runs] times each. */
-    private class Plan(val files: List<File>, val looks: List<Look>, val grains: List<Boolean>, val runs: Int) {
+    private class Plan(
+        val files: List<File>,
+        val looks: List<Look>,
+        val grains: List<Boolean>,
+        val runs: Int,
+        val threads: Int,
+    ) {
         companion object {
             fun of(arguments: Bundle, originals: File) = Plan(
                 files = files(originals, arguments.getString("benchFile")),
@@ -211,6 +225,7 @@ class RenderBenchmarkTest {
                     .split(',').map { look(it.trim()) },
                 grains = if (arguments.flag("benchGrain", default = true)) listOf(false, true) else listOf(false),
                 runs = runs(arguments.getString("benchRuns", "1")),
+                threads = threads(arguments.getString("benchThreads", "${NeutralRenderer.DEFAULT_THREADS}")),
             )
 
             private fun look(name: String) = requireNotNull(Look.entries.find { it.name == name }) {
@@ -219,6 +234,13 @@ class RenderBenchmarkTest {
 
             private fun runs(text: String) = requireNotNull(text.toIntOrNull()?.takeIf { it > 0 }) {
                 "benchRuns is \"$text\", but has to be a whole number from 1"
+            }
+
+            private fun threads(text: String): Int {
+                val range = 1..NeutralRenderer.MAX_THREADS
+                return requireNotNull(text.toIntOrNull()?.takeIf { it in range }) {
+                    "benchThreads is \"$text\", but has to be a whole number from ${range.first} to ${range.last}"
+                }
             }
 
             /** The one called [name], or the largest if there is no name. */

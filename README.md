@@ -72,10 +72,10 @@ Our first physical test phone is a Samsung Galaxy S23 (SM-S911B) with Android 17
 
 **Developing.**
 
-- Nothing is guaranteed to develop in the background. The queue stops when you leave, and Android can stop a photo you have open.
-- An open photo can keep developing while the queue is paused or the phone is cooling down.
-- Crystal grain needs at least 1000 pixels on the long side. It shows no estimate of the time left. Turn it off or close the photo to stop it.
-- Save the JPEG before you close a photo with crystal grain. Closing it discards the grain render and turns **Crystal grain** off. The photo reopens smooth, and stays that way until you turn grain on and let it develop again.
+- Nothing develops in the background. The queue stops when you leave CamApp, and so does a photo you have open. If it wasn’t done, it starts over when you come back.
+- An open photo can keep developing while the queue is paused. When the phone gets too warm, it stops and says so. Tap **Try again** once the phone has cooled.
+- Crystal grain needs at least 1000 pixels on the long side. It shows how much of the photo is done, but no estimate of the time left. Turn it off or close the photo to stop it. Switching to **Detail** or **Grain** before it is done stops it too and turns **Crystal grain** off.
+- A finished grain render is kept when you close the photo. The photo then reopens with its grain, ready to save, until you turn grain off or develop the photo with another look or other adjustments. An unfinished one is discarded, and the photo reopens as it last came out.
 - Zooming in **Frame** enlarges a preview of up to 2048 pixels on the long side. **Detail**, **Grain** and the saved JPEG use the full resolution.
 
 ## Build it

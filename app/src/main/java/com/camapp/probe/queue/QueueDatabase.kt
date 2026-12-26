@@ -18,8 +18,9 @@ import java.io.File
 import kotlinx.coroutines.flow.Flow
 
 /**
- * A frame as stored. It is [Stage.Ready] exactly when [scan] was made with [recipe]. While it is
- * [missing], the rest says what to go on with once the original is back.
+ * A frame as stored. It is [Stage.Ready] exactly when [scan] is what [recipe] asks for: either made with
+ * it, or [adopted][FrameQueue.adoptScan] in its place. While it is [missing], the rest says what to go on
+ * with once the original is back.
  */
 @Entity(tableName = "frames", indices = [Index("file", unique = true)])
 internal data class FrameRow(

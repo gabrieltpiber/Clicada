@@ -47,10 +47,13 @@ import androidx.compose.ui.layout.times
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
@@ -176,19 +179,22 @@ internal fun ZoomablePhoto(photo: ImageBitmap, description: String, zoom: Zoom, 
 }
 
 /**
- * Says what is on screen and what is on its way, beside the photo rather than over it. [compared] is
- * the film that the photo is compared with, if any. Without [compare] it can't be. There is always room
- * for the longest words, so the photo stays put when they change. Only very large text goes without, as
- * the controls then take all the height they can get anyway.
+ * Says what is on screen and what is on its way, beside the photo rather than over it, and what
+ * [progress] that makes. [compared] is the film that the photo is compared with, if any. Without
+ * [compare] it can't be. There is always room for the longest words, so the photo stays put when they
+ * change. Only very large text goes without, as the controls then take all the height they can get anyway.
  */
 @Composable
 internal fun PhotoCaption(
     frame: Frame,
+    progress: RenderProgressState?,
     compared: Recipe?,
     compare: (() -> Unit)?,
     zoom: Zoom,
 ) {
-    val (title, detail) = caption(frame, compared)
+    val (title, detail) = caption(frame, compared, progress)
+    // Without the percentage, or each band would be announced. The progress bar can be asked for it.
+    val spoken = caption(frame, compared).first
     val titleStyle = MaterialTheme.typography.titleSmall
     val detailStyle = MaterialTheme.typography.bodySmall
     val twoLinesEach = with(LocalDensity.current) {
@@ -205,7 +211,7 @@ internal fun PhotoCaption(
                 },
             Arrangement.Center,
         ) {
-            Text(title, style = titleStyle)
+            Text(title, Modifier.clearAndSetSemantics { text = AnnotatedString(spoken) }, style = titleStyle)
             Text(
                 detail,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -232,7 +238,17 @@ internal fun PhotoCaption(
     }
     Box(Modifier.fillMaxWidth()) {
         if (frame.shown != null && frame.scan == Scan.Developing) {
-            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), trackColor = Color.Transparent)
+            val bar = Modifier.fillMaxWidth().height(2.dp)
+            if (progress == null) {
+                LinearProgressIndicator(bar, trackColor = Color.Transparent)
+            } else {
+                LinearProgressIndicator(
+                    { progress.fraction },
+                    bar,
+                    trackColor = Color.Transparent,
+                    drawStopIndicator = {},
+                )
+            }
         }
         TextRoom(Modifier.padding(start = gutter, end = 8.dp)) { room ->
             if (room >= 300.dp) {
@@ -276,15 +292,20 @@ internal fun CompareChip(
 }
 
 /** The title and the detail of a [PhotoCaption]. */
-internal fun caption(frame: Frame, compared: Recipe?): Pair<String, String> {
+internal fun caption(
+    frame: Frame,
+    compared: Recipe?,
+    progress: RenderProgressState? = null,
+): Pair<String, String> {
     val next = frame.recipe.label
+    val soFar = progress?.let { " ${it.percent}%" }.orEmpty()
     val shown = frame.shown ?: return next to if (frame.scan is Scan.Failed) "Couldn't develop" else "Not developed yet"
     val current = shown.recipe.label
     return when {
         frame.scan != Scan.Developing ->
             current to (compared?.let { "Comparing with ${it.label}" } ?: "${shown.width} × ${shown.height}")
         // Other numbers for the same adjustments, which the label doesn't tell apart.
-        next == current -> "Developing changes…" to "Still showing the last one"
-        else -> "Developing $next…" to "Still showing $current"
+        next == current -> "Developing changes…$soFar" to "Still showing the last one"
+        else -> "Developing $next…$soFar" to "Still showing $current"
     }
 }
