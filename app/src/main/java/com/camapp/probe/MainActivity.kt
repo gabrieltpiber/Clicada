@@ -155,6 +155,7 @@ class MainActivity : ComponentActivity() {
         val phone by darkroom.resources.collectAsState()
         val frames by darkroom.queueFrames.collectAsState()
         val captureProblems by darkroom.captureProblems.collectAsState()
+        val developing by darkroom.developing.collectAsState()
         var hold by rememberSaveable { mutableStateOf(CameraHold.Open.next(phone, shooting = false)) }
         val wanted = allowed && !inDarkroom && hold == CameraHold.Open
         val active = resumed && wanted
@@ -182,6 +183,8 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // Before the early return, as both screens need it. Only an active camera counts, and in the darkroom none is.
+        KeepScreenOn(window, keepOn = (active && shooting) || developing)
         if (inDarkroom) {
             Darkroom(darkroom) { inDarkroom = false }
             return
