@@ -104,6 +104,7 @@ internal class DarkroomDeletionTest : QueuedDarkroom() {
         model = darkroom(publish = { name, _ ->
             gate.pass()
             saves += name
+            PublishResult.Published
         })
         await { frame(1) }
         onMain { model.open(entry) }

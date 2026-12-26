@@ -11,6 +11,7 @@ import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.view.Surface
 import java.io.File
 import java.util.concurrent.Executor
@@ -250,7 +251,7 @@ internal class CameraSession(
             cameraQueue.post {
                 writing = false
                 if (closed) {
-                    reader?.close()
+                    closeParts({ reader?.close() })
                     return@post
                 }
                 val feedback = outcome.fold(
@@ -290,11 +291,18 @@ internal class CameraSession(
         closed = true
         cameraQueue.removeCallbacks(timeout)
         alarm.cancel()
-        pending?.cancel()
+        closeParts(
+            { pending?.cancel() },
+            { session?.close() },
+            { camera?.close() },
+            { if (!writing) reader?.close() },
+            { preview.release() },
+        )
         pending = null
-        session?.close()
-        camera?.close()
-        if (!writing) reader?.close()
-        preview.release()
+    }
+
+    /** A camera that is already gone can object, which must not keep the rest open. */
+    private fun closeParts(vararg parts: () -> Unit) = closeAll(*parts) {
+        Log.w("CamApp", "Part of the camera did not close cleanly.", it)
     }
 }

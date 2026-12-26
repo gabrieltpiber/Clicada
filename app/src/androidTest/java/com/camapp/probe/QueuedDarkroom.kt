@@ -98,12 +98,13 @@ internal abstract class QueuedDarkroom {
 
     protected fun darkroom(
         saved: SavedStateHandle = SavedStateHandle(),
-        publish: (String, ByteArray) -> Unit = { name, jpeg -> app.contentResolver.publishJpeg(name, jpeg) },
+        publish: (String, ByteArray) -> PublishResult = app.contentResolver::publishJpeg,
+        cleanPending: () -> Unit = {},
         develop: (File, Recipe, () -> Unit) -> ByteArray = ::render,
         developPart: (File, Recipe, Region, () -> Unit) -> Bitmap = ::renderRegion,
         openExport: (Uri) -> OutputStream? = { app.contentResolver.openOutputStream(it, "wt") },
     ): DarkroomModel = onMain {
-        DarkroomModel(app, saved, queue, phone, develop, openExport, publish, intake, developPart)
+        DarkroomModel(app, saved, queue, phone, develop, openExport, publish, cleanPending, intake, developPart)
             .also { darkrooms += it }
     }
 
