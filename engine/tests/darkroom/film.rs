@@ -4,7 +4,9 @@ use std::cell::Cell;
 use std::{io, panic, result};
 
 use camapp_engine::dng::{Area, Source};
-use camapp_engine::film::{Average, CLEAR, Cut, Develop, Film, LampRecord, Latent, Look, Print};
+use camapp_engine::film::{
+    AS_SHOT, Average, CLEAR, Cut, Develop, Film, LampRecord, Latent, Look, Print,
+};
 use camapp_engine::grain::Developer;
 use camapp_engine::neutral::Neutral;
 use camapp_engine::stock::N500T;
@@ -238,7 +240,8 @@ fn sees_tungsten_light_as_grey_and_daylight_as_blue() {
     assert!((red - green + 0.7).abs() < 0.3, "red is {} over green", red - green);
 }
 
-/// A camera calibrated once has the matrix of that light. Film never takes the white balance.
+/// A camera calibrated once has the matrix of that light. Film only takes the white balance
+/// when asked to.
 #[test]
 fn develops_a_camera_with_one_calibration() {
     let mut dng = TestDng::sized(40, 30, 30);
@@ -296,6 +299,7 @@ fn develops_the_same_pixels_however_the_frame_is_cut() {
         ((1203, 211), 1, Look::NightCity, USUAL),
         ((151, 97), 6, Look::NightCity, (2600, 2.0, 1.5)),
         ((151, 97), 6, Look::Daylight, (7500, 0.0, -2.0)),
+        ((151, 97), 6, Look::NightCity, (AS_SHOT, 2.0, 1.5)),
     ] {
         let mut dng = negative(size, TUNGSTEN_LIGHT);
         dng.shot.insert(tag::ORIENTATION, shorts(&[orientation]));
@@ -713,17 +717,27 @@ fn never_panics_on_damaged_or_extreme_files() {
         let cut = whole(&film);
         scan(&mut film, &cut, &mut average, &print).map(|_| ())
     };
-    let mut developed = 0;
+    let mut refusal = |file: &[u8], adjusted| match outcome(file, 0.0, Look::Tungsten, adjusted) {
+        Ok(()) => None,
+        Err(error @ Error::Refused(_)) => Some(error.to_string()),
+        Err(error) => panic!("unexpected {error:?}"),
+    };
+    let (mut developed, mut as_shot) = (0, 0);
     let files = cases::named().into_iter().map(|(_, file)| file);
     for file in files.chain(cases::damaged().flatten()) {
-        match outcome(&file, 0.0, Look::Tungsten, USUAL) {
-            Ok(()) => developed += 1,
-            Err(Error::Refused(_)) => {}
-            Err(error) => panic!("unexpected {error:?}"),
+        let usual = refusal(&file, USUAL);
+        developed += i32::from(usual.is_none());
+        // The balance as shot can only add one reason to refuse a file.
+        match (usual, refusal(&file, (AS_SHOT, 1.0, 0.0))) {
+            (None, None) => as_shot += 1,
+            (None, Some(reason)) => assert!(reason.contains("AsShotNeutral"), "{reason}"),
+            (Some(_), Some(_)) => {}
+            (Some(reason), None) => panic!("only developed as shot: {reason}"),
         }
     }
     // Most are damaged beyond use, or were made for the neutral scan and lack a ColorMatrix.
     assert!(developed > 700, "only {developed} files were developed");
+    assert!(as_shot > developed / 2, "only {as_shot} of {developed} were developed as shot");
 
     let gains = |gains: [f32; 4]| opcode_list(&[gain_map([0, 0, 20, 30], 1, [2, 2], &gains)]);
     let extremes: [(&str, Edit); 9] = [
@@ -761,6 +775,14 @@ fn never_panics_on_damaged_or_extreme_files() {
             edit(&mut dng);
             for (stops, sample) in [(-8.0, 0), (0.0, 30_000), (8.0, u16::MAX)] {
                 for file in [dng.encode(|_, _| sample), dng.encode(noise)] {
+                    // Apart from the turns, as one of these has no neutral to balance film for.
+                    match outcome(&file, stops, Look::NightCity, (AS_SHOT, 2.0, 2.0)) {
+                        Ok(()) => assert_ne!(name, "no light in one channel"),
+                        Err(e) => {
+                            assert_eq!(name, "no light in one channel", "{e}");
+                            assert!(e.to_string().contains("AsShotNeutral"), "{e}");
+                        }
+                    }
                     for look in Look::ALL {
                         let adjusted = adjustments.next().unwrap();
                         outcome(&file, stops, look, adjusted)
