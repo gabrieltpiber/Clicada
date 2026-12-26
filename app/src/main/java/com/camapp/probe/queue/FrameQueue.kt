@@ -3,6 +3,7 @@ package com.camapp.probe.queue
 import android.content.Context
 import android.database.sqlite.SQLiteDatabaseCorruptException
 import android.database.sqlite.SQLiteException
+import android.util.Size
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -71,8 +72,12 @@ internal enum class Kept {
 
 /** One frame of the strip. To read its files, use [FrameQueue.withOriginal] and [FrameQueue.withScan]. */
 internal data class QueueFrame(
-    /** Stays with the frame for good. No other frame gets it, not even after this one is deleted. */
+    /**
+     * What the user calls the frame. No other frame gets it, not even after this one is deleted. But if both the
+     * database and its backup are lost, the frames are numbered anew. So only [original] tells which one is meant.
+     */
     val number: Long,
+    /** Stays with the frame for good. Its name is never used again. */
     val original: File,
     /** Whether [original] is gone, although nobody deleted it here. Only [scan] is left then, if anything. */
     val originalMissing: Boolean,
@@ -119,7 +124,8 @@ internal interface OldRecipes {
  * else the [defaultRecipe]. Notes and old recipes are gone once the frames have them.
  *
  * If the database gets corrupt or lost, the frames come back from its [backup], with their numbers, recipes and
- * finished scans. A corrupt one is set aside, and whatever was being asked for is done after that.
+ * finished scans. A corrupt one is set aside, and whatever was being asked for is done after that. Without a
+ * backup the numbers can change, so every call goes by the original of its frame.
  *
  * Calls can come from any thread. A change that has begun is completed even if its caller is
  * cancelled. When the phone's storage is full or broken, any call can throw and [frames] can fail.
@@ -174,7 +180,10 @@ internal class FrameQueue(
     /** The scans that [store] is writing, which no frame has yet. A recovery can come in between. */
     private val arriving: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    /** Replaced or damaged scans that go away with their last reader. Changes only under [leases]. */
+    /**
+     * Scans that no frame has any more, and that go away with their last reader. One stays in here until its files
+     * are gone, so that a recovery in between doesn't count on them. Changes only under [leases].
+     */
     private val retired = mutableSetOf<String>()
 
     /**
@@ -239,8 +248,8 @@ internal class FrameQueue(
      * [made elsewhere][keepScan] with another recipe is not what is asked for, so it only stays until there
      * is one with [recipe]. If the original is missing, the request holds for when it comes back.
      */
-    suspend fun develop(number: Long, recipe: String) = changing {
-        dao.find(number)?.let { request(it, recipe) }
+    suspend fun develop(original: File, recipe: String) = changing {
+        dao.findFile(original.name)?.let { request(it, recipe) }
         Unit
     }
 
@@ -274,7 +283,7 @@ internal class FrameQueue(
         try {
             var deleted = false
             val stored = store(UUID.randomUUID().toString(), jpeg, madeWith) {
-                val row = dao.find(before.number)
+                val row = dao.findFile(original.name)
                 deleted = row == null
                 row?.takeIf { it.recipe == expected }?.copy(recipe = recipe)
             }
@@ -284,7 +293,7 @@ internal class FrameQueue(
         } catch (_: OutOfMemoryError) { // The thumbnail didn't fit.
         }
         return changing {
-            val row = dao.find(before.number)
+            val row = dao.findFile(original.name)
             when {
                 row == null -> Kept.Scan
                 row.recipe != expected -> Kept.Nothing
@@ -309,29 +318,29 @@ internal class FrameQueue(
     }
 
     /**
-     * Keeps a frame while [use] works with what it has already read of it: until that returns,
+     * Keeps the frame of [original] while [use] works with what it has already read of it: until that returns,
      * [delete] waits. Returns null without calling it if the frame is gone or being deleted. Don't
      * delete the frame in [use].
      */
-    suspend fun <T : Any> withFrame(number: Long, use: suspend (QueueFrame) -> T?): T? = reading(number, use)
+    suspend fun <T : Any> withFrame(original: File, use: suspend (QueueFrame) -> T?): T? = reading(original, use)
 
     /** Like [withFrame], but lends the original to [read]. Also returns null if that is missing. */
-    suspend fun <T : Any> withOriginal(number: Long, read: suspend (File) -> T): T? =
-        reading(number) { frame -> if (frame.originalMissing) null else read(frame.original) }
+    suspend fun <T : Any> withOriginal(original: File, read: suspend (File) -> T): T? =
+        reading(original) { frame -> if (frame.originalMissing) null else read(frame.original) }
 
     /**
      * Like [withFrame], but for the last finished scan. Its files stay until [read] returns, even if
      * a newer scan replaces it. Check its recipe if that matters.
      */
-    suspend fun <T : Any> withScan(number: Long, read: suspend (CachedScan) -> T?): T? =
-        reading(number) { frame -> frame.scan?.let { read(it) } }
+    suspend fun <T : Any> withScan(original: File, read: suspend (CachedScan) -> T?): T? =
+        reading(original) { frame -> frame.scan?.let { read(it) } }
 
     /**
      * Gives up a scan that turned out to be [damaged], so that its frame is developed again. Changes
      * nothing if the frame has another scan by now.
      */
-    suspend fun invalidateScan(number: Long, damaged: CachedScan) = changing {
-        val row = dao.find(number)
+    suspend fun invalidateScan(original: File, damaged: CachedScan) = changing {
+        val row = dao.findFile(original.name)
         val scan = row?.scan
         if (scan != null && describe(row).scan == damaged) {
             dao.update(row.copy(scan = null, stage = if (row.stage == Stage.Ready) Stage.Waiting else row.stage))
@@ -340,27 +349,27 @@ internal class FrameQueue(
     }
 
     /**
-     * Deletes the original and the scan for good, so ask the user first. Waits for [withFrame] and
+     * Deletes the [original] and its scan for good, so ask the user first. Waits for [withFrame] and
      * its kin to finish with the frame, and changes nothing if it is cancelled before that.
      *
      * Throws an IOException if the original can't be deleted. The frame has left the strip even then,
      * and later calls to the queue, or the next launch, try to complete it.
      */
-    suspend fun delete(number: Long) {
-        while (!deleteUnlessRead(number)) readers.first { !it.reads(number) }
+    suspend fun delete(original: File) {
+        while (!deleteUnlessRead(original.name)) readers.first { !it.reads(original.name) }
     }
 
-    private suspend fun deleteUnlessRead(number: Long): Boolean = changing {
-        if (synchronized(leases) { readers.value.reads(number) }) return@changing false
-        dao.find(number)?.let {
+    private suspend fun deleteUnlessRead(file: String): Boolean = changing {
+        if (synchronized(leases) { readers.value.reads(file) }) return@changing false
+        dao.findFile(file)?.let {
             deletionsPending = true // Before the update, which can fail and still go through.
             dao.update(it.copy(deleting = true, job = null))
         }
-        finishDeletions()[number]?.let { throw IOException("The photo couldn't be deleted completely.", it) }
+        finishDeletions()[file]?.let { throw IOException("The photo couldn't be deleted completely.", it) }
         true
     }
 
-    private fun Map<Any, FrameRow>.reads(number: Long) = values.any { it.number == number }
+    private fun Map<Any, FrameRow>.reads(file: String) = values.any { it.file == file }
 
     /** Stays in force until it is changed again, even after a restart. */
     suspend fun setPaused(paused: Boolean) = changing { dao.set(Control(paused = paused)) }
@@ -480,11 +489,11 @@ internal class FrameQueue(
         true
     }
 
-    private suspend fun <T : Any> reading(number: Long, read: suspend (QueueFrame) -> T?): T? {
+    private suspend fun <T : Any> reading(original: File, read: suspend (QueueFrame) -> T?): T? {
         val reader = Any()
         try {
             val row = exclusively {
-                dao.find(number)?.also { row -> synchronized(leases) { readers.value += reader to row } }
+                dao.findFile(original.name)?.also { row -> synchronized(leases) { readers.value += reader to row } }
             } ?: return null
             return read(describe(row))
         } finally {
@@ -492,29 +501,48 @@ internal class FrameQueue(
             // wait for the changes, or a busy queue would hold up whoever is done reading.
             val unused = synchronized(leases) {
                 readers.value -= reader
-                takeUnusedRetired()
+                unusedRetired()
             }
-            if (unused.isNotEmpty()) {
-                withContext(Dispatchers.IO + NonCancellable) { unused.forEach(scans::remove) }
-            }
+            if (unused.isNotEmpty()) withContext(Dispatchers.IO + NonCancellable) { discard(unused) }
         }
     }
 
     /** Removes a scan that no frame has any more, or leaves that to its last reader. */
-    private fun retire(id: String) {
-        val unused = synchronized(leases) {
-            retired += id
-            takeUnusedRetired()
-        }
+    private fun retire(id: String) = discard(synchronized(leases) {
+        retired += id
+        unusedRetired()
+    })
+
+    /** The [retired] scans that nobody reads any more. Call it under [leases], and [discard] them after that. */
+    private fun unusedRetired(): Set<String> = retired - borrowed()
+
+    /** The scans that are being read. Call it under [leases]. */
+    private fun borrowed(): Set<String> = readers.value.values.mapNotNullTo(mutableSetOf()) { it.scan?.id }
+
+    private fun discard(unused: Set<String>) {
         unused.forEach(scans::remove)
+        synchronized(leases) { retired -= unused }
     }
 
-    /** Takes the [retired] scans that nobody reads. Call it under [leases], and remove their files after that. */
-    private fun takeUnusedRetired(): List<String> {
-        val read = readers.value.values.mapNotNullTo(mutableSetOf()) { it.scan?.id }
-        val unused = retired.filter { it !in read }
-        retired -= unused
-        return unused
+    /**
+     * Returns the scans that are being read although a recovery leaves them without a frame, as none of them is in
+     * [current]. From now on, each of them goes away with its last reader.
+     */
+    private fun retireBorrowed(current: Set<String>): Set<String> = synchronized(leases) {
+        (borrowed() - current).also { retired += it }
+    }
+
+    /**
+     * The size of a scan for its frame to keep after a recovery, or null if there is no whole one. An outdated
+     * backup can bring back one that was [retired]. It is taken out of there if a reader still holds on to it.
+     * Otherwise its files are about to go.
+     */
+    private fun reclaim(id: String): Size? {
+        synchronized(leases) {
+            if (id in retired && id !in borrowed()) return null
+            retired -= id
+        }
+        return scans.measure(id)
     }
 
     private suspend fun admit(files: List<File>) {
@@ -546,15 +574,15 @@ internal class FrameQueue(
         }
     }
 
-    /** Returns what went wrong for each frame that couldn't be erased. The others are gone. */
-    private suspend fun finishDeletions(): Map<Long, Exception> {
-        val failures = mutableMapOf<Long, Exception>()
+    /** Returns what went wrong for each original whose frame couldn't be erased, by its name. The others are gone. */
+    private suspend fun finishDeletions(): Map<String, Exception> {
+        val failures = mutableMapOf<String, Exception>()
         for (row in dao.deleting()) {
             try {
                 erase(row)
             } catch (e: Exception) {
                 if (databases.value.isCorrupt(e)) throw e // That isn't about this frame.
-                failures[row.number] = e
+                failures[row.file] = e
             }
         }
         deletionsPending = failures.isNotEmpty()
@@ -587,7 +615,8 @@ internal class FrameQueue(
         }
         oldRecipes?.clear() // By now the frames have them. The rest are of photos that were deleted.
         notes.sweep(registered = known + unregistered.map { it.name }) // What a crash has left behind.
-        scans.sweep(keep = current.mapNotNullTo(mutableSetOf()) { it.scan?.id }, arriving)
+        val kept = current.mapNotNullTo(mutableSetOf()) { it.scan?.id }
+        scans.sweep(keep = kept + retireBorrowed(kept), arriving)
         backUp() // Also the first one, for a database from before there were any.
     }
 
@@ -642,9 +671,9 @@ internal class FrameQueue(
     private fun afterRestart(row: FrameRow, hasOriginal: Boolean): FrameRow {
         // The app can die after a scan is finished but before its frame says so.
         val finished = row.job?.let { id ->
-            scans.measure(id)?.let { ScanRow(id, row.recipe, it.width, it.height) }
+            reclaim(id)?.let { ScanRow(id, row.recipe, it.width, it.height) }
         }
-        val scan = finished ?: row.scan?.takeIf { scans.measure(it.id) != null }
+        val scan = finished ?: row.scan?.takeIf { reclaim(it.id) != null }
         val idle = row.copy(job = null, missing = !hasOriginal, scan = scan)
         return when {
             scan?.recipe == row.recipe -> idle.copy(stage = Stage.Ready, failure = null, interruptions = 0)
