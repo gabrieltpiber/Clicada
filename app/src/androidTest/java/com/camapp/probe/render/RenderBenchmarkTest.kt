@@ -7,7 +7,11 @@ import android.os.Debug
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.test.platform.app.InstrumentationRegistry
+import com.camapp.probe.Recipe
+import com.camapp.probe.finishScan
+import com.camapp.probe.queue.ScanFiles
 import java.io.File
 import java.util.Locale
 import org.junit.Assert.assertEquals
@@ -22,6 +26,9 @@ private const val TAG = "CamAppBench"
 private const val SWITCH = "camappBench"
 private const val MOST_FILES = 3
 
+/** Makes the scan of a file with a recipe on so many threads, and says how that went. Runs count from 1. */
+private typealias Measure = (File, Recipe, threads: Int, run: Int) -> List<Pair<String, Any>>
+
 /**
  * Times whole renders of the private originals on a phone, which it only ever reads. It does nothing
  * unless asked to:
@@ -35,6 +42,14 @@ private const val MOST_FILES = 3
  * under CamAppBench. Equal checksums mean equal pixels, and the number of threads must never change
  * them. A render that fails has an error on its line instead of measurements. The others still go
  * ahead, and the test fails at the end.
+ *
+ * To time all that it takes until a scan is kept, and not only the render, add the name of that test. It makes at
+ * least two runs, as the first of each look and mode comes before anything about it is known and the others don't:
+ *
+ *     -e class com.camapp.probe.render.RenderBenchmarkTest#benchmarksEachStageOfAScan
+ *
+ * Looks and modes share some of what is kept, and so do both tests, which run one after the other without a name. So
+ * ask for a single look and this test alone if its first run has to be as cold as it gets.
  */
 class RenderBenchmarkTest {
     @get:Rule val folder = TemporaryFolder()
@@ -43,14 +58,18 @@ class RenderBenchmarkTest {
     private val context = instrumentation.targetContext
     private val power = context.getSystemService(PowerManager::class.java)
 
-    @Test fun benchmarksThePrivateOriginals() {
+    @Test fun benchmarksThePrivateOriginals() = benchmarkIfAsked(leastRuns = 1, ::measure)
+
+    @Test fun benchmarksEachStageOfAScan() = benchmarkIfAsked(leastRuns = 2, ::measureStages)
+
+    private fun benchmarkIfAsked(leastRuns: Int, measure: Measure) {
         val arguments = InstrumentationRegistry.getArguments()
         // Not an assumption, as the usual checks shouldn't report a skipped test.
         if (!arguments.flag(SWITCH, default = false)) {
             Log.i(TAG, "Not benchmarking without -e $SWITCH true")
             return
         }
-        benchmark(Plan.of(arguments, context.noBackupFilesDir)) { line ->
+        benchmark(Plan.of(arguments, context.noBackupFilesDir, leastRuns), measure) { line ->
             Log.i(TAG, line)
             instrumentation.sendStatus(0, Bundle().apply { putString(SWITCH, line) })
         }
@@ -81,6 +100,35 @@ class RenderBenchmarkTest {
             assertTrue("$run", run.getValue("checksum").matches(Regex("[0-9a-f]{16}")))
         }
         assertEquals(runs[0]["checksum"], runs[1]["checksum"])
+    }
+
+    @Test fun smokeStagesFormat() {
+        folder.newFile("chart.dng").writeBytes(ChartDng.encode(orientation = 1))
+        val lines = mutableListOf<String>()
+        benchmark(Plan.of(smooth(), folder.root, leastRuns = 2), ::measureStages) { lines += it }
+
+        val runs = lines.map(::fields)
+        assertEquals(listOf("cold", "warm"), runs.map { it["caches"] })
+        for (run in runs) {
+            assertEquals(
+                listOf(
+                    "device", "api", "file", "look", "mode", "threads", "run", "caches",
+                    "size", "renderMs", "checksum", "finishMs", "writeMs", "jpegKiB",
+                    "javaKiBBefore", "javaKiBAfter", "nativeKiBBefore", "nativeKiBAfter",
+                    "thermalBefore", "thermalAfter",
+                ),
+                run.keys.toList(),
+            )
+            assertEquals("${ChartDng.CROP_WIDTH}x${ChartDng.CROP_HEIGHT}", run["size"])
+            for (stage in listOf("renderMs", "finishMs", "writeMs")) {
+                assertTrue("$stage in $run", run.getValue(stage).toDouble() >= 0)
+            }
+            for (heap in listOf("javaKiBBefore", "javaKiBAfter", "nativeKiBBefore", "nativeKiBAfter")) {
+                assertTrue("$heap in $run", run.getValue(heap).toLong() > 0)
+            }
+        }
+        assertEquals(runs[0]["checksum"], runs[1]["checksum"])
+        assertEquals(runs[0]["jpegKiB"], runs[1]["jpegKiB"])
     }
 
     @Test fun carriesOnAfterARenderFailsButStillFails() {
@@ -142,7 +190,7 @@ class RenderBenchmarkTest {
      * Reports each render as soon as it is done, so a long benchmark that is cut short isn't lost. Fails
      * at the end if any of them did.
      */
-    private fun benchmark(plan: Plan, report: (String) -> Unit) {
+    private fun benchmark(plan: Plan, measuring: Measure = ::measure, report: (String) -> Unit) {
         var renders = 0
         val failures = mutableListOf<Throwable>()
         for (file in plan.files) for (look in plan.looks) for (grain in plan.grains) {
@@ -158,7 +206,7 @@ class RenderBenchmarkTest {
                     "threads" to plan.threads,
                     "run" to run,
                 )
-                val outcome = runCatching { measure(file, look, grain, plan.threads) }.getOrElse { failure ->
+                val outcome = runCatching { measuring(file, Recipe(look, grain), plan.threads, run) }.getOrElse { failure ->
                     failures += failure
                     listOf("error" to failure)
                 }
@@ -175,18 +223,17 @@ class RenderBenchmarkTest {
     /** Values can't have spaces, as those separate the pairs. */
     private fun Any.asWord() = toString().replace(Regex("\\s+"), "_")
 
-    private fun measure(file: File, look: Look, grain: Boolean, threads: Int): List<Pair<String, Any>> {
+    @Suppress("UNUSED_PARAMETER")
+    private fun measure(file: File, recipe: Recipe, threads: Int, run: Int): List<Pair<String, Any>> {
         val thermalBefore = power.currentThermalStatus
-        val started = SystemClock.elapsedRealtimeNanos()
-        val bitmap = NeutralRenderer.render(file, look, grain, threads = threads)
-        val elapsed = SystemClock.elapsedRealtimeNanos() - started
+        val (bitmap, ms) = timed { NeutralRenderer.render(file, recipe.look, recipe.grain, threads = threads) }
         try {
             val thermalAfter = power.currentThermalStatus
             // What is left with the bitmap in memory, not the peak while it was rendered.
             val memory = Debug.MemoryInfo().also(Debug::getMemoryInfo)
             return listOf(
                 "size" to "${bitmap.width}x${bitmap.height}",
-                "ms" to String.format(Locale.ROOT, "%.1f", elapsed / 1e6),
+                "ms" to ms,
                 "checksum" to bitmap.checksum(),
                 "pssMiB" to memory.totalPss / 1024,
                 "thermalBefore" to thermalBefore,
@@ -195,6 +242,65 @@ class RenderBenchmarkTest {
         } finally {
             bitmap.recycle()
         }
+    }
+
+    /**
+     * Measures the render, then the JPEG with the preview, then the files of the scan with their thumbnail. What the
+     * heaps have gained in the end is what stays in caches, as the scan itself is gone by then.
+     */
+    private fun measureStages(file: File, recipe: Recipe, threads: Int, run: Int): List<Pair<String, Any>> {
+        val thermalBefore = power.currentThermalStatus
+        val (javaBefore, nativeBefore) = heapsKiB()
+        val stages = timeStages(file, recipe, threads)
+        val (javaAfter, nativeAfter) = heapsKiB()
+        return listOf("caches" to if (run == 1) "cold" else "warm") + stages + listOf(
+            "javaKiBBefore" to javaBefore,
+            "javaKiBAfter" to javaAfter,
+            "nativeKiBBefore" to nativeBefore,
+            "nativeKiBAfter" to nativeAfter,
+            "thermalBefore" to thermalBefore,
+            "thermalAfter" to power.currentThermalStatus,
+        )
+    }
+
+    private fun timeStages(file: File, recipe: Recipe, threads: Int): List<Pair<String, Any>> {
+        val (bitmap, renderMs) = timed { NeutralRenderer.render(file, recipe.look, recipe.grain, threads = threads) }
+        val size = "${bitmap.width}x${bitmap.height}"
+        val checksum = bitmap.checksum()
+        val (scan, finishMs) = timed { finishScan(bitmap, recipe) }
+        scan.preview.asAndroidBitmap().recycle()
+        // On the same storage as the scans of the app, so that it takes as long to sync.
+        val scans = folder.newFolder()
+        val (_, writeMs) = try {
+            timed { ScanFiles(scans).write("scan", scan.jpeg) }
+        } finally {
+            scans.deleteRecursively()
+        }
+        return listOf(
+            "size" to size,
+            "renderMs" to renderMs,
+            "checksum" to checksum,
+            "finishMs" to finishMs,
+            "writeMs" to writeMs,
+            "jpegKiB" to scan.jpeg.size / 1024,
+        )
+    }
+
+    /** What is in use of the heap of the app, and of the one of native code, which the engine's caches are on. */
+    private fun heapsKiB(): Pair<Long, Long> {
+        val java = Runtime.getRuntime()
+        java.gc()
+        java.runFinalization()
+        java.gc()
+        return (java.totalMemory() - java.freeMemory()) / 1024 to Debug.getNativeHeapAllocatedSize() / 1024
+    }
+
+    /** What [work] returns, and how many milliseconds it took. */
+    private fun <T> timed(work: () -> T): Pair<T, String> {
+        val started = SystemClock.elapsedRealtimeNanos()
+        val result = work()
+        val elapsed = SystemClock.elapsedRealtimeNanos() - started
+        return result to String.format(Locale.ROOT, "%.1f", elapsed / 1e6)
     }
 
     /** FNV-1a over the pixels as little-endian ARGB. */
@@ -219,12 +325,13 @@ class RenderBenchmarkTest {
         val threads: Int,
     ) {
         companion object {
-            fun of(arguments: Bundle, originals: File) = Plan(
+            /** Never plans fewer than [leastRuns] of each. */
+            fun of(arguments: Bundle, originals: File, leastRuns: Int = 1) = Plan(
                 files = files(originals, arguments.getString("benchFile")),
                 looks = arguments.getString("benchLooks", "Tungsten,Daylight,Super16")
                     .split(',').map { look(it.trim()) },
                 grains = if (arguments.flag("benchGrain", default = true)) listOf(false, true) else listOf(false),
-                runs = runs(arguments.getString("benchRuns", "1")),
+                runs = runs(arguments.getString("benchRuns", "1")).coerceAtLeast(leastRuns),
                 threads = threads(arguments.getString("benchThreads", "${NeutralRenderer.DEFAULT_THREADS}")),
             )
 

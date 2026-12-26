@@ -49,15 +49,17 @@ private fun obstacle(phone: ResourceState, editing: Boolean): Obstacle? = when {
  * Develops the [queue] while the [gate] allows it and no photo is open in the editor. Anything that
  * gets in the way stops the render, and its frame is the first to be developed afterwards.
  *
- * [render] is called on a background thread, for one frame at a time. It should notice soon when it
- * is cancelled, and must not throw a CancellationException otherwise, or the frame starts over.
+ * [render] is called on a background thread, for one frame at a time, with the threads to take for all of it:
+ * fewer on a warm phone, or while [cameraOpen]. It should notice soon when it is cancelled, and must not throw a
+ * CancellationException otherwise, or the frame starts over.
  */
 internal class DevelopmentWorker(
     private val queue: FrameQueue,
     private val gate: ResourceGate,
     private val editorOpen: StateFlow<Boolean>,
+    private val cameraOpen: StateFlow<Boolean>,
     private val storageRetryMillis: Long = 30_000,
-    private val render: suspend (QueueFrame) -> ByteArray,
+    private val render: suspend (QueueFrame, threads: Int) -> ByteArray,
 ) {
     private val published = MutableStateFlow<QueueProblem?>(null)
 
@@ -125,7 +127,9 @@ internal class DevelopmentWorker(
      * [DevelopmentOutcome.OutOfMemory], just like a render that runs into the limit by itself.
      */
     private suspend fun developNext(): DevelopmentOutcome = coroutineScope {
-        val development = async { queue.developNext(render) }
+        val development = async {
+            queue.developNext { frame -> render(frame, gate.state.value.queueThreads(cameraOpen.value)) }
+        }
         val watch = async { awaitObstacle() }
         val obstacle = select<Obstacle?> {
             development.onJoin { null } // First, as it wins if both are ready.

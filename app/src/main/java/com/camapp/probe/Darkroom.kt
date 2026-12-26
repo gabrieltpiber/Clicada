@@ -41,8 +41,8 @@ internal fun Darkroom(model: DarkroomModel, close: () -> Unit) {
     val frame = model.frame
     // Not an effect's onDispose, because rotation would run that too.
     val leave = {
+        close() // First, so that the queue knows of the camera before leaving lets it carry on.
         model.leaveRoll()
-        close()
     }
     BackHandler { if (frame == null) leave() else model.closeFrame() }
     if (frame == null) Roll(model, scroll, leave) else OpenFrame(model, frame)

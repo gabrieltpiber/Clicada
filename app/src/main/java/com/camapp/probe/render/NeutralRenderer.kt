@@ -2,13 +2,7 @@ package com.camapp.probe.render
 
 import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
-import android.system.ErrnoException
-import android.system.Os
-import android.system.OsConstants
 import java.io.File
-import java.io.IOException
-import java.nio.ByteBuffer
-import java.security.MessageDigest
 import java.util.function.LongConsumer
 
 /**
@@ -38,7 +32,7 @@ internal object NeutralRenderer {
     /** The least pixels on the long side of a photo with grain. */
     const val MIN_GRAIN_SIDE = 1000
 
-    private const val SEED_CHUNK_BYTES = 1 shl 20
+    private val seeds = CrystalSeeds()
 
     init {
         System.loadLibrary("camapp_engine_android")
@@ -68,7 +62,7 @@ internal object NeutralRenderer {
      * Calls [checkActive] on this thread, at least once for each band and more often on film. After each
      * band it calls [onProgress] on this thread too, with how many are done and how many there are in
      * all. The last call has done equal to total. The first can take a while with [grain], as the file is
-     * read for its seed before. Either can throw to abandon the render.
+     * read for its seed before, unless [CrystalSeeds] still has that. Either can throw to abandon the render.
      */
     fun render(
         file: File,
@@ -119,7 +113,7 @@ internal object NeutralRenderer {
             val part = region ?: scan
             // Nor does a region outside the photo need a seed, or a bitmap that could be of any size.
             part.requireFits(scan.width, scan.height)
-            val seed = if (hasCrystals) dng.crystalSeed(checkActive) else 0L
+            val seed = if (hasCrystals) seeds.of(dng, checkActive) else 0L
             val bitmap = Bitmap.createBitmap(part.width, part.height, Bitmap.Config.ARGB_8888)
             try {
                 with(adjustments) {
@@ -141,28 +135,6 @@ internal object NeutralRenderer {
 
     private fun ParcelFileDescriptor.measure(look: Look, adjustments: Adjustments, grain: Boolean): Long =
         with(adjustments) { measure(fd, look.id, stops, kelvin, glow, lift, grain) }
-
-    /** The start of the file's SHA-256, so a negative keeps its crystals wherever it is copied to. */
-    private fun ParcelFileDescriptor.crystalSeed(checkActive: () -> Unit): Long {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val chunk = ByteArray(SEED_CHUNK_BYTES)
-        var offset = 0L
-        while (true) {
-            checkActive()
-            val length = try {
-                // Not read(), as the engine moves the file's position.
-                Os.pread(fileDescriptor, chunk, 0, chunk.size, offset)
-            } catch (failure: ErrnoException) {
-                // A signal got in the way, so nothing was read. The render may have been abandoned meanwhile.
-                if (failure.errno == OsConstants.EINTR) continue
-                throw IOException(failure.message, failure)
-            }
-            if (length == 0) break
-            digest.update(chunk, 0, length)
-            offset += length
-        }
-        return ByteBuffer.wrap(digest.digest()).long
-    }
 
     /** The halves of a long in which the engine passes two numbers at once. */
     private val Long.high get() = (this ushr 32).toInt()

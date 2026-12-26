@@ -13,7 +13,6 @@ import com.camapp.probe.queue.FrameQueue
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.Look
-import com.camapp.probe.render.NeutralRenderer
 import com.camapp.probe.resources.AndroidPhone
 import com.camapp.probe.resources.Phone
 import com.camapp.probe.resources.ResourceState
@@ -55,7 +54,8 @@ private class Opening(val negative: Negative, val recipe: Recipe, val scan: Scan
  * is still there, so that opening a photo never makes anyone wait for grain.
  *
  * The [queue] develops the roll while no photo is open and the [phone] allows it. [render] turns an
- * original into a JPEG on a background thread, see [renderJpeg]. [openExport] opens the file that an
+ * original into a JPEG on a background thread, see [renderJpeg]. [renderOpen] does the same for the open photo
+ * and previews it, see [renderScan]. [openExport] opens the file that an
  * original is copied to, and must empty it. Closing that has to fail if it is known that the copy didn't get
  * there. [publish] adds a JPEG to Gallery under the name it is given, unless the same file is there.
  * [cleanPending] removes what a crash during that left behind, and is called once on a background thread. [renderPart] is like [render], but makes the pixels of a part of
@@ -68,7 +68,8 @@ internal class DarkroomModel(
     private val saved: SavedStateHandle,
     queue: FrameQueue,
     phone: Phone = AndroidPhone(app),
-    render: RenderScan = ::renderJpeg,
+    render: RenderJpeg = ::renderJpeg,
+    renderOpen: RenderScan = ::renderScan,
     private val openExport: (Uri) -> OutputStream? = app.contentResolver::openToReplace,
     private val publish: (String, ByteArray) -> PublishResult = app.contentResolver::publishJpeg,
     cleanPending: () -> Unit = { app.contentResolver.cleanPendingJpegs(app.packageName) },
@@ -148,10 +149,8 @@ internal class DarkroomModel(
         intake,
         phone,
         viewModelScope,
-        render = { file, recipe, onProgress ->
-            withContext(renders) {
-                render(file, recipe, { ensureActive() }, NeutralRenderer.DEFAULT_THREADS, onProgress)
-            }
+        render = { file, recipe, threads, onProgress ->
+            withContext(renders) { render(file, recipe, { ensureActive() }, threads, onProgress) }
         },
         onTrouble = { tasks.reportTrouble(it) },
     )
@@ -162,7 +161,7 @@ internal class DarkroomModel(
     val inspector = GrainInspector(saved, viewModelScope, renderer, renderPart) { frame }
 
     private val tools = EditorTools(
-        viewModelScope, desk, tasks, requests, inspector, renderer, render, isPublished, keepOpen = ::keepOpen,
+        viewModelScope, desk, tasks, requests, inspector, renderer, renderOpen, isPublished, keepOpen = ::keepOpen,
     )
 
     /** The roll, newest first, or null until it has been read. */
@@ -210,7 +209,13 @@ internal class DarkroomModel(
         if (!hidden && newPhotoLookProblem != null) newPhotoLook?.let { chooseNewPhotoLook(it) }
     }
 
-    fun onMemoryPressure() = desk.checkResources()
+    /** Whether the camera is running or about to, which the queue then leaves some cores for. */
+    fun setCameraOpen(open: Boolean) = desk.setCameraOpen(open)
+
+    fun onMemoryPressure() {
+        session?.trimMemory()
+        desk.checkResources()
+    }
 
     fun pauseQueue() {
         tasks.clearTrouble()

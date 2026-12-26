@@ -11,14 +11,20 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 
-/** What an open photo develops on: the fast cores of the Galaxy S23, where grain was measured. */
-internal const val EDITOR_THREADS = 5
+/** What a photo develops on while the phone is cool: the fast cores of the Galaxy S23, where grain was measured. */
+internal const val COOL_THREADS = 5
 
-/** What it develops on once the phone is warm, which is also all that the queue ever takes. */
+/** What it develops on once the phone is warm. */
 internal const val WARM_THREADS = NeutralRenderer.DEFAULT_THREADS
 
 /** Long enough to let the cores idle, and too short to be noticed when a render is stopped. */
 private const val REST_MILLIS = 25L
+
+/** How many threads a render should begin with. Whether it may begin at all is another matter. */
+internal val ResourceState.renderThreads: Int get() = if (heat == Heat.Normal) COOL_THREADS else WARM_THREADS
+
+/** The same for the queue, which also leaves cores for the camera while that is open. */
+internal fun ResourceState.queueThreads(cameraOpen: Boolean): Int = if (cameraOpen) WARM_THREADS else renderThreads
 
 /** The phone has to cool before it develops anything else. */
 internal class TooWarmException : Exception("The phone is too warm.") {
@@ -43,12 +49,12 @@ internal data class RenderProgressState(val done: Int, val total: Int) {
  */
 internal class EditorPace(
     private val phone: StateFlow<ResourceState>,
-    val ensureActive: () -> Unit,
+    private val ensureActive: () -> Unit,
     private val report: (done: Int, total: Int) -> Unit = { _, _ -> },
     private val sleep: (Long) -> Unit = Thread::sleep,
 ) {
     /** Stays the same for the whole render. */
-    val threads = if (phone.value.shouldYield) WARM_THREADS else EDITOR_THREADS
+    val threads = phone.value.renderThreads
 
     init {
         checkActive()
