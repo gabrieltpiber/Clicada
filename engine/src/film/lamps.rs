@@ -9,7 +9,9 @@
 //! alone in the dark, or an evenly lit area, never gets darker by getting stronger. A lamp does lose
 //! what it was given once more than a little of its surroundings blows out as well.
 
-use super::rows::{Ring, mirror};
+use std::ops::Range;
+
+use super::rows::{BATCH, Ring, mirror};
 use crate::error::{Result, zeroed};
 
 /// Half the side of the square that counts as a pixel's surroundings, in micrometres of film.
@@ -50,7 +52,9 @@ impl Lamps {
     /// `pitch` is the micrometres of film a pixel covers.
     pub fn new(width: usize, height: usize, pitch: f64) -> Result<Self> {
         let reach = Self::reach(pitch);
-        let missing = Ring::new(width, height.min(2 * reach + 2))?;
+        // The row to light next takes those around it and the one that leaves them, and it can have
+        // waited for the first of a whole batch.
+        let missing = Ring::new(width, height.min(2 * reach + 1 + BATCH))?;
         Ok(Self { width, height, reach, missing, columns: zeroed(width)?, centre: None })
     }
 
@@ -59,10 +63,10 @@ impl Lamps {
         (SURROUNDINGS / pitch) as usize
     }
 
-    /// Room for how surely light is missing from each pixel of row `y`, from 0 to 1. Rows are marked
-    /// in order.
-    pub fn mark(&mut self, y: usize) -> &mut [f32] {
-        self.missing.put(y as isize)
+    /// Room for how surely light is missing from each pixel of `rows`, from 0 to 1. Rows are marked in
+    /// order, up to a [`BATCH`] at a time, and only once the next one to light needs the first of them.
+    pub fn mark(&mut self, rows: Range<usize>) -> impl Iterator<Item = &mut [f32]> {
+        self.missing.put_run(rows.start as isize..rows.end as isize)
     }
 
     /// Adds the light missing from row `y`, whose layers follow each other in `layers`. Calls
@@ -136,6 +140,10 @@ mod tests {
     use super::*;
     use crate::dng::{BLUE, black_body_xyz};
 
+    fn mark(lamps: &mut Lamps, y: usize) -> &mut [f32] {
+        lamps.mark(y..y + 1).next().unwrap()
+    }
+
     /// The layers under a light that covers a single pixel or the whole frame, once the light of
     /// lamps is added.
     fn lit(exposure: &LayerExposure, light: [f32; 3], small: bool) -> [f32; 3] {
@@ -145,7 +153,7 @@ mod tests {
             array::from_fn::<_, WIDTH, _>(|x| if small && x != 30 { 0.0 } else { channel }).to_vec()
         });
         let mut layers = [0.0; 3 * WIDTH];
-        exposure.row(&colors, &mut layers, lamps.mark(0));
+        exposure.row(&colors, &mut layers, mark(&mut lamps, 0));
         lamps.light(0, &mut layers, |_, _| ());
         limit_purity(&mut layers);
         [0, 1, 2].map(|layer| layers[layer * WIDTH + 30])
@@ -230,7 +238,7 @@ mod tests {
         let mut gains = Vec::new();
         for y in first..height {
             while marked < height.min(y + 6) {
-                let row = lamps.mark(marked);
+                let row = mark(&mut lamps, marked);
                 row.iter_mut().enumerate().for_each(|(x, on)| *on = f32::from(blown(x, marked)));
                 marked += 1;
             }
@@ -265,15 +273,16 @@ mod tests {
     fn keeps_the_colour_of_a_lamp() {
         let lit = |missing: f32, light: [f32; 3]| {
             let mut lamps = Lamps::new(1, 1, 1000.0).unwrap();
-            lamps.mark(0)[0] = missing;
+            mark(&mut lamps, 0)[0] = missing;
             let mut layers = light;
             // Nothing around it counts, so the lamp fills its surroundings.
             lamps.light(0, &mut layers, |_, _| ());
             assert_eq!(layers, light);
 
             let mut lamps = Lamps::new(61, 1, 25.0).unwrap();
-            lamps.mark(0).fill(0.0);
-            lamps.mark(0)[30] = missing;
+            let marked = mark(&mut lamps, 0);
+            marked.fill(0.0);
+            marked[30] = missing;
             let mut layers: Vec<_> = light.iter().flat_map(|&light| [light; 61]).collect();
             let mut gain = 0.0;
             lamps.light(0, &mut layers, |_, given| gain = given);

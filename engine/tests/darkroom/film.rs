@@ -1,9 +1,9 @@
 //! Develops whole negatives on film.
 
 use std::cell::Cell;
-use std::{panic, result};
+use std::{io, panic, result};
 
-use camapp_engine::dng::Area;
+use camapp_engine::dng::{Area, Source};
 use camapp_engine::film::{Average, CLEAR, Cut, Develop, Film, LampRecord, Latent, Look, Print};
 use camapp_engine::grain::Developer;
 use camapp_engine::neutral::Neutral;
@@ -475,6 +475,59 @@ fn stops_when_told_to_and_starts_over() {
         let (stopped, checked, placed) = checks_until(most);
         assert!(stopped && checked == most + 1, "went on for {checked} checks after {most}");
         assert!(bands.starts_with(&placed) && placed.iter().all(|&at| at <= most), "{placed:?}");
+    }
+}
+
+/// A file on a card that is pulled out after so many reads. One thread does all the reading, so it
+/// need not be safe to share.
+struct Pulled<'a> {
+    file: &'a [u8],
+    reads: &'a Cell<usize>,
+}
+
+impl Source for Pulled<'_> {
+    fn length(&self) -> io::Result<u64> {
+        self.file.length()
+    }
+
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        let left = self.reads.get().checked_sub(1).ok_or(io::ErrorKind::NotConnected)?;
+        self.reads.set(left);
+        self.file.read_at(offset, buffer)
+    }
+}
+
+#[test]
+fn gives_up_when_the_file_fails_and_starts_over() {
+    let file = negative((60, 200), TUNGSTEN_LIGHT).encode(noise);
+    let print = Print::new(&N500T).unwrap();
+    let mut average = Average::new(&N500T).unwrap();
+    let expected = self::print(Film::open(&file[..], 0.0).unwrap());
+
+    let reads = Cell::new(usize::MAX);
+    let mut film = Film::open(Pulled { file: &file, reads: &reads }, 0.0).unwrap();
+    let cut = Cut { area: film.frame(), band_rows: 32, threads: 3 };
+    for (allowed, whole) in [(0, false), (1, false), (70, false), (199, false), (200, true)] {
+        reads.set(allowed);
+        let mut pixels = Vec::new();
+        let developed = film.develop(
+            &cut,
+            &mut average,
+            &print,
+            || Tried::Ok(()),
+            |band| {
+                pixels.extend_from_slice(band.pixels);
+                Ok(())
+            },
+        );
+        match developed {
+            Ok(_) => assert!(whole && pixels == expected.pixels),
+            Err(Error::Io(error)) => {
+                assert!(!whole && error.kind() == io::ErrorKind::NotConnected);
+                assert!(expected.pixels.starts_with(&pixels) && pixels.len() < 60 * 200);
+            }
+            Err(error) => panic!("unexpected {error:?}"),
+        }
     }
 }
 

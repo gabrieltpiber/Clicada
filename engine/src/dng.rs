@@ -2,6 +2,7 @@
 
 mod color;
 mod gain_map;
+mod samples;
 mod strips;
 mod tiff;
 
@@ -10,7 +11,7 @@ use std::iter;
 use crate::error::{Result, ensure, refuse, zeroed};
 use color::ShotCalibration;
 pub(crate) use color::{CameraColor, black_body_xyz};
-use gain_map::GainMap;
+pub(crate) use samples::Samples;
 use strips::{SAMPLE_BYTES, Strips};
 pub use tiff::Source;
 use tiff::{Directory, Tag, Tiff};
@@ -71,11 +72,10 @@ pub struct Dng<S> {
     calibration: ShotCalibration,
     tiff: Tiff<S>,
     strips: Strips,
-    /// The black level of each site in a 2 x 2 cell, row by row.
-    black: [f32; 4],
-    scale: f32,
-    gain_maps: Vec<GainMap>,
+    samples: Samples,
+    /// Working memory of [`read_row`](Self::read_row).
     stored_row: Vec<u8>,
+    scratch: Vec<f32>,
 }
 
 impl<S: Source> Dng<S> {
@@ -105,7 +105,12 @@ impl<S: Source> Dng<S> {
         let highest_black = black.iter().copied().fold(f32::MIN, f32::max);
         let white = mosaic.whole_or(Tag::WhiteLevel, 0xffff)? as f32;
         ensure!(white > highest_black, "{} isn't above {}.", Tag::WhiteLevel, Tag::BlackLevel);
-        let gain_maps = mosaic.gain_maps(width, height)?;
+        let samples = Samples {
+            order: tiff.order,
+            black,
+            scale: 1.0 / (white - highest_black),
+            gain_maps: mosaic.gain_maps(width, height)?,
+        };
         let crop = mosaic.default_crop(width, height)?;
 
         let orientation = shot.whole_or(Tag::Orientation, 1)?;
@@ -123,10 +128,9 @@ impl<S: Source> Dng<S> {
             baseline_exposure: shot.baseline_exposure()?,
             calibration,
             strips,
-            black,
-            scale: 1.0 / (white - highest_black),
-            gain_maps,
             stored_row: zeroed(width * SAMPLE_BYTES)?,
+            scratch: samples.scratch()?,
+            samples,
             tiff,
         })
     }
@@ -147,17 +151,24 @@ impl<S: Source> Dng<S> {
     pub fn read_row(&mut self, y: usize, row: &mut [f32]) -> Result<()> {
         assert!(y < self.height && row.len() == self.width, "row {y} doesn't match the area");
         self.tiff.source.read_at(self.strips.position(y), &mut self.stored_row)?;
-        let order = self.tiff.order;
-        let black = &self.black[(y & 1) * 2..][..2];
-        let (samples, _) = self.stored_row.as_chunks::<SAMPLE_BYTES>();
-        for (x, (light, sample)) in row.iter_mut().zip(samples).enumerate() {
-            let sample = f32::from(order.u16(sample));
-            *light = ((sample - black[x & 1]) * self.scale).min(1.0);
-        }
-        for map in &mut self.gain_maps {
-            map.apply(y, row);
-        }
+        self.samples.light(y, &self.stored_row, &mut self.scratch, row);
         Ok(())
+    }
+
+    /// Bytes in a stored row of the active area.
+    pub(crate) fn stored_width(&self) -> usize {
+        self.width * SAMPLE_BYTES
+    }
+
+    /// Fills `stored` with the bytes of row `y`, for [`samples`](Self::samples) to turn into light on
+    /// any thread.
+    pub(crate) fn read_stored(&self, y: usize, stored: &mut [u8]) -> Result<()> {
+        assert!(y < self.height && stored.len() == self.stored_width(), "no room for row {y}");
+        Ok(self.tiff.source.read_at(self.strips.position(y), stored)?)
+    }
+
+    pub(crate) fn samples(&self) -> &Samples {
+        &self.samples
     }
 }
 

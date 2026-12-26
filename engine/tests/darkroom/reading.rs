@@ -1,6 +1,9 @@
 //! Reads the light and the metadata of negatives whose every sample is known.
 
-use camapp_engine::dng::{Area, Dng};
+use std::fs::{self, File};
+use std::path::Path;
+
+use camapp_engine::dng::{Area, Dng, Source};
 
 use crate::file::*;
 
@@ -41,6 +44,31 @@ fn reads_the_shot_metadata() {
     let matrix =
         [0.436139, 0.385289, 0.142772, 0.221896, 0.717498, 0.060606, -0.014153, 0.100080, 0.738973];
     assert_row(&dng.forward_matrix, &matrix);
+}
+
+/// Every photo comes from a file, and nearly every other test from memory.
+#[test]
+fn reads_files_from_any_position() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("positions.dng");
+    let bytes = TestDng::new().encode(|x, y| (y * 8 + x) as u16);
+    fs::write(&path, &bytes).unwrap();
+    let file = File::open(&path).unwrap();
+    // On Android, others can read the file they share with the engine.
+    #[cfg(unix)]
+    let position = || std::io::Seek::stream_position(&mut &file).unwrap();
+    #[cfg(unix)]
+    let before = position();
+    assert_eq!((&file).length().unwrap(), bytes.len() as u64);
+    for at in [bytes.len() - 7, 0, 90] {
+        let mut read = [0; 7];
+        (&file).read_at(at as u64, &mut read).unwrap();
+        assert_eq!(read, bytes[at..at + 7]);
+    }
+    let past_the_end = (&file).read_at(bytes.len() as u64 - 6, &mut [0; 7]);
+    assert_eq!(past_the_end.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+    #[cfg(unix)]
+    assert_eq!(position(), before);
+    fs::remove_file(&path).unwrap();
 }
 
 #[test]

@@ -4,6 +4,10 @@ use std::ops::Range;
 
 use crate::error::{Result, zeroed};
 
+/// The most rows to read and expose at a time, however many are developed at once. In between, whoever
+/// waits for the picture can call it off.
+pub const BATCH: usize = 64;
+
 /// Reflects a position that has left a side of `size` pixels back inside, repeating the edge pixel.
 pub fn mirror(at: isize, size: usize) -> usize {
     let size = size as isize;
@@ -46,6 +50,22 @@ impl<T: Clone + Default> Ring<T> {
         let slot = self.slot(row);
         self.held[slot] = Some(row);
         &mut self.data[slot * self.width..][..self.width]
+    }
+
+    /// [Room](Self::put) for each of a run of rows, in their order.
+    ///
+    /// # Panics
+    ///
+    /// If the last of them would take the place of the first.
+    pub fn put_run(&mut self, rows: Range<isize>) -> impl Iterator<Item = &mut [T]> {
+        assert!(rows.len() <= self.held.len(), "no room for rows {rows:?} at once");
+        let first = self.slot(rows.start);
+        for row in rows.clone() {
+            let slot = self.slot(row);
+            self.held[slot] = Some(row);
+        }
+        let (wrapped, next) = self.data.split_at_mut(first * self.width);
+        next.chunks_mut(self.width).chain(wrapped.chunks_mut(self.width)).take(rows.len())
     }
 
     /// # Panics
@@ -126,6 +146,16 @@ mod tests {
         assert_eq!(fill(4..8), (6, vec![4, 5, 6, 7]));
         assert_eq!(fill(5..8), (8, vec![5, 6, 7]));
         assert_eq!(fill(20..22), (20, vec![20, 21]));
+    }
+
+    #[test]
+    fn makes_room_for_a_run_that_wraps_around() {
+        let mut ring = Ring::new(2, 5).unwrap();
+        for rows in [-2..1, 1..6, 6..6, 6..10] {
+            ring.put_run(rows.clone()).zip(rows).for_each(|(room, row)| room.fill(row));
+        }
+        assert!(!ring.holds(4));
+        assert!((5..10).all(|row| ring.get(row) == [row; 2]));
     }
 
     #[test]
