@@ -57,12 +57,16 @@ internal object NeutralRenderer {
      * the adjustments.
      *
      * Film develops on so many [threads], from 1 to [MAX_THREADS] and with this one among them. Their
-     * number changes no pixel. [Look.Neutral] only ever takes this one.
+     * number changes no pixel. [Look.Neutral] only ever takes this one. With [gpu], crystals develop on the
+     * GPU if [grainsOnGpu] and no other render has it. That is much faster and changes no pixel either.
      *
      * Calls [checkActive] on this thread, at least once for each band and more often on film. After each
      * band it calls [onProgress] on this thread too, with how many are done and how many there are in
      * all. The last call has done equal to total. The first can take a while with [grain], as the file is
-     * read for its seed before, unless [CrystalSeeds] still has that. Either can throw to abandon the render.
+     * read for its seed before, unless [CrystalSeeds] still has that. Should the GPU fail, the bands start over
+     * without it. Either can throw to abandon the render.
+     *
+     * In the end it calls [onDeveloped] with whether the crystals came from the GPU. That is false if there are none.
      */
     fun render(
         file: File,
@@ -70,17 +74,20 @@ internal object NeutralRenderer {
         grain: Boolean = false,
         adjustments: Adjustments = Adjustments(),
         threads: Int = DEFAULT_THREADS,
+        gpu: Boolean = true,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        onDeveloped: (onGpu: Boolean) -> Unit = {},
         checkActive: () -> Unit = {},
-    ): Bitmap = develop(file, look, grain, adjustments, region = null, threads, onProgress, checkActive)
+    ): Bitmap =
+        develop(file, look, grain, adjustments, region = null, threads, gpu, onProgress, onDeveloped, checkActive)
 
     /**
      * Renders no more than a [region] of the upright scan that [render] makes of the same file, with
      * the same pixels and the same crystals. The bitmap is as large as the region. Fails with an
      * IllegalArgumentException if the region leaves the scan.
      *
-     * Takes [threads] and calls [onProgress] and [checkActive] like [render]. The bands are those of the
-     * region.
+     * Takes [threads] and [gpu], and calls [onProgress], [onDeveloped] and [checkActive] like [render]. The bands are
+     * those of the region.
      */
     fun renderRegion(
         file: File,
@@ -89,9 +96,11 @@ internal object NeutralRenderer {
         adjustments: Adjustments = Adjustments(),
         region: Region,
         threads: Int = DEFAULT_THREADS,
+        gpu: Boolean = true,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        onDeveloped: (onGpu: Boolean) -> Unit = {},
         checkActive: () -> Unit = {},
-    ): Bitmap = develop(file, look, grain, adjustments, region, threads, onProgress, checkActive)
+    ): Bitmap = develop(file, look, grain, adjustments, region, threads, gpu, onProgress, onDeveloped, checkActive)
 
     /** Develops the whole scan if there is no [region]. */
     private fun develop(
@@ -101,7 +110,9 @@ internal object NeutralRenderer {
         adjustments: Adjustments,
         region: Region?,
         threads: Int,
+        gpu: Boolean,
         onProgress: (done: Int, total: Int) -> Unit,
+        onDeveloped: (onGpu: Boolean) -> Unit,
         checkActive: () -> Unit,
     ): Bitmap {
         require(threads in 1..MAX_THREADS) { "A photo develops on 1 to $MAX_THREADS threads, not $threads." }
@@ -116,13 +127,14 @@ internal object NeutralRenderer {
             val seed = if (hasCrystals) seeds.of(dng, checkActive) else 0L
             val bitmap = Bitmap.createBitmap(part.width, part.height, Bitmap.Config.ARGB_8888)
             try {
-                with(adjustments) {
+                val onGpu = with(adjustments) {
                     developRegion(
                         dng.fd, bitmap, look.id, stops, kelvin, glow, lift, hasCrystals, seed,
-                        part.left, part.top, part.width, part.height, threads, checkActive,
+                        part.left, part.top, part.width, part.height, threads, gpu, checkActive,
                         progress = { onProgress(it.high, it.low) },
                     )
                 }
+                onDeveloped(onGpu)
             } catch (failure: Throwable) {
                 bitmap.recycle()
                 throw failure
@@ -147,6 +159,12 @@ internal object NeutralRenderer {
     external fun maxThreads(): Int
 
     /**
+     * Whether crystals can develop on the GPU. That takes one on which this was measured to be faster, and it
+     * can't have failed since the app started. Slow the first time, so don't call it on the main thread.
+     */
+    external fun grainsOnGpu(): Boolean
+
+    /**
      * The engine's own [Look.kelvin] for a [Look.id], or 0 if that isn't film. Fails with an
      * IllegalStateException if it knows no such look.
      */
@@ -169,7 +187,8 @@ internal object NeutralRenderer {
     /**
      * Fills [bitmap], which has the size of the region from [left] to [height]. [seed] places the
      * crystals, and only matters with [grain]. Calls back on this thread only. [progress] gets how many
-     * bands are done in the high half, and how many there are in the low one.
+     * bands are done in the high half, and how many there are in the low one. Returns whether the crystals came
+     * from the GPU.
      */
     private external fun developRegion(
         dng: Int,
@@ -186,7 +205,8 @@ internal object NeutralRenderer {
         width: Int,
         height: Int,
         threads: Int,
+        gpu: Boolean,
         checkActive: Runnable,
         progress: LongConsumer,
-    )
+    ): Boolean
 }

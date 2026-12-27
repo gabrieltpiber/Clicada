@@ -38,6 +38,11 @@ impl Scale {
         Self(((phases << 32) / (u64::from(FILM_LENGTH) * UNITS_PER_UM as u64)) as u32)
     }
 
+    /// Phases per film unit, with 32 fractional bits.
+    pub fn fixed(self) -> u32 {
+        self.0
+    }
+
     pub fn phases_per_unit(self) -> f64 {
         f64::from(self.0) / 4_294_967_296.0
     }

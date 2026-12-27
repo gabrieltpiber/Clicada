@@ -8,7 +8,7 @@ use crate::grain::{self, Developer, Region};
 
 impl Develop for Developer<'_> {
     fn margin(&self, frame: Area) -> usize {
-        assert_eq!(region(frame), self.frame(), "the crystals belong to another frame");
+        assert_eq!(Region::from(frame), self.frame(), "the crystals belong to another frame");
         self.reach() as usize
     }
 
@@ -20,16 +20,27 @@ impl Develop for Developer<'_> {
         sums: [&mut [u32]; 3],
         check_active: impl FnMut() -> result::Result<(), E>,
     ) -> result::Result<(), E> {
-        let held = region(latent.area);
-        let latents = latent.codes.map(|codes| grain::Latent::new(held, codes, latent.area.width));
-        self.develop_layers(latents, region(area), sums, check_active)
+        self.develop_layers(latent.layers(), area.into(), sums, check_active)
     }
 }
 
-fn region(Area { left, top, width, height }: Area) -> Region {
-    let [x, y, width, height] = [left, top, width, height]
-        .map(|side| u32::try_from(side).expect("a frame has at most 8192 pixels a side"));
-    Region { x, y, width, height }
+impl<'a> Latent<'a> {
+    /// The red, green and blue layer, as the grain kernel takes them.
+    pub fn layers(&self) -> [grain::Latent<'a>; 3] {
+        let held = Region::from(self.area);
+        self.codes.map(|codes| grain::Latent::new(held, codes, self.area.width))
+    }
+}
+
+/// # Panics
+///
+/// If the area reaches further than any frame, which has at most 8192 pixels a side.
+impl From<Area> for Region {
+    fn from(Area { left, top, width, height }: Area) -> Self {
+        let [x, y, width, height] = [left, top, width, height]
+            .map(|side| u32::try_from(side).expect("a frame has at most 8192 pixels a side"));
+        Self { x, y, width, height }
+    }
 }
 
 #[cfg(test)]
