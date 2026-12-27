@@ -1,0 +1,516 @@
+#version 450
+// The first of two passes of the crystal grain kernel: the same integers as `grain/block.rs`, in
+// 32-bit arithmetic.
+//
+// One workgroup develops 2 x 2 crystal cells of one slab of one layer. Nobody else draws those
+// crystals, and their dye goes straight to `slab_bits` for `scan.comp` to stack.
+// - `slab_bits` must be zero before this pass. It has one bit for each sample, in words of 8 x 4
+//   samples, so that a small cloud touches few of them. The words of a slab lie row by row.
+// - An entry is one cell of one band. Each invocation counts the crystals of one entry, and then
+//   all of them share the pairs of crystals evenly, however those are spread over the entries.
+// - MODE_DIRECT, for small clouds: each invocation stamps the crystals it develops right away.
+// - MODE_QUEUED, for clouds of any size: crystals that develop wait in a queue. The invocations
+//   share the words that those clouds may touch just as evenly, so a few large clouds keep all of
+//   them busy.
+// - The two are compiled apart, because both together overflow the instruction cache on Adreno.
+//   They leave the same dye. `Packed::slabs` picks one for each class.
+// - There are as many invocations as a subgroup has on Adreno, so none waits for another subgroup.
+//
+// `grain/gpu.rs` writes both inputs. The constants here must match the ones there.
+
+#if defined(MODE_DIRECT) && defined(MODE_QUEUED)
+#error Define only one of MODE_DIRECT and MODE_QUEUED
+#elif !defined(MODE_DIRECT) && !defined(MODE_QUEUED)
+#define MODE_QUEUED
+#endif
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly restrict buffer Tables { uint tables[]; };
+layout(std430, set = 0, binding = 1) readonly restrict buffer Input { uint given[]; };
+layout(std430, set = 0, binding = 2) writeonly restrict buffer Output { uint sums[]; };
+layout(std430, set = 0, binding = 3) restrict buffer SlabBits { uint slab_bits[]; };
+
+// A dispatch develops the slabs from `slab_base` on, one for each workgroup along z. `scan.comp`
+// shares the layout and reads only the layer.
+layout(push_constant) uniform Push { uint layer; uint slab_base; } pc;
+
+// One for each invocation: 4 cells, two to a row, in 16 bands.
+const uint ENTRIES = 64;
+// The most pixels that two neighbouring cells touch along an axis.
+const uint LIMIT_SIDE = 16;
+#ifdef MODE_QUEUED
+// Room for the crystals of one more pair for each invocation when almost ENTRIES already wait.
+const uint QUEUE = 3 * ENTRIES;
+#endif
+
+// Words of `tables`.
+const uint AT_SCALE = 0;
+const uint AT_KEY = 1;
+const uint AT_MARGIN = 3;
+const uint AT_CLASSES = 8;
+const uint CLASS_WORDS = 32;
+
+// Words of `given`.
+const uint AT_SIZE = 0;
+const uint AT_CODES = 2;
+const uint AT_CELLS = 8;
+
+const uint M0 = 0xD2511F53u;
+const uint M1 = 0xCD9E8D57u;
+const uint W0 = 0x9E3779B9u;
+const uint W1 = 0xBB67AE85u;
+
+// How far the exposure develops crystals at each pixel that the cells touch, from `window` on.
+shared uint limits[LIMIT_SIDE * LIMIT_SIDE];
+// The highest limit in each cell, or 0 for one past the last cell.
+shared uint highest[4];
+// Crystals in each entry, and pairs of crystals in it and all before it.
+shared uint counts[ENTRIES];
+shared uint prefix[ENTRIES];
+#ifdef MODE_QUEUED
+// Crystals that developed and have left no dye yet: phases right of the window's corner in the low
+// half and down from it in the high half.
+shared uint queue[QUEUE];
+shared uint queued;
+#endif
+
+// Uniform in the workgroup. A pair of low and high halves is a phase with 32 fractional bits.
+uint scale, scale_low, scale_high;
+uvec2 key;
+uint class_at; // Where the class starts in `tables`.
+uvec2 first_cell;
+uvec2 left, top; // The near edges of the first cell.
+uvec2 window; // The pixel at the first cell's corner.
+uvec2 blocks; // Words of dye in a slab, across and down.
+uint slab_at; // Where the slab starts in `slab_bits`.
+
+// The near edge of the cell `cells` after the one that starts at `first`: all 64 bits of
+// first + ((cells * scale) << 16).
+uvec2 cell_edge(uvec2 first, uint cells) {
+    uint hi, lo;
+    umulExtended(cells, scale, hi, lo);
+    uint low = first.x + (lo << 16);
+    return uvec2(low, first.y + ((hi << 16) | (lo >> 16)) + uint(low < first.x));
+}
+
+// The phase of a crystal `units` (16 bits) into a cell.
+uint place(uvec2 edge, uint units) {
+    uint a = units * scale_low;
+    uint b = units * scale_high + (a >> 16);
+    uint low = edge.x + ((b << 16) | (a & 0xFFFFu));
+    return edge.y + (b >> 16) + uint(low < edge.x);
+}
+
+uint band_floor(uint band) {
+    return (band * band) << 24;
+}
+
+// Philox4x32-10, the part before the pair of crystals comes in. The first three rounds share it.
+struct Stream {
+    uint pair_mask, low1, second0, second2, second1;
+};
+
+Stream start_stream(uint x, uint y, uint identity) {
+    uint hi0, lo0, hi1, lo1;
+    umulExtended(x, M0, hi0, lo0);
+    umulExtended(identity, M1, hi1, lo1);
+    Stream stream;
+    stream.pair_mask = hi0 ^ key.y;
+    stream.low1 = lo1 ^ (key.x + W0);
+    uint first = hi1 ^ y ^ key.x;
+    uint hi2, lo2;
+    umulExtended(first, M0, hi2, lo2);
+    uint second = hi2 ^ lo0 ^ (key.y + W1);
+    uint hi3, lo3;
+    umulExtended(second, M1, hi3, lo3);
+    stream.second0 = hi3 ^ (key.x + 2 * W0);
+    stream.second1 = lo3;
+    stream.second2 = lo2 ^ (key.y + 2 * W1);
+    return stream;
+}
+
+uvec4 draw(Stream stream, uint pair) {
+    uint hi, lo;
+    // Round 2, only the half that depends on the pair.
+    umulExtended(stream.pair_mask ^ pair, M1, hi, lo);
+    uint a = hi ^ stream.low1;
+    // Round 3.
+    uvec4 w;
+    w.x = stream.second0 ^ lo;
+    w.y = stream.second1;
+    umulExtended(a, M0, hi, lo);
+    w.z = hi ^ stream.second2;
+    w.w = lo;
+    uvec2 k = key + 3 * uvec2(W0, W1);
+#define ROUND                                                                                      \
+    {                                                                                              \
+        uint h0, l0, h1, l1;                                                                       \
+        umulExtended(w.x, M0, h0, l0);                                                             \
+        umulExtended(w.z, M1, h1, l1);                                                             \
+        w = uvec4(h1 ^ w.y ^ k.x, l1, h0 ^ w.w ^ k.y, l0);                                         \
+        k += uvec2(W0, W1);                                                                        \
+    }
+    ROUND ROUND ROUND ROUND ROUND ROUND ROUND
+    return w;
+}
+
+// How many crystals a random word gives a cell in `band`. The guide holds the answer for every
+// multiple of 2^24 and leaves a few steps between two of them.
+uint select_count(uint band, uint word) {
+    uint guide = tables[class_at + 7 + band];
+    uint cumulative = guide + 257;
+    uint low = tables[guide + (word >> 24)];
+    uint high = tables[guide + (word >> 24) + 1];
+    while (low < high) {
+        uint middle = (low + high) >> 1;
+        if (tables[cumulative + middle] <= word) low = middle + 1;
+        else high = middle;
+    }
+    return low;
+}
+
+// The column and row of an entry's cell, from the first.
+uvec2 cell_of(uint entry) {
+    return uvec2(entry & 1, (entry >> 1) & 1);
+}
+
+// Looks up the limits of the first `extent` pixels of the window. They are 0 around the exposure,
+// where no crystal can leave dye in the region.
+void expose(uint lane, uvec2 extent, uvec2 size) {
+    uint reach = tables[class_at + 1];
+    uint lit_origin = tables[AT_MARGIN] - reach;
+    uvec2 lit = size + 2 * reach;
+    uint codes = AT_CODES + 2 * pc.layer;
+    uint start = given[codes];
+    uint stride = given[codes + 1] & 0xFFFFu;
+    uint inset = (given[codes + 1] >> 16) - reach;
+    uint development = tables[class_at + 6];
+    for (uint to = lane; to < extent.x * extent.y; to += ENTRIES) {
+        // The half keeps the quotient further from a whole number than a division may round.
+        uint row = uint((float(to) + 0.5) / float(extent.x));
+        uvec2 at = uvec2(to - row * extent.x, row);
+        uvec2 pixel = window + at - lit_origin; // Before the exposure, this wraps to a huge one.
+        uint limit = 0;
+        if (all(lessThan(pixel, lit))) {
+            uvec2 from = pixel + inset;
+            uint pair = given[start + from.y * stride + (from.x >> 1)];
+            uint code = (pair >> ((from.x & 1) << 4)) & 0xFFFFu;
+            limit = tables[development + code];
+        }
+        limits[at.y * LIMIT_SIDE + at.x] = limit;
+    }
+}
+
+// Each invocation takes one row of pixels under one cell.
+void find_highest(uint lane, uvec2 owned) {
+    uvec2 cell = cell_of(lane);
+    if (any(greaterThanEqual(cell, owned))) return;
+    uvec2 x_edge = cell_edge(left, cell.x);
+    uvec2 y_edge = cell_edge(top, cell.y);
+    uvec2 first = (uvec2(x_edge.y, y_edge.y) >> 9) - window;
+    uvec2 last = (uvec2(place(x_edge, 0xFFFFu), place(y_edge, 0xFFFFu)) >> 9) - window;
+    uint row = first.y + (lane >> 2);
+    if (row > last.y) return;
+    uint most = 0;
+    for (uint column = first.x; column <= last.x; column++) {
+        most = max(most, limits[row * LIMIT_SIDE + column]);
+    }
+    if (most > 0) atomicMax(highest[lane & 3], most);
+}
+
+// Counts the crystals of this invocation's entry and adds up the pairs. Leaves the last sums for a
+// barrier to share.
+void count_crystals(uint lane, uint identity) {
+    uint band = lane >> 2;
+    uint count = 0;
+    if (band_floor(band) < highest[lane & 3]) {
+        uvec2 cell = first_cell + cell_of(lane);
+        Stream stream = start_stream(cell.x, cell.y, identity + band);
+        count = select_count(band, draw(stream, 0xFFFFFFFFu).x);
+    }
+    counts[lane] = count;
+
+    uint pairs = (count + 1) >> 1;
+    prefix[lane] = pairs;
+    // Each step adds the sum of the lower half of 2, 4, 8... entries to the whole upper half. It
+    // reads only what nobody writes in the same step.
+    for (uint half_ = 1; half_ < ENTRIES; half_ <<= 1) {
+        barrier();
+        if ((lane & half_) != 0) {
+            pairs += prefix[(lane ^ half_) | (half_ - 1)];
+            prefix[lane] = pairs;
+        }
+    }
+}
+
+// What a class says of its clouds, the same for the whole workgroup. All distances are in phases.
+struct Cloud {
+    int furthest; // From the centre to the last sample it can cover.
+    uint across, down; // Words of dye it may touch in a row, in a column and in all.
+    uint words;
+    float inv_across, inv_words;
+    uint hw_base; // Where its half widths start in `tables`.
+    ivec2 corner; // Where the window starts. Phases count from the region here.
+};
+
+Cloud load_cloud() {
+    Cloud cloud;
+    cloud.furthest = int(tables[class_at + 2]);
+    cloud.across = tables[class_at + 3];
+    cloud.down = tables[class_at + 4];
+    cloud.words = cloud.across * cloud.down;
+    cloud.inv_across = 1.0 / float(cloud.across);
+    cloud.inv_words = 1.0 / float(cloud.words);
+    cloud.hw_base = tables[class_at + 5];
+    cloud.corner = ivec2(window << 9) - int(tables[AT_MARGIN] << 9);
+    return cloud;
+}
+
+// How far a cloud reaches to either side, `distance_` above or below its centre. That must not be
+// over `furthest`. Two half widths share a word.
+int half_width(uint hw_base, uint distance_) {
+    return int((tables[hw_base + (distance_ >> 1)] >> ((distance_ & 1) << 4)) & 0xFFFFu);
+}
+
+#ifdef MODE_QUEUED
+// The quotient and the remainder of n / by. The product may round to the wrong side of a whole
+// number, but only by one for the numbers here.
+uvec2 divide(uint n, uint by, float inverse) {
+    uint quotient = uint(float(n) * inverse);
+    int rest = int(n - quotient * by);
+    if (rest < 0) {
+        quotient--;
+        rest += int(by);
+    } else if (rest >= int(by)) {
+        quotient++;
+        rest -= int(by);
+    }
+    return uvec2(quotient, rest);
+}
+#endif
+
+// The entry that an invocation draws from.
+struct Entry {
+    uint start; // Pairs in all entries before it.
+    uint count; // Its crystals.
+    uint band;
+    Stream stream;
+    uvec2 left_edge, top_edge;
+};
+
+// The entry that holds the pair `job`.
+Entry find_entry(uint job, uint identity) {
+    // How many entries end before this pair.
+    uint at = 0;
+    for (uint half_ = ENTRIES / 2; half_ > 0; half_ >>= 1) {
+        if (prefix[at + half_ - 1] <= job) at += half_;
+    }
+    uvec2 cell = cell_of(at);
+    Entry entry;
+    entry.start = at > 0 ? prefix[at - 1] : 0;
+    entry.count = counts[at];
+    entry.band = at >> 2;
+    entry.stream =
+        start_stream(first_cell.x + cell.x, first_cell.y + cell.y, identity + entry.band);
+    entry.left_edge = cell_edge(left, cell.x);
+    entry.top_edge = cell_edge(top, cell.y);
+    return entry;
+}
+
+// Whether a crystal develops, and its centre from the corner of the window. `words` are its place
+// and its threshold in the band.
+bool develops(uvec2 words, Entry entry, out uvec2 centre) {
+    centre = uvec2(
+        place(entry.left_edge, words.x >> 16), place(entry.top_edge, words.x & 0xFFFFu));
+    centre -= window << 9;
+    // The window holds every pixel of these cells, so this needs no check.
+    uvec2 pixel = centre >> 9;
+    uint threshold = band_floor(entry.band) + (words.y >> 8) * (2 * entry.band + 1);
+    return threshold < limits[pixel.y * LIMIT_SIDE + pixel.x];
+}
+
+#ifdef MODE_DIRECT
+
+// Leaves the dye of one crystal whose cloud is at most two words across. Each row of samples needs
+// its half width once, for both words.
+void stamp_direct(ivec2 centre, Cloud cloud) {
+    // From the word that holds the first sample in reach. These shifts round down below 0 too.
+    ivec2 word = (centre - cloud.furthest + 31) >> ivec2(8, 7);
+    // Before the region, this wraps to a huge one. One word left of it, the second word is inside.
+    if (uint(word.x + 1) > blocks.x) return;
+
+    centre -= word * ivec2(256, 128);
+    for (uint row = 0; row < cloud.down; row++) {
+        if (uint(word.y) < blocks.y) {
+            uvec2 dye = uvec2(0);
+            for (int line = 0; line < 4; line++) {
+                uint distance_ = uint(abs(line * 32 - centre.y));
+                if (distance_ > uint(cloud.furthest)) continue;
+                int reach = half_width(cloud.hw_base, distance_);
+                // The 16 samples of both words hold the whole cloud, so neither end needs clamping.
+                // Where it slips between two samples, `from` is `to` + 1 and nothing is left.
+                int from = (centre.x - reach + 31) >> 5;
+                int to = (centre.x + reach) >> 5;
+                uint samples = (0xFFFFu << from) & (0xFFFFu >> (15 - to));
+                dye |= uvec2(samples & 0xFFu, samples >> 8) << (line * 8);
+            }
+            uint at = slab_at + uint(word.y) * blocks.x + uint(word.x);
+            if (dye.x != 0 && uint(word.x) < blocks.x) atomicOr(slab_bits[at], dye.x);
+            if (dye.y != 0 && uint(word.x + 1) < blocks.x) atomicOr(slab_bits[at + 1], dye.y);
+        }
+        word.y++;
+        centre.y -= 128;
+    }
+}
+
+// Draws every pair of crystals and stamps those that develop right away. Clouds this small cost
+// less than waiting for the others would.
+void develop_direct(uint lane, uint total, uint identity, Cloud cloud) {
+    // The entry that holds the last pair, which often holds the next one too. None at first.
+    Entry entry;
+    entry.start = 0;
+    entry.count = 0;
+    for (uint job = lane; job < total; job += ENTRIES) {
+        if (job - entry.start >= (entry.count + 1) >> 1) entry = find_entry(job, identity);
+        uint crystal = 2 * (job - entry.start);
+        uvec4 words = draw(entry.stream, job - entry.start);
+        // A loop, so that the stamp is compiled in only once. An odd count leaves one to spare.
+        for (uint end = min(crystal + 2, entry.count); crystal < end; crystal++) {
+            uvec2 centre;
+            if (develops(words.xy, entry, centre)) {
+                stamp_direct(cloud.corner + ivec2(centre), cloud);
+            }
+            words.xy = words.zw;
+        }
+    }
+}
+
+#else // MODE_QUEUED
+
+// Draws pairs of crystals from `next_pair` on, one for each invocation at a time, until enough of
+// them wait to be worth stamping or none are left. Returns how many wait. All invocations leave
+// together, and from then on nobody reads `queued` until it is reset.
+uint fill_queue(uint lane, uint total, uint identity, inout uint next_pair) {
+    // As in `develop_direct`. This starts anew after stamping, which can then have the registers.
+    Entry entry;
+    entry.start = 0;
+    entry.count = 0;
+    uint waiting;
+    do {
+        uint job = next_pair + lane;
+        if (job < total) {
+            if (job - entry.start >= (entry.count + 1) >> 1) entry = find_entry(job, identity);
+            uint crystal = 2 * (job - entry.start);
+            uvec4 words = draw(entry.stream, job - entry.start);
+            for (uint end = min(crystal + 2, entry.count); crystal < end; crystal++) {
+                uvec2 centre;
+                if (develops(words.xy, entry, centre)) {
+                    queue[atomicAdd(queued, 1u)] = centre.x | (centre.y << 16);
+                }
+                words.xy = words.zw;
+            }
+        }
+        next_pair += ENTRIES;
+        barrier();
+        waiting = queued;
+        // Without this one, a fast invocation could queue its next crystal before a slow one has
+        // read the count, and they would disagree on when to leave.
+        barrier();
+    } while (waiting < ENTRIES && next_pair < total);
+    return waiting;
+}
+
+// Leaves the dye of the first `waiting` crystals in the queue. A word at a time is all that an
+// invocation does, for clouds of any size.
+void stamp_queue(uint lane, uint waiting, Cloud cloud) {
+    for (uint job = lane; job < waiting * cloud.words; job += ENTRIES) {
+        uvec2 crystal = divide(job, cloud.words, cloud.inv_words); // And which of its words.
+        uvec2 row = divide(crystal.y, cloud.across, cloud.inv_across); // And the column.
+
+        uint queued_at = queue[crystal.x];
+        ivec2 centre = cloud.corner + ivec2(queued_at & 0xFFFFu, queued_at >> 16);
+        // As in `stamp_direct`.
+        ivec2 word = ((centre - cloud.furthest + 31) >> ivec2(8, 7)) + ivec2(row.y, row.x);
+        if (any(greaterThanEqual(uvec2(word), blocks))) continue;
+
+        centre -= word * ivec2(256, 128);
+        uint dye = 0;
+        for (int line = 0; line < 4; line++) {
+            uint distance_ = uint(abs(line * 32 - centre.y));
+            if (distance_ > uint(cloud.furthest)) continue;
+            int reach = half_width(cloud.hw_base, distance_);
+            int from = max((centre.x - reach + 31) >> 5, 0);
+            int to = min((centre.x + reach) >> 5, 7);
+            if (from <= to) dye |= ((0xFFu << from) & (0xFFu >> (7 - to))) << (line * 8);
+        }
+        if (dye != 0) atomicOr(slab_bits[slab_at + uint(word.y) * blocks.x + uint(word.x)], dye);
+    }
+}
+
+// Lets the crystals wait in the queue and shares the stamping of them.
+void develop_queued(uint lane, uint total, uint identity, Cloud cloud) {
+    if (lane == 0) queued = 0;
+    barrier();
+    // Everyone goes through these loops equally often, as the barriers in them require.
+    uint next_pair = 0;
+    while (next_pair < total) {
+        uint waiting = fill_queue(lane, total, identity, next_pair);
+        stamp_queue(lane, waiting, cloud);
+        if (lane == 0) queued = 0;
+        // Nobody may queue more before the reset, or while others still read the queue.
+        barrier();
+    }
+}
+
+#endif
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    uint slab = pc.slab_base + gl_WorkGroupID.z;
+    uint speed = slab < 2 ? 0 : slab < 6 ? 1 : 2;
+    uint class_ = pc.layer * 3 + speed;
+    uint identity = (pc.layer << 8) | (slab << 4);
+
+    // The dispatch has room for the class with the most cells.
+    uint geometry = AT_CELLS + class_ * 8;
+    uvec2 cells = uvec2(given[geometry + 1], given[geometry + 5]);
+    uvec2 before = gl_WorkGroupID.xy * 2;
+    if (any(greaterThanEqual(before, cells))) return;
+    // One column or row where the count of them is odd.
+    uvec2 owned = min(cells - before, uvec2(2));
+
+    scale = tables[AT_SCALE];
+    scale_low = scale & 0xFFFFu;
+    scale_high = scale >> 16;
+    key = uvec2(tables[AT_KEY], tables[AT_KEY + 1]);
+    class_at = AT_CLASSES + class_ * CLASS_WORDS;
+    first_cell = uvec2(given[geometry], given[geometry + 4]) + before;
+    left = cell_edge(uvec2(given[geometry + 2], given[geometry + 3]), before.x);
+    top = cell_edge(uvec2(given[geometry + 6], given[geometry + 7]), before.y);
+    window = uvec2(left.y, top.y) >> 9;
+    uvec2 last = uvec2(place(cell_edge(left, owned.x - 1), 0xFFFFu),
+        place(cell_edge(top, owned.y - 1), 0xFFFFu));
+    uvec2 size = uvec2(given[AT_SIZE], given[AT_SIZE + 1]);
+    blocks = size * uvec2(2, 4);
+    slab_at = slab * blocks.x * blocks.y;
+
+    expose(lane, (last >> 9) - window + 1, size);
+    if (lane < 4) highest[lane] = 0;
+    barrier();
+    find_highest(lane, owned);
+    barrier();
+    // Every invocation reads the same here and below, so either all of them leave or none.
+    if ((highest[0] | highest[1] | highest[2] | highest[3]) == 0) return;
+
+    count_crystals(lane, identity);
+    barrier();
+    uint total = prefix[ENTRIES - 1];
+    if (total == 0) return;
+
+#ifdef MODE_DIRECT
+    develop_direct(lane, total, identity, load_cloud());
+#else
+    develop_queued(lane, total, identity, load_cloud());
+#endif
+}

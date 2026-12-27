@@ -399,7 +399,7 @@ fn transpose(planes: &mut [[u64; WORDS]; 8]) {
 }
 
 /// Reflects a coordinate that has left the frame back inside, repeating the edge pixel.
-fn mirror(at: i64, size: u32) -> u32 {
+pub(super) fn mirror(at: i64, size: u32) -> u32 {
     let size = i64::from(size);
     if (0..size).contains(&at) {
         return at as u32;

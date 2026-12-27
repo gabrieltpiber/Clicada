@@ -8,6 +8,7 @@
 
 mod block;
 mod film;
+pub mod gpu;
 mod philox;
 #[cfg(test)]
 mod reference;
@@ -119,9 +120,13 @@ impl Grain {
     ///
     /// If `region` is empty or leaves the frame.
     pub fn window(&self, layer: Layer, region: Region) -> Region {
+        self.window_of(&self.layers[layer as usize], region)
+    }
+
+    fn window_of(&self, layer: &LayerTables, region: Region) -> Region {
         assert!(region.width > 0 && region.height > 0, "{region:?} is empty");
         assert!(self.frame.contains(&region), "{region:?} leaves the frame");
-        let reach = self.layers[layer as usize].reach();
+        let reach = layer.reach();
         let (x, y) = (region.x.saturating_sub(reach), region.y.saturating_sub(reach));
         let right = (region.x + region.width + reach).min(self.frame.width);
         let bottom = (region.y + region.height + reach).min(self.frame.height);

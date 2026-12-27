@@ -26,8 +26,8 @@ private const val TAG = "CamAppBench"
 private const val SWITCH = "camappBench"
 private const val MOST_FILES = 3
 
-/** Makes the scan of a file with a recipe on so many threads, and says how that went. Runs count from 1. */
-private typealias Measure = (File, Recipe, threads: Int, run: Int) -> List<Pair<String, Any>>
+/** Makes the scan of a file with a recipe by the means of a plan, and says how that went. Runs count from 1. */
+private typealias Measure = (File, Recipe, RenderBenchmarkTest.Plan, run: Int) -> List<Pair<String, Any>>
 
 /**
  * Times whole renders of the private originals on a phone, which it only ever reads. It does nothing
@@ -35,15 +35,15 @@ private typealias Measure = (File, Recipe, threads: Int, run: Int) -> List<Pair<
  *
  *     adb shell am instrument -w -r -e class com.camapp.probe.render.RenderBenchmarkTest
  *         -e camappBench true [-e benchFile CAM_1.dng] [-e benchLooks Tungsten,Daylight,Super16]
- *         [-e benchGrain true] [-e benchRuns 1] [-e benchThreads 3]
+ *         [-e benchGrain true] [-e benchRuns 1] [-e benchThreads 3] [-e benchGpu true]
  *         com.camapp.probe.test/androidx.test.runner.AndroidJUnitRunner
  *
  * A look that is named more than once in benchLooks still runs only once, where it comes up first.
  *
  * Each render makes one line of key=value pairs, both in the output of that command and in the log
- * under CamAppBench. Equal checksums mean equal pixels, and the number of threads must never change
- * them. A render that fails has an error on its line instead of measurements. The others still go
- * ahead, and the test fails at the end.
+ * under CamAppBench. Equal checksums mean equal pixels, and neither the threads nor the GPU may ever change
+ * them. A line has gpu=true only if its crystals really came from there, which benchGpu merely allows. A render that
+ * fails has an error on its line instead of measurements. The others still go ahead, and the test fails at the end.
  *
  * To time all that it takes until a scan is kept, and not only the render, add the name of that test. It makes at
  * least two runs of each case, which is a file in a look and mode, and says pass=first or pass=repeat:
@@ -91,7 +91,7 @@ class RenderBenchmarkTest {
             assertEquals(
                 listOf(
                     "device", "api", "file", "look", "mode", "threads", "run",
-                    "size", "ms", "checksum", "pssMiB", "thermalBefore", "thermalAfter",
+                    "size", "gpu", "ms", "checksum", "pssMiB", "thermalBefore", "thermalAfter",
                 ),
                 run.keys.toList(),
             )
@@ -117,7 +117,7 @@ class RenderBenchmarkTest {
             assertEquals(
                 listOf(
                     "device", "api", "file", "look", "mode", "threads", "run", "pass",
-                    "size", "renderMs", "checksum", "finishMs", "writeMs", "jpegKiB",
+                    "size", "gpu", "renderMs", "checksum", "finishMs", "writeMs", "jpegKiB",
                     "javaKiBBefore", "javaKiBAfter", "nativeKiBBefore", "nativeKiBAfter",
                     "thermalBefore", "thermalAfter",
                 ),
@@ -136,11 +136,7 @@ class RenderBenchmarkTest {
     }
 
     @Test fun tellsTheFirstPassOfEachCaseFromItsRepeats() {
-        // Grain needs a long photo. This is as long as a whole frame, but only four pixels high to be quick.
-        val across = 51
-        val chart = ChartDng.encode(orientation = 1, across = across) {
-            put(Tag.DEFAULT_CROP_SIZE, longs(ChartDng.CROP_WIDTH * across, 4))
-        }
+        val chart = sliver()
         for (name in listOf("a.dng", "b.dng")) folder.newFile(name).writeBytes(chart)
         // A look that is asked for twice is still one case.
         val arguments = bundle("benchLooks" to "Neutral,Tungsten,Neutral", "benchGrain" to "true", "benchRuns" to "3")
@@ -157,6 +153,27 @@ class RenderBenchmarkTest {
             listOf("file", "look", "mode", "run", "pass").joinToString(" ") { run[it].orEmpty() }
         }
         assertEquals(expected, passes)
+    }
+
+    /** A GPU that can be used may still be busy with another photo. */
+    @Test fun tellsWhichRendersHadTheGpu() {
+        val file = folder.newFile("chart.dng").apply { writeBytes(sliver()) }
+        val plan = Plan.of(bundle("benchLooks" to "Tungsten"), folder.root)
+        fun modes(measuring: Measure): List<String> {
+            val lines = mutableListOf<String>()
+            benchmark(plan, measuring) { lines += it }
+            return lines.map(::fields).map { "${it["mode"]} ${it["gpu"]}" }
+        }
+        val usable = NeutralRenderer.grainsOnGpu()
+        for (measuring in listOf<Measure>(::measure, ::measureStages)) {
+            assertEquals(listOf("smooth false", "grain $usable"), modes(measuring))
+
+            var meanwhile = emptyList<String>()
+            NeutralRenderer.render(
+                file, Look.Tungsten, grain = true, onProgress = { _, _ -> meanwhile = modes(measuring) },
+            )
+            assertEquals(listOf("smooth false", "grain false"), meanwhile)
+        }
     }
 
     @Test fun carriesOnAfterARenderFailsButStillFails() {
@@ -194,6 +211,7 @@ class RenderBenchmarkTest {
             "benchFile" to "missing.dng", "benchFile" to "../chart.dng",
             "benchLooks" to "Tungsten,Sepia", "benchLooks" to "",
             "benchGrain" to "yes",
+            "benchGpu" to "yes",
             "benchRuns" to "0", "benchRuns" to "many",
             "benchThreads" to "0", "benchThreads" to "9", "benchThreads" to "many",
         )
@@ -203,6 +221,14 @@ class RenderBenchmarkTest {
     private fun assertRefused(name: String, parse: () -> Unit) {
         val refusal = assertThrows(name, IllegalArgumentException::class.java) { parse() }
         assertTrue("$refusal", name in refusal.message.orEmpty())
+    }
+
+    /** Grain needs a long photo. This is as long as a whole frame, but only four pixels high to be quick. */
+    private fun sliver(): ByteArray {
+        val across = 51
+        return ChartDng.encode(orientation = 1, across = across) {
+            put(Tag.DEFAULT_CROP_SIZE, longs(ChartDng.CROP_WIDTH * across, 4))
+        }
     }
 
     private fun smooth(vararg more: Pair<String, String>) =
@@ -225,6 +251,10 @@ class RenderBenchmarkTest {
             // Neutral has no crystals, so it would be the same smooth render again.
             if (grain && !look.film) continue
             for (run in 1..plan.runs) {
+                val outcome = runCatching { measuring(file, Recipe(look, grain), plan, run) }.getOrElse { failure ->
+                    failures += failure
+                    listOf("error" to failure)
+                }
                 val render = listOf<Pair<String, Any>>(
                     "device" to Build.MODEL,
                     "api" to Build.VERSION.SDK_INT,
@@ -234,10 +264,6 @@ class RenderBenchmarkTest {
                     "threads" to plan.threads,
                     "run" to run,
                 )
-                val outcome = runCatching { measuring(file, Recipe(look, grain), plan.threads, run) }.getOrElse { failure ->
-                    failures += failure
-                    listOf("error" to failure)
-                }
                 renders++
                 report((render + outcome).joinToString(" ") { (key, value) -> "$key=${value.asWord()}" })
             }
@@ -252,15 +278,17 @@ class RenderBenchmarkTest {
     private fun Any.asWord() = toString().replace(Regex("\\s+"), "_")
 
     @Suppress("UNUSED_PARAMETER")
-    private fun measure(file: File, recipe: Recipe, threads: Int, run: Int): List<Pair<String, Any>> {
+    private fun measure(file: File, recipe: Recipe, plan: Plan, run: Int): List<Pair<String, Any>> {
         val thermalBefore = power.currentThermalStatus
-        val (bitmap, ms) = timed { NeutralRenderer.render(file, recipe.look, recipe.grain, threads = threads) }
+        val (rendered, ms) = timed { render(file, recipe, plan) }
+        val (bitmap, onGpu) = rendered
         try {
             val thermalAfter = power.currentThermalStatus
             // What is left with the bitmap in memory, not the peak while it was rendered.
             val memory = Debug.MemoryInfo().also(Debug::getMemoryInfo)
             return listOf(
                 "size" to "${bitmap.width}x${bitmap.height}",
+                "gpu" to onGpu,
                 "ms" to ms,
                 "checksum" to bitmap.checksum(),
                 "pssMiB" to memory.totalPss / 1024,
@@ -276,10 +304,10 @@ class RenderBenchmarkTest {
      * Measures the render, then the JPEG with the preview, then the files of the scan with their thumbnail. What the
      * heaps have gained in the end is what stays in caches, as the scan itself is gone by then.
      */
-    private fun measureStages(file: File, recipe: Recipe, threads: Int, run: Int): List<Pair<String, Any>> {
+    private fun measureStages(file: File, recipe: Recipe, plan: Plan, run: Int): List<Pair<String, Any>> {
         val thermalBefore = power.currentThermalStatus
         val (javaBefore, nativeBefore) = heapsKiB()
-        val stages = timeStages(file, recipe, threads)
+        val stages = timeStages(file, recipe, plan)
         val (javaAfter, nativeAfter) = heapsKiB()
         return listOf("pass" to if (run == 1) "first" else "repeat") + stages + listOf(
             "javaKiBBefore" to javaBefore,
@@ -291,8 +319,9 @@ class RenderBenchmarkTest {
         )
     }
 
-    private fun timeStages(file: File, recipe: Recipe, threads: Int): List<Pair<String, Any>> {
-        val (bitmap, renderMs) = timed { NeutralRenderer.render(file, recipe.look, recipe.grain, threads = threads) }
+    private fun timeStages(file: File, recipe: Recipe, plan: Plan): List<Pair<String, Any>> {
+        val (rendered, renderMs) = timed { render(file, recipe, plan) }
+        val (bitmap, onGpu) = rendered
         val size = "${bitmap.width}x${bitmap.height}"
         val checksum = bitmap.checksum()
         val (scan, finishMs) = timed { finishScan(bitmap, recipe) }
@@ -306,12 +335,22 @@ class RenderBenchmarkTest {
         }
         return listOf(
             "size" to size,
+            "gpu" to onGpu,
             "renderMs" to renderMs,
             "checksum" to checksum,
             "finishMs" to finishMs,
             "writeMs" to writeMs,
             "jpegKiB" to scan.jpeg.size / 1024,
         )
+    }
+
+    /** The scan, and whether its crystals came from the GPU. */
+    private fun render(file: File, recipe: Recipe, plan: Plan): Pair<Bitmap, Boolean> {
+        var onGpu = false
+        val bitmap = NeutralRenderer.render(
+            file, recipe.look, recipe.grain, threads = plan.threads, gpu = plan.gpu, onDeveloped = { onGpu = it },
+        )
+        return bitmap to onGpu
     }
 
     /** What is in use of the heap of the app, and of the one of native code, which the engine's caches are on. */
@@ -345,12 +384,13 @@ class RenderBenchmarkTest {
     }
 
     /** What to render: each file in each look, smooth and perhaps then with grain, [runs] times each. */
-    private class Plan(
+    internal class Plan(
         val files: List<File>,
         val looks: List<Look>,
         val grains: List<Boolean>,
         val runs: Int,
         val threads: Int,
+        val gpu: Boolean,
     ) {
         companion object {
             /** Never plans fewer than [leastRuns] of each. */
@@ -361,6 +401,7 @@ class RenderBenchmarkTest {
                 grains = if (arguments.flag("benchGrain", default = true)) listOf(false, true) else listOf(false),
                 runs = runs(arguments.getString("benchRuns", "1")).coerceAtLeast(leastRuns),
                 threads = threads(arguments.getString("benchThreads", "${NeutralRenderer.DEFAULT_THREADS}")),
+                gpu = arguments.flag("benchGpu", default = true),
             )
 
             private fun look(name: String) = requireNotNull(Look.entries.find { it.name == name }) {

@@ -10,6 +10,9 @@ pub enum Error {
     /// Reading the file failed.
     Io(io::Error),
     OutOfMemory,
+    /// Hardware that only makes developing faster has failed. The photo develops without it, to the
+    /// same pixels. The message is for programmers.
+    Accelerator(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -20,6 +23,7 @@ impl fmt::Display for Error {
             Self::Refused(reason) => f.write_str(reason),
             Self::Io(error) => error.fmt(f),
             Self::OutOfMemory => f.write_str("There isn't enough free memory."),
+            Self::Accelerator(reason) => f.write_str(reason),
         }
     }
 }

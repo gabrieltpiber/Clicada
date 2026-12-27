@@ -65,6 +65,10 @@ impl Java {
             Failure::Engine(Error::Io(error)) => {
                 self.throw(c"java/io/IOException", &owned(error.to_string()));
             }
+            // The processor takes over before this gets here.
+            Failure::Engine(Error::Accelerator(reason)) => {
+                self.throw(c"java/lang/IllegalStateException", &owned(reason));
+            }
             Failure::Engine(Error::OutOfMemory) => {
                 self.throw(c"java/lang/OutOfMemoryError", c"The engine ran out of memory.");
             }

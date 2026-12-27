@@ -8,7 +8,9 @@ compile_error!("The engine needs panic = \"unwind\".");
 
 mod bitmap;
 mod film;
+mod gpu;
 mod java;
+mod log;
 
 use std::fs::File;
 use std::mem::ManuallyDrop;
@@ -16,9 +18,10 @@ use std::os::fd::FromRawFd;
 
 use camapp_engine::dng::Area;
 use camapp_engine::neutral::Neutral;
-use jni_sys::{JNI_FALSE, JNIEnv, jboolean, jfloat, jint, jlong, jobject};
+use jni_sys::{JNI_FALSE, JNI_TRUE, JNIEnv, jboolean, jfloat, jint, jlong, jobject};
 
 use bitmap::Bitmap;
+use film::Means;
 use java::{Failure, Java, pack};
 
 /// The most threads that `developRegion` takes.
@@ -28,6 +31,22 @@ pub extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_maxThreads(
     _: jobject,
 ) -> jint {
     film::MAX_THREADS as jint
+}
+
+/// Whether `developRegion` can develop grain on the GPU. It can't on most, or once that has failed. The
+/// first call takes a while, as it gets the GPU ready.
+///
+/// # Safety
+///
+/// Only for the Java runtime to call, as `NeutralRenderer.grainsOnGpu`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_grainsOnGpu(
+    env: *mut JNIEnv,
+    _: jobject,
+) -> jboolean {
+    // SAFETY: the runtime passes the environment of the thread that is calling.
+    let java = unsafe { Java::new(env) };
+    java.answer(|| Ok(boolean(gpu::usable())))
 }
 
 /// The colour temperature that the film of `look`, an id of Look.kt, is balanced for on its own. That is 0
@@ -88,11 +107,13 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_measu
 /// decides where its crystals lie. The neutral scan ignores all of these but `look`.
 ///
 /// Film is developed on `threads` threads, from 1 to 8, which changes no pixel. The neutral scan only
-/// takes the calling one, but still refuses any other number.
+/// takes the calling one, but still refuses any other number. With `gpu`, grain develops on the GPU if
+/// that can be used, which changes no pixel either. Returns whether the grain came from there.
 ///
 /// Runs `check_active`, a Runnable, before placing each band of a neutral scan. Film runs it before
 /// each band and row that it reads, and among the crystals. After placing each band, tells
 /// `progress`, a LongConsumer, how many are done in the high half and how many there are in the low one.
+/// That starts over if the GPU fails.
 /// Both run on the calling thread. Whatever they throw ends the development and reaches the caller.
 ///
 /// # Safety
@@ -116,9 +137,10 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
     width: jint,
     height: jint,
     threads: jint,
+    gpu: jboolean,
     check_active: jobject,
     progress: jobject,
-) {
+) -> jboolean {
     // SAFETY: the runtime passes the environment of the thread that is calling.
     let java = unsafe { Java::new(env) };
     java.answer(|| {
@@ -128,26 +150,32 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
         let check_active = unsafe { java.runnable(check_active) }?;
         // SAFETY: Kotlin declares a LongConsumer.
         let progress = unsafe { java.progress(progress) }?;
-        let threads = film::threads(threads)?;
+        let means = Means { threads: film::threads(threads)?, gpu: gpu != JNI_FALSE };
         let region = region([left, top, width, height])?;
         // SAFETY: Kotlin declares a Bitmap, and shares it with nobody until this returns.
         let mut bitmap = unsafe { Bitmap::new(&java, bitmap, (region.width, region.height)) }?;
-        match film::recipe(look, stops, kelvin, glow, lift)? {
+        let on_gpu = match film::recipe(look, stops, kelvin, glow, lift)? {
             None => {
                 let mut neutral = Neutral::open(&*dng)?;
                 let mut place = bitmap.place_each(neutral.bands(region)?, &progress);
                 neutral.develop_region(region, |band| {
                     check_active.run()?;
                     place(band)
-                })
+                })?;
+                false
             }
             Some(recipe) => {
-                let film = film::open(&dng, &recipe)?;
+                let film = &mut film::open(&dng, &recipe)?;
                 let seed = (grain != JNI_FALSE).then_some(seed as u64);
-                film::develop(film, region, seed, threads, &check_active, &progress, &mut bitmap)
+                film::develop(film, region, seed, means, &check_active, &progress, &mut bitmap)?
             }
-        }
-    });
+        };
+        Ok(boolean(on_gpu))
+    })
+}
+
+fn boolean(value: bool) -> jboolean {
+    if value { JNI_TRUE } else { JNI_FALSE }
 }
 
 /// The region with these numbers, which Java has no unsigned type for.

@@ -50,12 +50,26 @@ abstract class BuildEngine : DefaultTask() {
     @TaskAction fun build() {
         // Libraries of an ABI or a name that is no longer built would still end up in the app.
         fileSystem.delete { delete(libraries) }
+        compileShader("slab", "slab_direct", "-DMODE_DIRECT")
+        compileShader("slab", "slab_queued", "-DMODE_QUEUED")
+        compileShader("scan", "scan")
         processes.exec {
             workingDir(directory)
             environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
+            environment("CAMAPP_SHADERS", temporaryDir.invariantSeparatorsPath)
             commandLine("cargo", "ndk", "--platform", minSdk.get(), "--output-dir", libraries.get().asFile.path)
             abis.get().sorted().forEach { args("--target", it) }
             args("build", "--release", "--locked", "--package", "camapp-engine-android")
+        }
+    }
+
+    /** Compiles a compute shader of the grain to SPIR-V, which the engine then includes. */
+    private fun compileShader(source: String, name: String, vararg options: String) {
+        val compiler = ndk.get().dir("shader-tools").asFile.walk().first { it.nameWithoutExtension == "glslc" }
+        val shader = directory.file("src/grain/$source.comp").get().asFile
+        processes.exec {
+            commandLine(compiler.path, "--target-env=vulkan1.1", "-O", "-Werror", *options)
+            args(shader.path, "-o", temporaryDir.resolve("$name.spv").path)
         }
     }
 }
