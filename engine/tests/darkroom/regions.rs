@@ -13,7 +13,7 @@ use crate::film::*;
 use crate::{Scan, develop};
 
 /// Full of noise and lamps, with a crop that starts at an odd site and ends short of the mosaic.
-fn turned_negative((width, height): (usize, usize), orientation: u16) -> Vec<u8> {
+pub fn turned_negative((width, height): (usize, usize), orientation: u16) -> Vec<u8> {
     let mut dng = negative((width, height), TUNGSTEN_LIGHT);
     dng.shot.insert(tag::ORIENTATION, shorts(&[orientation]));
     dng.mosaic.insert(tag::DEFAULT_CROP_ORIGIN, longs(&[3, 5]));
@@ -44,12 +44,12 @@ fn regions(width: usize, height: usize) -> Vec<Area> {
     places.into_iter().map(patch).chain(others).collect()
 }
 
-fn cropped(whole: &Scan, Area { left, top, width, height }: Area) -> Vec<Pixel> {
+pub fn cropped(whole: &Scan, Area { left, top, width, height }: Area) -> Vec<Pixel> {
     let rows = whole.pixels.chunks(whole.width).skip(top).take(height);
     rows.flat_map(|row| &row[left..left + width]).copied().collect()
 }
 
-fn assert_regions_match(what: &str, whole: &Scan, mut develop: impl FnMut(Area) -> Scan) {
+pub fn assert_regions_match(what: &str, whole: &Scan, mut develop: impl FnMut(Area) -> Scan) {
     for region in regions(whole.width, whole.height) {
         let scan = develop(region);
         assert_eq!((scan.width, scan.height), (region.width, region.height), "{what}");
@@ -60,7 +60,7 @@ fn assert_regions_match(what: &str, whole: &Scan, mut develop: impl FnMut(Area) 
 }
 
 /// Cut into bands and shared between threads as on a phone, and so unlike a whole scan.
-fn film_region(
+pub fn film_region(
     film: &mut Film<&[u8]>,
     region: Area,
     developer: &mut impl Develop,
@@ -70,7 +70,7 @@ fn film_region(
     scan(film, &cut, developer, print).unwrap().0
 }
 
-fn neutral_region(neutral: &mut Neutral<&[u8]>, region: Area) -> Result<Scan> {
+pub fn neutral_region(neutral: &mut Neutral<&[u8]>, region: Area) -> Result<Scan> {
     let mut scan = Scan::empty((region.width, region.height));
     let mut bands = 0;
     neutral.develop_region(region, |band| {

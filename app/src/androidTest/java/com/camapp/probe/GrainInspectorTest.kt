@@ -12,7 +12,9 @@ import com.camapp.probe.Inspection.Outcome
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.queue.photo
+import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.ChartDng
+import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.NeutralRenderer
 import com.camapp.probe.render.Region
@@ -60,7 +62,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
                 put(Tag.DEFAULT_CROP_SIZE, longs(ChartDng.CROP_WIDTH * 51, 12))
             }
             val file = File(originals, "CAM_${orientation}_1.dng").apply { writeBytes(dng) }
-            model.registerCapture(file, Look.Daylight)
+            model.registerCapture(file, Recipe(Look.Daylight))
             openPhoto(awaitStage(index + 1L, Stage.Waiting))
             onMain {
                 model.inspect(InspectionMode.Grain)
@@ -148,6 +150,21 @@ internal class GrainInspectorTest : QueuedDarkroom() {
         assertEquals(2, parts.size)
     }
 
+    /** Or the place would be another one than on the whole scan, which the kit crops. */
+    @Test fun looksCloserAtThePhotoAsItsKitCropsIt() {
+        openLargePhoto()
+        val kit = CameraKit(body = FilmBody.HalfFrame)
+        onMain { model.chooseBody(FilmBody.HalfFrame) }
+        await { (model.frame?.scan as? Scan.Ready)?.takeIf { it.recipe.kit == kit } }
+        onMain { model.inspect(InspectionMode.Grain) }
+        val film = awaitField()
+        assertEquals(Recipe(Look.Daylight, grain = true, kit = kit), film.recipe)
+        onMain { inspector.compare() }
+        val neutral = awaitField()
+        assertEquals(Recipe(Look.Neutral, kit = kit) to film.region, neutral.recipe to neutral.region)
+        assertEquals(listOf(film.recipe, neutral.recipe), parts.map { it.recipe })
+    }
+
     @Test fun movingWhileComparingShowsNeutralOfTheNewPlace() {
         openLargePhoto()
         onMain { model.inspect(InspectionMode.Grain) }
@@ -199,6 +216,23 @@ internal class GrainInspectorTest : QueuedDarkroom() {
         assertEquals(Recipe(Look.Daylight, grain = true), field.recipe)
         // Nothing was asked of Neutral on the way.
         assertEquals(listOf(Part(field.recipe, field.region)), parts)
+    }
+
+    /** The original is as wide as the camera saw it, and the print is cropped. */
+    @Test fun aCloserLookFromTheOriginalGoesByTheSizeOfThePrint() {
+        val original = openLargePhoto()
+        await { model.originalRecipe }
+        scanSize = Size(1000, 1500)
+        val kit = CameraKit(body = FilmBody.HalfFrame)
+        onMain { model.chooseBody(FilmBody.HalfFrame) }
+        await { (model.frame?.scan as? Scan.Ready)?.takeIf { it.recipe.kit == kit } }
+        scanSize = Size(original.width, original.height)
+        onMain { model.compareOriginal() }
+        await { (model.frame?.scan as? Scan.Ready)?.takeIf { it.recipe == original.recipe } }
+        onMain { model.inspect(InspectionMode.Detail, .5f, .5f) }
+        val field = awaitField()
+        assertEquals(original.recipe.copy(kit = kit), field.recipe)
+        assertEquals(Region(500 - 256, 750 - 256, 512, 512), field.region)
     }
 
     @Test fun aCloserLookWaitsForAFilmThatWasNeverFinished() {

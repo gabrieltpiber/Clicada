@@ -335,10 +335,14 @@ bool develops(uvec2 words, Entry entry, out uvec2 centre) {
 // Leaves the dye of one crystal whose cloud is at most two words across. Each row of samples needs
 // its half width once, for both words.
 void stamp_direct(ivec2 centre, Cloud cloud) {
+    // One more column of words lies left of the region, for clouds that only reach in with their
+    // second word. Counting from it keeps every index at 0 or above. With the first word at -1, the
+    // index of the second one would have to wrap around to 0, and an Adreno 740 loses that dye.
+    centre.x += 256;
     // From the word that holds the first sample in reach. These shifts round down below 0 too.
     ivec2 word = (centre - cloud.furthest + 31) >> ivec2(8, 7);
-    // Before the region, this wraps to a huge one. One word left of it, the second word is inside.
-    if (uint(word.x + 1) > blocks.x) return;
+    // Further left, this wraps to a huge one.
+    if (uint(word.x) > blocks.x) return;
 
     centre -= word * ivec2(256, 128);
     for (uint row = 0; row < cloud.down; row++) {
@@ -355,9 +359,10 @@ void stamp_direct(ivec2 centre, Cloud cloud) {
                 uint samples = (0xFFFFu << from) & (0xFFFFu >> (15 - to));
                 dye |= uvec2(samples & 0xFFu, samples >> 8) << (line * 8);
             }
+            // The second word. The first one is in the region if it is not in the extra column.
             uint at = slab_at + uint(word.y) * blocks.x + uint(word.x);
-            if (dye.x != 0 && uint(word.x) < blocks.x) atomicOr(slab_bits[at], dye.x);
-            if (dye.y != 0 && uint(word.x + 1) < blocks.x) atomicOr(slab_bits[at + 1], dye.y);
+            if (dye.x != 0 && word.x > 0) atomicOr(slab_bits[at - 1], dye.x);
+            if (dye.y != 0 && uint(word.x) < blocks.x) atomicOr(slab_bits[at], dye.y);
         }
         word.y++;
         centre.y -= 128;

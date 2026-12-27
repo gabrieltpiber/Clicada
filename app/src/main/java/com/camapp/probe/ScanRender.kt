@@ -101,7 +101,8 @@ internal fun renderRegion(
     onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
 ): Bitmap = with(recipe) {
     NeutralRenderer.renderRegion(
-        file, look, grain, adjustments, region, threads, onProgress = onProgress, checkActive = checkActive,
+        file, look, grain, adjustments, region, threads,
+        kit = kit, onProgress = onProgress, checkActive = checkActive,
     )
 }
 
@@ -118,7 +119,9 @@ private fun renderWhole(
     threads: Int,
     onProgress: (done: Int, total: Int) -> Unit,
 ): Bitmap = with(recipe) {
-    NeutralRenderer.render(file, look, grain, adjustments, threads, onProgress = onProgress, checkActive = checkActive)
+    NeutralRenderer.render(
+        file, look, grain, adjustments, threads, kit = kit, onProgress = onProgress, checkActive = checkActive,
+    )
 }
 
 /** The JPEG of [full], still to be copied out. */

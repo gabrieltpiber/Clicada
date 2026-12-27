@@ -5,6 +5,7 @@ import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.resources.Heat
 import com.camapp.probe.resources.ResourceState
+import java.io.File
 
 /** What the strip and the roll say about a frame. The number is the one it was shot with. */
 internal val QueueFrame.label: String get() = frameLabel(number)
@@ -24,6 +25,62 @@ internal val QueueFrame.detail: String
         stage == Stage.Failed -> listOfNotNull("Original safe. Couldn't develop.", failure).joinToString(" ")
         else -> "${if (negative.imported) "Imported" else "Captured"}   ·   ${size.megabytes}"
     }
+
+/**
+ * What the roll shows of a frame, or will once it is developed. Only a scan can have grain. Null if the recipe makes
+ * no sense.
+ */
+internal val QueueFrame.print: Recipe?
+    get() = Recipe.parse(scan?.recipe?.takeIf { stage == Stage.Ready || originalMissing } ?: recipe)
+
+/** What to call a frame on the contact sheet beside its number: the look of a finished one, or else how far it is. */
+internal val QueueFrame.summary: String
+    get() = print?.look?.label?.takeIf { stage == Stage.Ready && !originalMissing } ?: state
+
+/** The camera that a frame looks taken with, or else its [detail]. Whatever went wrong matters more. */
+internal val QueueFrame.particulars: String
+    get() = print?.kit?.takeUnless { troubled }?.let { "${it.body.label}, ${it.optic.label}" } ?: detail
+
+/** Whether a frame is no longer what it joined the roll as. */
+internal val QueueFrame.edited: Boolean
+    get() = print?.let { isEdited(it, original = Recipe.parse(firstRecipe)) } ?: false
+
+/** Whether [recipe] makes another print than the [original]. Without knowing that one, nobody can tell. */
+internal fun isEdited(recipe: Recipe, original: Recipe?): Boolean = original != null && recipe != original
+
+/** What to say below the number of an open photo, or null as long as its [original] recipe isn't known. */
+internal fun printStatus(recipe: Recipe, original: Recipe?): String? = when {
+    original == null -> null
+    isEdited(recipe, original) -> "Edited"
+    else -> "As shot"
+}
+
+/**
+ * The first frame that can be opened, going from that of [original] towards older ones, or towards [newer] ones.
+ * Null if there is none, or if [original] isn't on the roll.
+ */
+internal fun List<QueueFrame>.neighbour(original: File, newer: Boolean): QueueFrame? {
+    val here = indexOfFirst { it.original == original }
+    if (here < 0) return null
+    val ahead = if (newer) subList(0, here).asReversed() else subList(here + 1, size)
+    return ahead.firstOrNull { it.openable }
+}
+
+/** How many photos are on the roll, or null if there are none. [roomy] also says how they are ordered. */
+internal fun photoCount(count: Int, roomy: Boolean): String? = when {
+    count == 0 -> null
+    count == 1 -> "1 photo"
+    roomy -> "$count photos, newest first"
+    else -> "$count photos"
+}
+
+/**
+ * What to say before the photo changes from the look [old], which can't be picked again. It is [recoverable] if the
+ * photo was taken with it, as that is what a reset goes back to.
+ */
+internal fun replacementNote(old: String, recoverable: Boolean): String =
+    if (recoverable) "You can no longer pick $old. Switching leaves it, but Reset can still bring back the original."
+    else "You can no longer pick $old. If you switch, this photo can't go back to it."
 
 /** What to say about a photo whose original is gone. It is [savable] if its finished scan is there. */
 internal fun missingNote(savable: Boolean): String =

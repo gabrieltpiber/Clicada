@@ -6,6 +6,7 @@
 //! picture is mirrored pixel by pixel before it is cut into cells. The glow at a pixel is then a
 //! fixed sum in a fixed order, whatever part of the frame is asked for.
 
+use std::iter;
 use std::ops::Range;
 
 use super::rows::{Ring, Run, mirror, mirrored};
@@ -33,6 +34,14 @@ pub struct Shape {
     max_cells: usize,
 }
 
+impl Shape {
+    /// A veil: strongest at the light itself, a quarter as strong `falloff` away and gone at `outer`. The
+    /// finer it is, the more cells it needs along the long side of the frame.
+    pub const fn veil(falloff: f64, outer: f64, max_cells: usize) -> Self {
+        Self { inner: 0.0, falloff, outer, max_cells }
+    }
+}
+
 /// Halation: a ring of light that the base sends back.
 ///
 /// Light turns back completely where it meets the base's far side at more than the critical angle.
@@ -43,7 +52,7 @@ pub const BASE: Shape = Shape { inner: 240.0, falloff: 260.0, outer: 1000.0, max
 
 /// The veil of a mist filter: strongest at the light itself, and three times as wide as [`BASE`]. It
 /// has no edge that would need cells as fine, and coarse ones make it cheap.
-pub const MIST: Shape = Shape { inner: 0.0, falloff: 750.0, outer: 3000.0, max_cells: 250 };
+pub const MIST: Shape = Shape::veil(750.0, 3000.0, 250);
 
 /// Points along each side of a cell at which the glow is sampled.
 const SAMPLES: u32 = 8;
@@ -170,6 +179,20 @@ impl Halation {
         scratch: &mut [f32],
         light: &mut [f32],
     ) {
+        self.mix_parts(glow, layer, y, left, scratch, light.iter_mut().zip(iter::repeat(1.0)));
+    }
+
+    /// [Mixes](Self::mix) in only a part of the glow, which comes with the light of each pixel. The rest of
+    /// that light stays where it fell.
+    pub fn mix_parts<'a>(
+        &self,
+        glow: &Glow,
+        layer: usize,
+        y: usize,
+        left: usize,
+        scratch: &mut [f32],
+        pixels: impl Iterator<Item = (&'a mut f32, f32)>,
+    ) {
         let width = self.columns - 2 * self.reach;
         let (above, past) = self.cell_before(y);
         let [above, below] =
@@ -178,8 +201,8 @@ impl Halation {
         for (between, (above, below)) in scratch.iter_mut().zip(above.iter().zip(below)) {
             *between = above + (below - above) * past;
         }
-        let share = self.shares[layer];
-        for (light, &(at, past)) in light.iter_mut().zip(&self.between[left..]) {
+        for ((light, part), &(at, past)) in pixels.zip(&self.between[left..]) {
+            let share = self.shares[layer] * part;
             let glow = scratch[at] + (scratch[at + 1] - scratch[at]) * past;
             // Glowing light is missing where it fell, so an evenly lit patch stays as it is. The
             // stock's curves come from such patches and hold their glow already.

@@ -9,6 +9,7 @@ use super::exposure::limit_purity;
 use super::halation::{Glow, Halation};
 use super::lamps::{LampRecord, Lamps};
 use super::latent;
+use super::lens::Veiling;
 use super::look::Treatment;
 use super::rows::{BATCH, Ring, mirror, mirrored};
 use super::scatter::{MAX_REACH, Scatter};
@@ -30,7 +31,9 @@ pub struct Optics {
     /// Micrometres of film that a pixel covers.
     pitch: f64,
     scatter: Scatter,
-    /// The glows, in the order in which light takes them up.
+    /// What strays in the lens, before any of it gets to the film.
+    veils: Vec<Veiling>,
+    /// The glows of the film, in the order in which light takes them up.
     halations: Vec<Halation>,
     /// The [least light](Treatment::least_glowing) that glows.
     least_glowing: f32,
@@ -46,14 +49,25 @@ impl Optics {
             .map(|halo| Halation::new(width, height, pitch, halo, strength))
             .collect::<Result<_>>()?;
         let scatter = Scatter::new(pitch);
-        Ok(Self { width, height, pitch, scatter, halations, least_glowing: look.least_glowing() })
+        let least_glowing = look.least_glowing();
+        Ok(Self { width, height, pitch, scatter, veils: Vec::new(), halations, least_glowing })
+    }
+
+    /// The same behind a lens that strays light in these ways, before the film does anything with it.
+    pub fn behind(self, veils: Vec<Veiling>) -> Self {
+        Self { veils, ..self }
+    }
+
+    /// Every glow, that of the lens first.
+    fn glowing(&self) -> impl Iterator<Item = &Halation> {
+        self.veils.iter().map(|veil| &veil.halation).chain(&self.halations)
     }
 
     /// The rows of light that `rows` of the frame need.
     fn sources(&self, rows: &Range<usize>) -> Range<usize> {
         let reach = self.scatter.reach as isize;
         let near = rows.start as isize - reach..rows.end as isize + reach;
-        let far = self.halations.iter().map(|halation| halation.sources(rows));
+        let far = self.glowing().map(|halation| halation.sources(rows));
         far.fold(mirrored(near, self.height), |all, far| {
             all.start.min(far.start)..all.end.max(far.end)
         })
@@ -61,7 +75,7 @@ impl Optics {
 
     /// The most rows that a glow reaches on either side.
     fn reach(&self) -> usize {
-        self.halations.iter().map(Halation::reach).max().unwrap_or(0)
+        self.glowing().map(Halation::reach).max().unwrap_or(0)
     }
 
     /// The rows whose clipped pixels decide how brightly the lamps in `rows` shine.
@@ -81,7 +95,7 @@ pub struct Scratch {
 
 impl Scratch {
     pub fn new(optics: &Optics) -> Result<Self> {
-        let cells = optics.halations.iter().map(Halation::columns);
+        let cells = optics.glowing().map(Halation::columns);
         let row = cells.fold(optics.width + 2 * MAX_REACH, usize::max);
         Ok(Self { row: zeroed(row)?, light: zeroed(optics.width)? })
     }
@@ -95,7 +109,7 @@ pub struct Spread<'a> {
     /// Light before it spreads, one layer after another in each row.
     light: Ring<f32>,
     lamps: Lamps,
-    /// One for each of the optics' halations.
+    /// One for each that the optics have, in their [order](Optics::glowing).
     glows: Vec<Glow>,
     /// The most rows to read at a time, so that those still needed are held.
     batch: usize,
@@ -113,7 +127,7 @@ impl<'a> Spread<'a> {
         // them, and then the surroundings of the lamps in those.
         let ahead = optics.reach();
         let held = step + 2 * optics.scatter.reach + ahead + Lamps::reach(optics.pitch);
-        let glows = optics.halations.iter().map(|halation| Glow::new(halation, rows, step, ahead));
+        let glows = optics.glowing().map(|halation| Glow::new(halation, rows, step, ahead));
         Ok(Self {
             light: Ring::new(optics.width * 3, held.min(optics.height))?,
             lamps: Lamps::new(optics.width, optics.height, optics.pitch)?,
@@ -179,7 +193,7 @@ impl<'a> Spread<'a> {
             }
         });
         limit_purity(row);
-        for (halation, glow) in optics.halations.iter().zip(glows) {
+        for (halation, glow) in optics.glowing().zip(glows) {
             glow.add(halation, y, row, optics.least_glowing);
         }
     }
@@ -192,7 +206,7 @@ impl<'a> Spread<'a> {
         workers: &mut [W],
         scratch: impl Fn(&mut W) -> &mut Scratch + Sync,
     ) {
-        for (halation, glow) in self.optics.halations.iter().zip(&mut self.glows) {
+        for (halation, glow) in self.optics.glowing().zip(&mut self.glows) {
             glow.spread(halation, rows, workers, |worker| &mut scratch(worker).row);
         }
     }
@@ -209,13 +223,17 @@ impl<'a> Spread<'a> {
 
     /// That light itself, once it has spread. Noise stays negative.
     fn light(&self, layer: usize, y: usize, left: usize, scratch: &mut [f32], light: &mut [f32]) {
-        let &Self { optics: Optics { width, height, scatter, halations, .. }, .. } = self;
+        let &Self { optics: Optics { width, height, scatter, veils, halations, .. }, .. } = self;
         let row = |away: isize| {
             let row = self.light.get(mirror(y as isize + away, *height) as isize);
             &row[layer * width..][..*width]
         };
         scatter.row(layer, row, left, scratch, light);
-        for (halation, glow) in halations.iter().zip(&self.glows) {
+        let (strayed, glows) = self.glows.split_at(veils.len());
+        for (veil, glow) in veils.iter().zip(strayed) {
+            veil.mix(glow, layer, y, left, scratch, light);
+        }
+        for (halation, glow) in halations.iter().zip(glows) {
             halation.mix(glow, layer, y, left, scratch, light);
         }
     }

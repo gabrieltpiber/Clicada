@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use camapp_engine::dng::Area;
 use camapp_engine::film::{Average, Cut, Develop, Film, Look, Print};
 use camapp_engine::grain::Developer;
+use camapp_engine::kit::{Body, Kit, Optic};
 use camapp_engine::stock::N500T;
 
 use file::{TestDng, gain_map, longs, opcode_list, shorts, tag};
@@ -41,6 +42,8 @@ struct Case {
     look: Look,
     grain: bool,
     area: Area,
+    /// Its frame is developed whole, whatever `area` says.
+    kit: Option<(Body, Optic)>,
 }
 
 const WHOLE: Area = Area { left: 0, top: 0, width: WIDTH, height: HEIGHT };
@@ -50,18 +53,29 @@ const MIDDLE: Area = Area { left: 1500, top: 1000, width: 1024, height: 1024 };
 /// The lower right corner, thin enough for the border to matter.
 const CORNER: Area = Area { left: WIDTH - 1500, top: HEIGHT - 90, width: 1500, height: 90 };
 
-const CASES: [Case; 10] = [
-    Case { name: "smooth-whole", look: Look::Daylight, grain: false, area: WHOLE },
-    Case { name: "smooth-step", look: Look::Daylight, grain: false, area: STEP },
-    Case { name: "daylight-step", look: Look::Daylight, grain: true, area: STEP },
-    Case { name: "daylight-middle", look: Look::Daylight, grain: true, area: MIDDLE },
-    Case { name: "daylight-corner", look: Look::Daylight, grain: true, area: CORNER },
-    Case { name: "super16-step", look: Look::Super16, grain: true, area: STEP },
-    Case { name: "super16-middle", look: Look::Super16, grain: true, area: MIDDLE },
-    Case { name: "super16-corner", look: Look::Super16, grain: true, area: CORNER },
-    Case { name: "daylight-whole", look: Look::Daylight, grain: true, area: WHOLE },
-    Case { name: "super16-whole", look: Look::Super16, grain: true, area: WHOLE },
+const CASES: [Case; 17] = [
+    Case { name: "smooth-whole", look: Look::Daylight, grain: false, area: WHOLE, kit: None },
+    Case { name: "smooth-step", look: Look::Daylight, grain: false, area: STEP, kit: None },
+    Case { name: "daylight-step", look: Look::Daylight, grain: true, area: STEP, kit: None },
+    Case { name: "daylight-middle", look: Look::Daylight, grain: true, area: MIDDLE, kit: None },
+    Case { name: "daylight-corner", look: Look::Daylight, grain: true, area: CORNER, kit: None },
+    Case { name: "super16-step", look: Look::Super16, grain: true, area: STEP, kit: None },
+    Case { name: "super16-middle", look: Look::Super16, grain: true, area: MIDDLE, kit: None },
+    Case { name: "super16-corner", look: Look::Super16, grain: true, area: CORNER, kit: None },
+    Case { name: "daylight-whole", look: Look::Daylight, grain: true, area: WHOLE, kit: None },
+    Case { name: "super16-whole", look: Look::Super16, grain: true, area: WHOLE, kit: None },
+    with_kit("kit-standard", Body::FullFrame, Optic::Standard, false),
+    with_kit("kit-soft", Body::FullFrame, Optic::SoftFocus, false),
+    with_kit("kit-vintage", Body::FullFrame, Optic::VintageCompact, false),
+    with_kit("kit-plastic", Body::FullFrame, Optic::PlasticGlass, false),
+    with_kit("kit-35mm-grain", Body::FullFrame, Optic::Standard, true),
+    with_kit("kit-half-grain", Body::HalfFrame, Optic::Standard, true),
+    with_kit("kit-medium-grain", Body::MediumFormat, Optic::Standard, true),
 ];
+
+const fn with_kit(name: &'static str, body: Body, optic: Optic, grain: bool) -> Case {
+    Case { name, look: Look::Daylight, grain, area: WHOLE, kit: Some((body, optic)) }
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
@@ -110,12 +124,14 @@ fn measure(file: &File, case: &Case, threads: usize, rounds: usize) -> Result<()
 
 /// The bands of a render, one after another.
 fn render(file: &File, case: &Case, threads: usize) -> camapp_engine::Result<Vec<u8>> {
-    let film = Film::open_with_look(file, 0.0, case.look)?;
+    let kit = case.kit.map(|(body, optic)| Kit::new(body, optic, 35)).transpose()?;
+    let film = Film::open_with_kit(file, 0.0, case.look, 0, 1.0, 0.0, kit)?;
+    let area = if kit.is_some() { film.frame() } else { case.area };
     if case.grain {
         let grain = film.grain(&N500T, 0x0123_4567_89ab_cdef)?;
-        develop(film, case.area, threads, &mut Developer::new(&grain, threads)?)
+        develop(film, area, threads, &mut Developer::new(&grain, threads)?)
     } else {
-        develop(film, case.area, threads, &mut Average::new(&N500T)?)
+        develop(film, area, threads, &mut Average::new(&N500T)?)
     }
 }
 

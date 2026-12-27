@@ -8,6 +8,7 @@ mod developing;
 mod file;
 mod film;
 mod golden;
+mod kits;
 mod light;
 mod looks;
 mod reading;

@@ -1,8 +1,13 @@
 package com.camapp.probe
 
+import androidx.compose.ui.unit.dp
 import com.camapp.probe.queue.CachedScan
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
+import com.camapp.probe.render.CameraKit
+import com.camapp.probe.render.FilmBody
+import com.camapp.probe.render.Look
+import com.camapp.probe.render.Optic
 import com.camapp.probe.resources.Heat
 import com.camapp.probe.resources.ResourceState
 import java.io.File
@@ -35,6 +40,77 @@ class FrameWordsTest {
 
         assertTrue(frame(Stage.Waiting).detail.startsWith("Captured"))
         assertFalse(frame(Stage.Waiting).troubled)
+    }
+
+    @Test fun saysWhatAFrameLooksLikeOnceItIsDeveloped() {
+        val kit = CameraKit(FilmBody.HalfFrame, Optic.SoftFocus)
+        val taken = Recipe(Look.BleachBypass, kit = kit)
+        val ready = frame(Stage.Ready).copy(recipe = taken.format(), firstRecipe = taken.format())
+        assertEquals("Bleach Bypass" to "Half Frame, Soft Focus", ready.summary to ready.particulars)
+        assertEquals("Waiting", ready.copy(stage = Stage.Waiting).summary)
+        assertEquals("Missing", ready.copy(originalMissing = true).summary)
+        assertTrue(ready.copy(stage = Stage.Failed).particulars.startsWith("Original safe."))
+
+        // Without a camera to name, or a recipe that makes sense, there is still where the photo came from.
+        val plain = ready.copy(recipe = Recipe(Look.Silver).format())
+        assertEquals("Silver" to plain.detail, plain.summary to plain.particulars)
+        assertEquals("Ready" to frame(Stage.Ready).detail, frame(Stage.Ready).let { it.summary to it.particulars })
+    }
+
+    @Test fun marksOnlyFramesThatAreNoLongerWhatTheyWere() {
+        val taken = Recipe(Look.Silver)
+        val ready = frame(Stage.Ready).copy(recipe = taken.format(), firstRecipe = taken.format())
+        assertFalse(ready.edited)
+        assertTrue(ready.copy(recipe = Recipe(Look.Ochre).format()).edited)
+        // The queue never has the grain in its own recipe.
+        val grainy = scan.copy(recipe = taken.copy(grain = true).format())
+        assertTrue(ready.copy(scan = grainy).edited)
+        // A scan from before the last change says nothing about the next.
+        assertFalse(ready.copy(stage = Stage.Waiting, scan = grainy).edited)
+        assertFalse(frame(Stage.Ready).edited)
+    }
+
+    @Test fun saysWhetherAPrintIsEditedOnlyOnceTheOriginalIsKnown() {
+        val taken = Recipe(Look.Silver)
+        assertNull(printStatus(taken, original = null))
+        assertFalse(isEdited(taken, original = null))
+        assertEquals("As shot", printStatus(taken, taken))
+        assertEquals("Edited", printStatus(taken.copy(kit = CameraKit()), taken))
+    }
+
+    @Test fun turnsToTheNextFrameThatOpens() {
+        val roll = (5L downTo 1L).map { number ->
+            frame(Stage.Ready, missing = number == 3L).copy(number = number, original = File("CAM_$number.dng"))
+        }
+        fun from(number: Int, newer: Boolean) = roll.neighbour(File("CAM_$number.dng"), newer)?.number
+        assertEquals(5L, from(4, newer = true))
+        assertEquals(2L, from(4, newer = false))
+        assertEquals(4L, from(2, newer = true))
+        assertNull(from(5, newer = true))
+        assertNull(from(1, newer = false))
+        assertNull(from(9, newer = true))
+    }
+
+    @Test fun countsTheRoll() {
+        assertNull(photoCount(0, roomy = true))
+        assertEquals("1 photo", photoCount(1, roomy = true))
+        assertEquals("12 photos", photoCount(12, roomy = false))
+        assertEquals("12 photos, newest first", photoCount(12, roomy = true))
+    }
+
+    @Test fun fitsAsManyFramesInARowAsStayReadable() {
+        assertEquals(2, rollColumns(360.dp, landscape = false, fontScale = 1f))
+        assertEquals(4, rollColumns(740.dp, landscape = true, fontScale = 1f))
+        assertEquals(2, rollColumns(360.dp, landscape = false, fontScale = .85f))
+        assertEquals(1, rollColumns(360.dp, landscape = false, fontScale = 2f))
+        assertEquals(2, rollColumns(740.dp, landscape = true, fontScale = 2f))
+        assertEquals(5, rollColumns(1280.dp, landscape = true, fontScale = 1f))
+    }
+
+    @Test fun warnsBeforeALookIsGoneForGood() {
+        assertTrue("can't go back" in replacementNote("Black Sun", recoverable = false))
+        val note = replacementNote("Black Sun", recoverable = true)
+        assertTrue(note, "Black Sun" in note && "Reset" in note && "can't go back" !in note)
     }
 
     @Test fun offersOnlyWhatAMissingOriginalLeaves() {
