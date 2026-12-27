@@ -10,42 +10,46 @@ import androidx.activity.ComponentActivity
 import androidx.activity.viewModels
 import androidx.core.net.toUri
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
+import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.Look
+import com.camapp.probe.render.Optic
 import kotlinx.coroutines.*
+import java.io.File
 
-private val amber = Color(0xFFFFB76A)
-private val ink = Color(0xFF101112)
-private val paper = Color(0xFFE9E7E4)
 private val colors = darkColorScheme(
-    primary = amber, onPrimary = ink,
-    background = ink, onBackground = paper,
-    surface = ink, onSurface = paper, onSurfaceVariant = Color(0xFFB5B2AE),
+    primary = TactilePalette.orangeGlow, onPrimary = TactilePalette.bodyBg,
+    background = TactilePalette.bodyBg, onBackground = TactilePalette.paper,
+    surface = TactilePalette.bodyBg, onSurface = TactilePalette.paper, onSurfaceVariant = Color(0xFFB5B2AE),
     surfaceContainerHigh = Color(0xFF1F2123),
     outline = Color(0xFF8A8783), outlineVariant = Color(0xFF626468),
 )
 
 private const val IN_DARKROOM = "inDarkroom"
-private const val NEW_PHOTOS_HINT = "Preview is approximate. You can change the look in the darkroom."
 private const val IMPORT_HINT = "You can still import a DNG from this phone. The darkroom doesn't need the camera."
+
+/** How long the finder stays dark for a photo, and how long the darkroom key says that it was saved. */
+private const val BLACKOUT_MILLIS = 110L
+private const val SAVED_MILLIS = 2_200L
 
 /** What a tap on the preview does, or null if this camera ignores taps. */
 private val CameraProfile.tapAction: String?
@@ -57,10 +61,17 @@ private val CameraProfile.tapAction: String?
         }
     }
 
+/** What AF-L can hold on this camera, or null if that is nothing. */
+private val CameraProfile.lockable: String?
+    get() = listOfNotNull("focus".takeIf { autofocus }, "exposure".takeIf { locksExposure })
+        .joinToString(" and ").ifEmpty { null }
+
 class MainActivity : ComponentActivity() {
     private var resumed by mutableStateOf(false)
     private var allowed by mutableStateOf(false)
-    private var quadrant = 0
+
+    /** How the phone is held, in degrees clockwise from upright. The screen doesn't have to follow. */
+    private var quadrant by mutableIntStateOf(0)
     private val darkroom by viewModels<DarkroomModel>()
 
     /** Kept here rather than in the composition, so that [onStart] knows which screen comes back. */
@@ -128,14 +139,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         darkroomShown = savedInstanceState?.getBoolean(IN_DARKROOM) ?: false
-        quadrant = (360 - (window.decorView.display?.rotation ?: 0) * 90) % 360
+        quadrant = screenQuadrant(window.decorView.display?.rotation)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK)
         )
         setContent {
             MaterialTheme(colorScheme = colors) {
-                Surface(Modifier.fillMaxSize(), color = ink) {
+                Surface(Modifier.fillMaxSize(), color = TactilePalette.bodyBg) {
                     Probe()
                 }
             }
@@ -150,7 +161,10 @@ class MainActivity : ComponentActivity() {
             denied = !it
         }
         var info by rememberSaveable { mutableStateOf(false) }
-        var choosingLook by rememberSaveable { mutableStateOf(false) }
+        var sheet by rememberSaveable { mutableStateOf<KitSheet?>(null) }
+        var grid by rememberSaveable { mutableStateOf(false) }
+        /** The original of the last photo, for as long as the darkroom key says that it was saved. */
+        var saved by remember { mutableStateOf<File?>(null) }
         var attempt by remember { mutableIntStateOf(0) }
         val phone by darkroom.resources.collectAsState()
         val frames by darkroom.queueFrames.collectAsState()
@@ -163,13 +177,20 @@ class MainActivity : ComponentActivity() {
         var profile by remember(allowed, attempt) { mutableStateOf<CameraProfile?>(null) }
         // Unlike the status, this outlasts a visit to the darkroom, as the camera isn't read again after it.
         var unreadable by remember(allowed, attempt) { mutableStateOf<String?>(null) }
-        var last by remember(active, attempt) { mutableStateOf<String?>(null) }
+        var refusal by remember(active, attempt) { mutableStateOf<String?>(null) }
+        var reading by remember(active, attempt) { mutableStateOf<ExposureReading?>(null) }
+        var locked by remember(active, attempt) { mutableStateOf(false) }
         var ev by remember(active, attempt) { mutableIntStateOf(0) }
         val connection = remember(active, attempt) { CameraConnection() }
         val shooting = status == CameraStatus.Capturing || status == CameraStatus.Writing
         // Corrects what was set ahead of this without knowing of the hold. This isn't whether it is active, or
         // the queue would only hear of the camera after the activity has resumed.
         SideEffect { darkroom.setCameraOpen(wanted) }
+        LaunchedEffect(saved) {
+            if (saved == null) return@LaunchedEffect
+            delay(SAVED_MILLIS)
+            saved = null
+        }
         LaunchedEffect(phone, shooting) { hold = hold.next(phone, shooting) }
         LaunchedEffect(allowed, attempt) {
             if (!allowed) return@LaunchedEffect
@@ -189,164 +210,206 @@ class MainActivity : ComponentActivity() {
             Darkroom(darkroom) { inDarkroom = false }
             return
         }
-        val inUse = allowed && hold == CameraHold.Open
-        val raw = profile?.raw
+        val camera = profile
         val newLook = darkroom.newPhotoLook
-        val ready = active && raw != null && newLook != null && status == CameraStatus.Streaming && phone.canUseCamera
-        CameraLayout(header = {
-            ScreenHeader("CamApp") {
-                TextButton({ info = true }, enabled = allowed && profile != null) { Text("Sensor") }
-                TextButton({ inDarkroom = true }, enabled = !shooting) { Text("Darkroom") }
-            }
-        }, viewfinder = { modifier ->
-            Box(modifier.background(Color.Black), Alignment.Center) {
-                val camera = profile
-                val failure = unreadable ?: (status as? CameraStatus.Error)?.message
-                when {
-                    !allowed -> CameraPrompt(denied,
-                        { permission.launch(CAMERA) },
-                        { startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            "package:$packageName".toUri())) },
-                        { inDarkroom = true })
-                    hold == CameraHold.Cooling -> CameraNotice("Camera cooling down.",
-                        "You can reopen it once your phone has cooled. Your photos are still in the darkroom.",
-                        reopen = null, darkroom = { inDarkroom = true })
-                    hold == CameraHold.ReadyToReopen -> CameraNotice("Camera cooled down.",
-                        "You can take photos again.",
-                        reopen = { hold = hold.reopen() }, darkroom = { inDarkroom = true })
-                    failure != null -> CameraNotice(failure, IMPORT_HINT,
-                        reopen = { attempt++ }, darkroom = { inDarkroom = true })
-                    active && camera != null -> key(camera, attempt) {
-                        AndroidView(factory = { context ->
-                            Viewfinder(context, camera, { texture ->
-                                connection.attach(context, camera, texture, darkroom.negatives,
-                                    onStatus = { status = it }, onMessage = { last = it })
-                            }, connection::detach, connection::meter).apply {
-                                // Some cameras can do only one of the two at a point.
-                                camera.tapAction?.let {
-                                    contentDescription = "Viewfinder. Activate to $it at the centre."
+        val kit = darkroom.cameraKit
+        val ready = active && camera?.raw != null && newLook != null && status == CameraStatus.Streaming && phone.canUseCamera
+        val openDarkroom = {
+            sheet = null
+            inDarkroom = true
+        }
+        var peeking by remember { mutableStateOf(false) }
+        var shut by remember { mutableStateOf(false) }
+        LaunchedEffect(shut) {
+            if (!shut) return@LaunchedEffect
+            delay(BLACKOUT_MILLIS)
+            shut = false
+        }
+        LaunchedEffect(ev, connection, status) {
+            if (ready) connection.exposure(ev)
+        }
+        BackHandler(enabled = sheet != null) { sheet = null }
+
+        val wide = LocalConfiguration.current.orientation == ORIENTATION_LANDSCAPE
+        // The photo turns with the phone, even while the screen doesn't.
+        val landscape = camera?.let { captureRotation(it.orientation, quadrant) % 180 == 0 } ?: wide
+        val turned = (quadrant - screenQuadrant(LocalView.current.display?.rotation)) % 180 != 0
+        val framing = Framing.of(kit, landscape, turned)
+        val optics = opticMix(if (peeking) Optic.Standard else kit.optic)
+
+        val nextNumber by darkroom.nextFrameNumber.collectAsState()
+        val steps = camera?.exposureRange?.takeIf { camera.exposureStep > 0 && it.first < it.last } ?: 0..0
+        val stops = camera?.exposureStep ?: 0f
+        val view = LocalView.current
+        val controls = CameraControls(
+            counter = { FrameCounter(counterReading(nextNumber ?: 1L), it) },
+            shutter = {
+                ShutterButton(ready, it) {
+                    // Another may be chosen before the photo is saved.
+                    val recipe = Recipe(darkroom.newPhotoLook ?: return@ShutterButton, kit = darkroom.cameraKit)
+                    shut = true
+                    connection.shoot(quadrant, recipe,
+                        onAccepted = darkroom::dismissCaptureProblems, // They were on this screen until now.
+                        onSaved = { photo ->
+                            darkroom.registerCapture(photo.file, recipe, photo.noted)
+                            runOnUiThread { saved = photo.file }
+                        },
+                        onProblem = darkroom::reportCaptureProblem)
+                }
+            },
+            readout = { ExposureReadout(ev * stops, enabled = ready && steps != 0..0, it) { ev = 0 } },
+            wheel = {
+                ExposureWheel(ev, steps, stops, enabled = ready && steps != 0..0, it) { step ->
+                    if (step == ev) return@ExposureWheel
+                    ev = step
+                    view.tick()
+                }
+            },
+            lock = {
+                LockKey(locked, camera?.lockable, enabled = ready, it) { on ->
+                    locked = on
+                    connection.setLocked(on)
+                }
+            },
+            grid = { GridKey(grid, it) { on -> grid = on } },
+            darkroom = {
+                val number = frames?.find { frame -> frame.original == saved }?.number
+                val note = darkroomNote(shooting, saved != null, number, frames?.size)
+                SafelightKey(note, lit = saved != null && !shooting, enabled = !shooting, it, openDarkroom)
+            },
+        )
+
+        Column(Modifier.fillMaxSize().background(TactilePalette.bodyBg).safeDrawingPadding()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                // A screen reader mustn't find what the sheet covers.
+                val behind = if (sheet == null) Modifier else Modifier.clearAndSetSemantics {}
+                CameraBody(wide, controls, Modifier.fillMaxSize().then(behind)) { modifier ->
+                    Column(modifier) {
+                        Notices(buildList {
+                            darkroom.newPhotoLookProblem?.let { add(it) }
+                            captureProblems.forEach { add(Notice(it.text, failed = true)) }
+                            refusal?.let { add(Notice(it, failed = true)) }
+                            if (allowed && camera != null && camera.raw == null) {
+                                add(Notice("No supported Bayer RAW size on this camera. $IMPORT_HINT", failed = false))
+                            }
+                        })
+                        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(Color.Black), Alignment.Center) {
+                            val failure = unreadable ?: (status as? CameraStatus.Error)?.message
+                            when {
+                                !allowed -> CameraPrompt(denied,
+                                    { permission.launch(CAMERA) },
+                                    { startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        "package:$packageName".toUri())) },
+                                    openDarkroom)
+                                hold == CameraHold.Cooling -> CameraNotice("Camera cooling down.",
+                                    "You can reopen it once your phone has cooled. Your photos are still in the darkroom.",
+                                    reopen = null, darkroom = openDarkroom)
+                                hold == CameraHold.ReadyToReopen -> CameraNotice("Camera cooled down.",
+                                    "You can take photos again.",
+                                    reopen = { hold = hold.reopen() }, darkroom = openDarkroom)
+                                failure != null -> CameraNotice(failure, IMPORT_HINT,
+                                    reopen = { attempt++ }, darkroom = openDarkroom,
+                                    report = { info = true }.takeIf { camera != null })
+                                active && camera != null -> {
+                                    key(camera, attempt) {
+                                        LivePreview(camera, connection, darkroom.negatives, framing, optics,
+                                            onStatus = {
+                                                status = it
+                                                if (it == CameraStatus.Capturing) refusal = null
+                                            },
+                                            onReading = { reading = it },
+                                            onRefusal = { refusal = it })
+                                    }
+                                    val readout = FinderReadout(camera.lockable.takeIf { locked }, grid, peeking, kit.focalMm, reading,
+                                        "Opening camera…".takeIf { status == CameraStatus.Opening })
+                                    FinderOverlay(framing, optics, readout, shut,
+                                        chooseFocal = { darkroom.chooseCameraKit(kit.copy(focalMm = it)) },
+                                        showReport = { info = true })
                                 }
                             }
-                        }, modifier = Modifier.fillMaxSize())
-                        Text(camera.raw?.let { "RAW    ${it.width} × ${it.height}" } ?: "PREVIEW ONLY",
-                            Modifier.align(Alignment.TopStart).padding(12.dp)
-                                .background(Color.Black.copy(alpha = .7f)).padding(8.dp),
-                            color = amber, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                        }
                     }
                 }
+                sheet?.let { KitSheets(it, kit, newLook, wide, landscape, close = { sheet = null }) }
             }
-        }, controls = {
-            FilmStrip(frames.orEmpty(), enabled = !shooting) {
-                darkroom.open(it)
-                inDarkroom = true
-            }
-            // Imports start with this look too, and they don't need the camera.
-            NewPhotosButton(newLook, enabled = !shooting) { choosingLook = true }
-            darkroom.newPhotoLookProblem?.let {
-                StatusText(it.text, it.failed, MaterialTheme.typography.bodySmall)
-            }
-            captureProblems.forEach { StatusText(it.text, failed = true, MaterialTheme.typography.bodySmall) }
-            if (inUse) {
-                val message = if (unreadable != null) "Camera unavailable" else when (status) {
-                    CameraStatus.Opening -> "Opening camera…"
-                    CameraStatus.Capturing -> "Capturing…"
-                    CameraStatus.Writing -> "Saving original…"
-                    is CameraStatus.Error -> "Camera stopped"
-                    CameraStatus.Streaming -> if (raw == null) "No supported Bayer RAW size on this camera"
-                        else last ?: "Ready to shoot   ·   ${profile?.tapAction?.let { "Tap to $it" } ?: "DNG"}"
-                }
-                Text(message, Modifier.padding(6.dp), fontSize = 13.sp)
-                val current = profile
-                if (current != null && raw == null) {
-                    Text(IMPORT_HINT, Modifier.padding(horizontal = 16.dp), fontSize = 13.sp,
-                        textAlign = TextAlign.Center)
-                    OutlinedButton({ inDarkroom = true }) { Text("Open darkroom") }
-                }
-                if (current != null && current.exposureStep > 0 && current.exposureRange != 0..0) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton({ ev-- }, enabled = ready && ev > current.exposureRange.first,
-                            modifier = Modifier.semantics { contentDescription = "Decrease exposure" }) { Text("−") }
-                        val value = "EV %+.1f".format(ev * current.exposureStep)
-                        TextButton({ ev = 0 }, enabled = ready, modifier = Modifier.semantics {
-                            contentDescription = "Reset exposure"
-                            stateDescription = value
-                        }) { Text(value) }
-                        TextButton({ ev++ }, enabled = ready && ev < current.exposureRange.last,
-                            modifier = Modifier.semantics { contentDescription = "Increase exposure" }) { Text("+") }
-                    }
-                }
-                LaunchedEffect(ev, connection, status) {
-                    if (ready) connection.exposure(ev)
-                }
-            }
-        }, shutter = {
-            if (inUse) {
-                Box(Modifier.padding(bottom = 12.dp).size(76.dp).clip(CircleShape)
-                    .border(2.dp, if (ready) amber else Color.Gray, CircleShape)
-                    .clickable(enabled = ready, role = Role.Button) {
-                        // Another may be chosen before the photo is saved.
-                        val look = darkroom.newPhotoLook ?: return@clickable
-                        connection.shoot(quadrant, Recipe(look),
-                            onAccepted = darkroom::dismissCaptureProblems, // They were on this screen until now.
-                            onSaved = { darkroom.registerCapture(it.file, look, it.noted) },
-                            onProblem = darkroom::reportCaptureProblem)
-                    }
-                    .semantics { contentDescription = "Capture RAW photo" }
-                    .padding(6.dp).background(if (ready) Color.White else Color.DarkGray, CircleShape))
-            }
-        })
+            // It works without the camera too, as imports start with this film.
+            EquipmentRail(kit.body, kit.optic, newLook ?: factoryLook, sheet, printMode = false, landscape,
+                enabled = newLook != null,
+                onSelectSheet = {
+                    peeking = false
+                    sheet = if (sheet == it) null else it
+                },
+                peeking, onPeekChange = { peeking = it })
+        }
         if (info) SensorDialog(profile) { info = false }
-        if (choosingLook && newLook != null) {
-            val close = { choosingLook = false }
-            LookList(newLook, close, "New photos start as", NEW_PHOTOS_HINT) {
+    }
+
+    /** The open [sheet] of the camera. A choice closes it, and only counts for photos from then on. */
+    @Composable
+    private fun KitSheets(sheet: KitSheet, kit: CameraKit, look: Look?, wide: Boolean, landscape: Boolean, close: () -> Unit) {
+        when (sheet) {
+            KitSheet.Body -> BodyChooserSheet(kit.body, "Frame shape and grain", landscape, {
+                darkroom.chooseCameraKit(kit.copy(body = it))
                 close()
-                darkroom.chooseNewPhotoLook(it)
-            }
+            }, close)
+            KitSheet.Lens -> LensChooserSheet(kit.optic, "How the glass draws light", landscape, {
+                darkroom.chooseCameraKit(kit.copy(optic = it))
+                close()
+            }, close)
+            KitSheet.Film -> if (look != null) FilmChooserSheet(look,
+                if (wide) "Revealed in the darkroom. Imports start with it too." else "Revealed in the darkroom",
+                requireReferenceConfirm = true, landscape, {
+                    darkroom.chooseNewPhotoLook(it)
+                    close()
+                }, close)
         }
     }
 }
 
-/** Says what new photos start with, once that is known, and leads to the other looks. */
-@Composable
-private fun NewPhotosButton(look: Look?, enabled: Boolean, open: () -> Unit) = TextButton(
-    open,
-    Modifier.heightIn(min = 48.dp).semantics { onClick("Choose another look", action = null) },
-    enabled && look != null,
-) { Text("New photos: ${look?.label ?: "…"}") }
+/** What [quadrant][stableQuadrant] the screen is turned for, by the rotation of its display. */
+private fun screenQuadrant(rotation: Int?) = (360 - (rotation ?: 0) * 90) % 360
 
-/**
- * The picture above its controls, or beside them where there is little height to share. If that isn't
- * enough, as with large text, the controls scroll instead of squeezing out the picture or the shutter.
- */
+/** What the [camera] sees, for as long as this is on screen. The callbacks come on the UI thread. */
 @Composable
-private fun CameraLayout(
-    header: @Composable () -> Unit,
-    viewfinder: @Composable (Modifier) -> Unit,
-    controls: @Composable ColumnScope.() -> Unit,
-    shutter: @Composable () -> Unit,
-) = Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-    val panel: @Composable ColumnScope.() -> Unit = {
-        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
-            horizontalAlignment = Alignment.CenterHorizontally, content = controls)
-        shutter()
+private fun LivePreview(
+    camera: CameraProfile,
+    connection: CameraConnection,
+    negatives: Negatives,
+    framing: Framing,
+    optics: OpticMix,
+    onStatus: (CameraStatus) -> Unit,
+    onReading: (ExposureReading) -> Unit,
+    onRefusal: (String) -> Unit,
+) = AndroidView(factory = { context ->
+    Viewfinder(context, camera, { texture ->
+        connection.attach(context, camera, texture, negatives, onStatus, onReading, onRefusal)
+    }, connection::detach, connection::meter).apply {
+        // Some cameras can do only one of the two at a point.
+        camera.tapAction?.let { contentDescription = "Viewfinder. Activate to $it at the centre." }
     }
-    header()
-    if (LocalConfiguration.current.orientation == ORIENTATION_LANDSCAPE) {
-        Row(Modifier.weight(1f)) {
-            viewfinder(Modifier.weight(1f).fillMaxHeight())
-            Column(Modifier.width(280.dp).fillMaxHeight(), Arrangement.Center, Alignment.CenterHorizontally, panel)
-        }
-    } else {
-        viewfinder(Modifier.weight(1f).fillMaxWidth())
-        val tallest = LocalConfiguration.current.screenHeightDp.dp * .5f
-        Column(Modifier.fillMaxWidth().heightIn(max = tallest).padding(top = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, content = panel)
-    }
+}, Modifier.fillMaxSize(), update = { it.show(framing, optics) })
+
+/** What went wrong, above the finder instead of over it. With large text it scrolls, so that the finder keeps its place. */
+@Composable
+private fun Notices(notices: List<Notice>) {
+    if (notices.isEmpty()) return
+    val tallest = LocalConfiguration.current.screenHeightDp.dp * .2f
+    Column(
+        Modifier.fillMaxWidth().background(Color(0xFF1A1413)).heightIn(max = tallest)
+            .verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+        Arrangement.spacedBy(6.dp),
+    ) { for (notice in notices) StatusText(notice.text, notice.failed, MaterialTheme.typography.bodySmall) }
 }
 
 /** Why there is no picture. The darkroom is always there, but [reopen] only once that can work. */
 @Composable
-private fun CameraNotice(title: String, detail: String, reopen: (() -> Unit)?, darkroom: () -> Unit) {
+private fun CameraNotice(
+    title: String,
+    detail: String,
+    reopen: (() -> Unit)?,
+    darkroom: () -> Unit,
+    report: (() -> Unit)? = null,
+) {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Text(title, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 20.sp,
@@ -354,13 +417,14 @@ private fun CameraNotice(title: String, detail: String, reopen: (() -> Unit)?, d
         Text(detail, Modifier.padding(top = 8.dp), textAlign = TextAlign.Center)
         if (reopen != null) Button(reopen, Modifier.padding(top = 16.dp)) { Text("Reopen camera") }
         OutlinedButton(darkroom, Modifier.padding(top = 8.dp)) { Text("Open darkroom") }
+        if (report != null) TextButton(report) { Text("Camera report") }
     }
 }
 
 @Composable
 private fun CameraPrompt(denied: Boolean, request: () -> Unit, settings: () -> Unit, darkroom: () -> Unit) {
     Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState())) {
-        Text("RAW CAMERA", color = amber, fontFamily = FontFamily.Monospace)
+        Text("RAW CAMERA", color = TactilePalette.orangeGlow, fontFamily = FontFamily.Monospace)
         Text("Keep the negative", fontSize = 28.sp, modifier = Modifier.padding(vertical = 12.dp))
         Text(if (denied) "Camera access is off. Allow access to take new photos."
             else "Shoot a DNG on this phone. Originals stay private until you export them. Uninstalling removes private copies.")

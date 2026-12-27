@@ -7,6 +7,7 @@ import com.camapp.probe.queue.QueueSnapshot
 import com.camapp.probe.queue.ScanSnapshot
 import java.io.File
 import java.io.IOException
+import java.util.zip.CRC32
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -23,7 +24,7 @@ class QueueBackupTest {
         last = 9,
         paused = true,
         frames = listOf(
-            FrameSnapshot(7, "CAM_7_1.dng", 1_000, 2_000, "look=Silver\nstops=-0.5", State.Ready, ScanSnapshot("id", "a\nb")),
+            FrameSnapshot(7, "CAM_7_1.dng", 1_000, 2_000, "look=Silver\nstops=-0.5", State.Ready, ScanSnapshot("id", "a\nb"), "look=Ochre\n"),
             FrameSnapshot(2, "IMP_2_1.dng", 3_000, 4_000, "tab\there, \\n and \\\\\r\n", State.Unfinished, null),
             FrameSnapshot(3, "CAM_é_1.dng", 0, 0, "", State.Deleting, null),
         ),
@@ -36,6 +37,29 @@ class QueueBackupTest {
             assertEquals(each, backup.read())
         }
         assertEquals(listOf(file.name), file.parentFile!!.list()!!.toList())
+    }
+
+    /** From before the first recipe was kept. What the frame has by then is the closest. */
+    @Test fun readsWhatTheFirstVersionWrote() {
+        val body = "CamApp queue 1\n9\ntrue\n" +
+            "7\tCAM_7_1.dng\t1000\t2000\tReady\tlook=Silver\\nstops=-0.5\tid\ta\\nb\n" +
+            "3\tCAM_3_1.dng\t0\t0\tDeleting\t\t\t\n"
+        val checksum = CRC32().apply { update(body.toByteArray()) }.value.toString(16)
+        file.parentFile!!.mkdirs()
+        file.writeText(body + checksum)
+        val silver = "look=Silver\nstops=-0.5"
+        val old = QueueSnapshot(
+            last = 9,
+            paused = true,
+            frames = listOf(
+                FrameSnapshot(7, "CAM_7_1.dng", 1_000, 2_000, silver, State.Ready, ScanSnapshot("id", "a\nb"), silver),
+                FrameSnapshot(3, "CAM_3_1.dng", 0, 0, "", State.Deleting, null, ""),
+            ),
+        )
+        val backup = backup
+        assertEquals(old, backup.read())
+        backup.write(snapshot)
+        assertEquals(snapshot, backup.read())
     }
 
     @Test fun writesOnlyWhatHasChanged() {

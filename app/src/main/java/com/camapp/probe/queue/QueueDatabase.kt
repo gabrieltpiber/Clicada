@@ -1,6 +1,7 @@
 package com.camapp.probe.queue
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Embedded
@@ -15,6 +16,7 @@ import androidx.room.RoomDatabase
 import androidx.room.SkipQueryVerification
 import androidx.room.Transaction
 import androidx.room.Update
+import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import java.io.File
 import kotlinx.coroutines.flow.Flow
@@ -44,6 +46,8 @@ internal data class FrameRow(
     /** Whether the original is gone, although nobody deleted it here. */
     val missing: Boolean = false,
     val deleting: Boolean = false,
+    /** The [recipe] that the frame began with, which stays. Never null in practice, see [KeepFirstRecipe]. */
+    @ColumnInfo(name = "first_recipe") val firstRecipe: String? = recipe,
     @Embedded(prefix = "scan_") val scan: ScanRow? = null,
 )
 
@@ -115,6 +119,13 @@ internal interface QueueDao {
     @Query("SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'frames'), 0)")
     suspend fun lastNumber(): Long
 
+    /**
+     * The highest number of a frame that is still there. Room can't watch the table of [lastNumber], but that only
+     * changes along with this one.
+     */
+    @Query("SELECT COALESCE(MAX(number), 0) FROM frames")
+    fun observeHighest(): Flow<Long>
+
     /** Fails if a file already has a row. Ignoring that instead would still use up a number. */
     @Insert
     suspend fun insert(rows: List<FrameRow>)
@@ -151,7 +162,18 @@ internal interface QueueDao {
     }
 }
 
-@Database(entities = [FrameRow::class, Control::class], version = 1)
+/**
+ * Version 1 didn't keep what a frame began with. The recipe that it has by now is the closest that is left, and an
+ * edit no longer changes it from here on. SQLite can't add a column that is never null without a made-up default.
+ */
+private object KeepFirstRecipe : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE frames ADD COLUMN first_recipe TEXT")
+        db.execSQL("UPDATE frames SET first_recipe = recipe")
+    }
+}
+
+@Database(entities = [FrameRow::class, Control::class], version = 2)
 internal abstract class QueueDatabase : RoomDatabase() {
     abstract fun queue(): QueueDao
 
@@ -182,6 +204,7 @@ internal abstract class QueueDatabase : RoomDatabase() {
             val watch = CorruptionWatch()
             return Room.databaseBuilder(context, QueueDatabase::class.java, file.path)
                 .openHelperFactory(watch)
+                .addMigrations(KeepFirstRecipe)
                 // Writes are few and short, and one that was acknowledged has to survive a power cut.
                 .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
                 .addCallback(object : RoomDatabase.Callback() {

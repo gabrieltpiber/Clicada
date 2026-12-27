@@ -31,6 +31,21 @@ private const val WARM = "look=Warm\ngrain=false"
 private const val COOL = "look=Cool\ngrain=false"
 private const val GRAINY = "look=Warm\ngrain=true"
 
+/** Turns the database into one as the first version made it, with a single frame. See schemas/…QueueDatabase/1.json. */
+private val VERSION_1 = listOf(
+    "DROP TABLE frames",
+    "CREATE TABLE `frames` (`number` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `file` TEXT NOT NULL, " +
+        "`modified` INTEGER NOT NULL, `size` INTEGER NOT NULL, `recipe` TEXT NOT NULL, `position` INTEGER NOT NULL, " +
+        "`stage` TEXT NOT NULL, `failure` TEXT, `job` TEXT, `interruptions` INTEGER NOT NULL, " +
+        "`missing` INTEGER NOT NULL, `deleting` INTEGER NOT NULL, `scan_id` TEXT, `scan_recipe` TEXT, " +
+        "`scan_width` INTEGER, `scan_height` INTEGER)",
+    "CREATE UNIQUE INDEX `index_frames_file` ON `frames` (`file`)",
+    "INSERT INTO frames (number, file, modified, size, recipe, position, stage, interruptions, missing, deleting) " +
+        "VALUES (1, 'CAM_1_1.dng', 1, 1, '$COOL', 1, 'Waiting', 0, 0, 0)",
+    "UPDATE room_master_table SET identity_hash = '4d95ac128a0e776b9079e886f5e8c7e4'",
+    "PRAGMA user_version = 1",
+)
+
 /** What becomes of the frames once their database is damaged or gone. */
 class QueueCorruptionTest {
     private lateinit var originals: File
@@ -416,11 +431,31 @@ class QueueCorruptionTest {
         assertEquals(5L, register("CAM_5_1.dng").number)
     }
 
+    /** What such a photo began with is no longer known, so it is what it has by then. */
+    @Test fun aDatabaseFromBeforeFirstRecipesWereKeptIsUpgraded() = test {
+        val original = register("CAM_1_1.dng").original
+        closeDatabases()
+        openDirectly { sql -> VERSION_1.forEach(sql::execSQL) }
+        restart()
+        assertEquals(COOL to COOL, queue.find(original)?.run { recipe to firstRecipe })
+        assertEquals(DevelopmentOutcome.Developed, queue.developNext { photo() })
+        queue.develop(original, GRAINY)
+        assertFalse(aside.exists())
+        assertEquals(2L, register("CAM_2_1.dng").number)
+
+        restart()
+        assertEquals(GRAINY to COOL, queue.find(original)?.run { recipe to firstRecipe })
+        corruptAfterClosing()
+        restart()
+        assertEquals(GRAINY to COOL, queue.find(original)?.run { recipe to firstRecipe })
+        assertTrue(aside.isFile)
+    }
+
     /** That is a mistake in the app, and nothing is wrong with the photos. */
     @Test fun aMissingMigrationIsNoCorruption() = test {
         register("CAM_1_1.dng")
         closeDatabases()
-        val later = object : SupportSQLiteOpenHelper.Callback(2) {
+        val later = object : SupportSQLiteOpenHelper.Callback(3) {
             override fun onCreate(db: SupportSQLiteDatabase): Unit = throw AssertionError("It is there already")
             override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int): Unit =
                 throw IllegalStateException("No migration from $oldVersion to $newVersion") // As Room does.
@@ -430,7 +465,7 @@ class QueueCorruptionTest {
             .builder(InstrumentationRegistry.getInstrumentation().targetContext).name(database.path).callback(later).build()
         watch.create(configuration).use { helper ->
             val failure = assertThrows(IllegalStateException::class.java) { helper.writableDatabase }
-            assertEquals("No migration from 1 to 2", failure.message)
+            assertEquals("No migration from 2 to 3", failure.message)
         }
         assertFalse(watch.corrupt)
         restart()

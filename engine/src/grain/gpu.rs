@@ -343,7 +343,7 @@ fn pack_codes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grain::{Layer, SUPER16_COARSENESS};
+    use crate::grain::{Layer, MEDIUM_COARSENESS, SAMPLES, SUPER16_COARSENESS};
     use crate::stock::N500T;
 
     const FRAME: [u32; 2] = [4064, 3044];
@@ -351,8 +351,11 @@ mod tests {
 
     #[test]
     fn has_room_for_the_frames_it_promises() {
-        for stock in [N500T, N500T.coarser(SUPER16_COARSENESS)] {
-            for (width, height) in [(3000, 2000), (4064, 3044), (3044, 4064), (8192, 8192)] {
+        let formats = [SUPER16_COARSENESS, MEDIUM_COARSENESS].map(|by| N500T.coarser(by));
+        for stock in [N500T].into_iter().chain(formats) {
+            for (width, height) in
+                [(1000, 600), (3000, 2000), (4064, 3044), (3044, 4064), (8192, 8192)]
+            {
                 Packed::new(&Grain::new(&stock, 1, width, height).unwrap()).unwrap();
             }
         }
@@ -392,8 +395,9 @@ mod tests {
 
     #[test]
     fn selects_the_same_counts() {
-        for side in [1000, 4064, 8192] {
-            let grain = Grain::new(&N500T, 1, side, side).unwrap();
+        let medium = N500T.coarser(MEDIUM_COARSENESS);
+        for (stock, side) in [(N500T, 1000), (N500T, 4064), (N500T, 8192), (medium, 3060)] {
+            let grain = Grain::new(&stock, 1, side, side).unwrap();
             for class in grain.layers.iter().flat_map(|layer| &layer.classes) {
                 for band in 0..BANDS {
                     let mut packed = Vec::new();
@@ -446,10 +450,11 @@ mod tests {
         }
     }
 
-    /// The clouds of the smallest frame, a small one, the usual one and the largest.
-    fn for_all_stamps(check: impl Fn(&Stamps)) {
+    /// The clouds of the smallest frame, a small one, about the smallest that gets grain, the usual one
+    /// and the largest.
+    fn for_all_stamps(mut check: impl FnMut(&Stamps)) {
         for stock in [N500T, N500T.coarser(SUPER16_COARSENESS)] {
-            for [width, height] in [[1, 1], [64, 48], FRAME, [8192, 8192]] {
+            for [width, height] in [[1, 1], [64, 48], [1008, 756], FRAME, [8192, 8192]] {
                 let grain = Grain::new(&stock, 1, width, height).unwrap();
                 for class in grain.layers.iter().flat_map(|layer| &layer.classes) {
                     check(&class.stamps);
@@ -576,6 +581,86 @@ mod tests {
                 assert_eq!(dyed, expected, "{x},{y}");
             }
         });
+    }
+
+    /// The dye that `stamp_direct` of the shader leaves in the first slab of a region of so many words.
+    /// Panics if an index leaves the buffer, even one that only leads to another, or if a shift has no
+    /// meaning in GLSL.
+    fn stamp_direct(stamps: &Stamps, blocks: [u32; 2], [x, y]: [i32; 2]) -> Vec<u32> {
+        let half_widths = half_widths(stamps).unwrap();
+        let packed: Vec<u32> = pack_half_widths(&half_widths).collect();
+        let furthest = half_widths[0] as i32;
+        let mut dye = vec![0; (blocks[0] * blocks[1]) as usize];
+        let x = x + 256;
+        let word = [(x - furthest + 31) >> 8, (y - furthest + 31) >> 7];
+        if word[0] as u32 > blocks[0] {
+            return dye;
+        }
+        let x = x - word[0] * 256;
+        for row in word[1]..word[1] + cloud_words(furthest as u32)[1] as i32 {
+            if row as u32 >= blocks[1] {
+                continue;
+            }
+            let mut pair = [0; 2];
+            for line in 0..4 {
+                let distance = (row * 128 + line * 32 - y).abs();
+                if distance > furthest {
+                    continue;
+                }
+                let reach = half_width(&packed, distance);
+                let [from, past] = [(x - reach + 31) >> 5, 15 - ((x + reach) >> 5)]
+                    .map(|by| u32::try_from(by).unwrap());
+                let [right, left] = [0xFFFFu32.checked_shl(from), 0xFFFFu32.checked_shr(past)];
+                let samples = right.unwrap() & left.unwrap();
+                pair[0] |= (samples & 0xFF) << (line * 8);
+                pair[1] |= (samples >> 8) << (line * 8);
+            }
+            let at = row as u32 * blocks[0] + word[0] as u32;
+            if pair[0] != 0 && word[0] > 0 {
+                dye[at.checked_sub(1).unwrap() as usize] |= pair[0];
+            }
+            if pair[1] != 0 && (word[0] as u32) < blocks[0] {
+                dye[at as usize] |= pair[1];
+            }
+        }
+        dye
+    }
+
+    /// Over a region of one pixel and around it. Clouds from the word left of it reach its first word.
+    /// The index of theirs is before the whole buffer, and an Adreno 740 lost the dye when the shader
+    /// went through that one to the next.
+    #[test]
+    fn stamps_small_clouds_without_leaving_the_dye() {
+        let side = PIXEL_PHASES as i32;
+        let blocks = WORD.map(|samples| SAMPLES / samples);
+        let mut from_the_left = 0;
+        for_all_stamps(|stamps| {
+            let furthest = half_widths(stamps).unwrap()[0];
+            if stamping_of(cloud_words(furthest)) != Stamping::Direct {
+                return;
+            }
+            let furthest = furthest as i32;
+            let before = stamps.before as i32;
+            // Far enough to miss the region by a word on every side.
+            let around = -furthest - 256..side + furthest + 256;
+            let rows = around.clone().step_by(37);
+            for [x, y] in rows.flat_map(|y| around.clone().map(move |x| [x, y])) {
+                let rows = stamp_rows(stamps, [x & 31, y & 31]);
+                let mut expected = vec![0; (blocks[0] * blocks[1]) as usize];
+                for (row, column) in (0..16).flat_map(|row| (0..16).map(move |at| (row, at))) {
+                    let [right, down] = [column - (x >> 5) + before, row - (y >> 5) + before];
+                    if !(0..256).contains(&right) || !(0..rows.len() as i32).contains(&down) {
+                        continue;
+                    }
+                    let bit = rows[down as usize][right as usize / 64] >> (right % 64) & 1;
+                    expected[(row / 4 * 2 + column / 8) as usize] |=
+                        (bit as u32) << (row % 4 * 8 + column % 8);
+                }
+                assert_eq!(stamp_direct(stamps, blocks, [x, y]), expected, "{x},{y}");
+                from_the_left += u32::from(x - furthest + 31 < 0 && expected[0] != 0);
+            }
+        });
+        assert!(from_the_left > 0, "no cloud came from the word left of the region");
     }
 
     /// `divide` of the shader, which may round its product and the inverse either way. Vulkan lets a

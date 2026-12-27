@@ -183,4 +183,197 @@ class TapFocusTest {
         shoot()
         assertEquals(1, photos)
     }
+
+    /** What the camera was told about holding still, in order. */
+    private val holds = mutableListOf<Boolean>()
+    private val lockable: TapFocus = TapFocus(clock, { holds.add(held()) }) { aims.add(pointed()) }
+    private fun held() = lockable.steady
+    private fun pointed() = lockable.target
+    private fun settleLockable(point: SensorPoint) {
+        lockable.started(point)
+        lockable.frame(point, true)
+    }
+
+    @Test fun aLockKeepsTheTapUntilItIsReleased() {
+        lockable.tap(a)
+        settleLockable(a)
+        lockable.setLocked(true)
+        clock.pass(60_000)
+        lockable.hold() // As after a change of exposure.
+        clock.pass(60_000)
+        assertEquals(a, lockable.target)
+        lockable.setLocked(false)
+        clock.pass(TapFocus.HOLD_MILLIS - 1)
+        assertEquals(a, lockable.target)
+        clock.pass(1)
+        assertEquals(listOf(a, null), aims)
+        assertEquals(listOf(true, false), holds)
+    }
+
+    @Test fun ignoresTapsWhileLocked() {
+        lockable.setLocked(true)
+        assertFalse(lockable.tap(a))
+        assertNull(lockable.target)
+        assertTrue(aims.isEmpty())
+        lockable.setLocked(false)
+        assertTrue(lockable.tap(b))
+    }
+
+    @Test fun aTapSettlesBeforeTheLockHolds() {
+        lockable.tap(a)
+        lockable.setLocked(true)
+        assertFalse(lockable.steady)
+        assertTrue(holds.isEmpty())
+        settleLockable(a)
+        assertTrue(lockable.steady)
+        assertEquals(listOf(true), holds)
+        clock.pass(60_000)
+        assertEquals(a, lockable.target)
+    }
+
+    @Test fun aLockReleasedBeforeTheTapSettlesNeverHolds() {
+        lockable.tap(a)
+        lockable.setLocked(true)
+        lockable.setLocked(false)
+        settleLockable(a)
+        assertTrue(holds.isEmpty())
+        clock.pass(TapFocus.HOLD_MILLIS)
+        assertEquals(listOf(a, null), aims)
+    }
+
+    @Test fun aLockHoldsThroughPhotos() {
+        lockable.tap(a)
+        lockable.setLocked(true)
+        repeat(2) {
+            lockable.shoot { photos++ }
+            settleLockable(a)
+            lockable.shot()
+            clock.pass(60_000)
+        }
+        assertEquals(2, photos)
+        assertEquals(a, lockable.target)
+        assertEquals(listOf(true), holds)
+    }
+
+    @Test fun lockingTwiceTellsTheCameraOnce() {
+        repeat(2) { lockable.setLocked(true) }
+        assertEquals(listOf(true), holds)
+    }
+
+    /** What the lens was asked to stop for, in order. */
+    private val stops = mutableListOf<LensStop>()
+
+    /** On a camera whose lens has to be stopped for each lock, as it stays in continuous focus even after a tap. */
+    private val moving: TapFocus = TapFocus(clock, { stopLens() }) { aims.add(followed()) }
+    private fun followed() = moving.target
+    private fun stopLens() {
+        holds.add(moving.steady)
+        if (moving.steady) stops.add(moving.awaitLens())
+    }
+    private fun shootMoving() = moving.shoot { photos++ }
+
+    @Test fun aPhotoWaitsForTheLensToStopAtALock() {
+        moving.setLocked(true)
+        assertTrue("exposure holds at once", moving.steady)
+        shootMoving()
+        assertTrue(moving.shooting)
+        moving.started(stops.single())
+        moving.lens(false)
+        assertEquals(0, photos)
+        moving.lens(true)
+        assertEquals(1, photos)
+        // Once it has stopped, it stays there.
+        moving.shot()
+        shootMoving()
+        assertEquals(2, photos)
+        assertEquals(listOf(true), holds)
+    }
+
+    @Test fun shootsAtOnceIfTheLensHasStoppedByThen() {
+        moving.setLocked(true)
+        moving.started(stops.single())
+        moving.lens(true)
+        assertEquals(0, photos)
+        shootMoving()
+        assertEquals(1, photos)
+    }
+
+    @Test fun aPhotoIsTakenEvenIfTheLensNeverStops() {
+        moving.setLocked(true)
+        shootMoving()
+        clock.pass(TapFocus.SETTLE_MILLIS - 1)
+        assertEquals(0, photos)
+        clock.pass(1)
+        assertEquals(1, photos)
+        assertTrue(moving.locked)
+        moving.shot()
+        shootMoving()
+        assertEquals("without another wait", 2, photos)
+    }
+
+    @Test fun framesOfAnEarlierLockDoNotStopTheNext() {
+        moving.setLocked(true)
+        moving.started(stops[0])
+        moving.setLocked(false)
+        moving.setLocked(true)
+        shootMoving()
+        moving.started(stops[0])
+        moving.lens(true)
+        assertEquals(0, photos)
+        moving.started(stops[1])
+        moving.lens(true)
+        assertEquals(1, photos)
+        assertEquals(listOf(true, false, true), holds)
+    }
+
+    @Test fun lettingGoOfTheLensTakesAPhotoThatWaitsForIt() {
+        moving.setLocked(true)
+        shootMoving()
+        moving.setLocked(false)
+        assertEquals(1, photos)
+        assertFalse(moving.steady)
+        moving.started(stops.single())
+        moving.lens(true)
+        clock.pass(60_000)
+        assertEquals(1, photos)
+    }
+
+    @Test fun hurryingDoesNotWaitForTheLensEither() {
+        moving.setLocked(true)
+        shootMoving()
+        moving.hurry()
+        assertEquals(1, photos)
+        moving.shot()
+        moving.setLocked(false)
+        // Here the tap comes first, and the lock after it.
+        moving.tap(a)
+        moving.setLocked(true)
+        shootMoving()
+        moving.hurry()
+        assertEquals(2, photos)
+        clock.pass(60_000)
+        assertEquals(2, photos)
+    }
+
+    /** As on a camera that can meter at a point, but not focus there. */
+    @Test fun aPhotoWaitsForTheTapAndThenForTheLens() {
+        moving.tap(a)
+        moving.setLocked(true)
+        shootMoving()
+        assertTrue(stops.isEmpty())
+        moving.started(a)
+        moving.frame(a, true)
+        assertEquals(0, photos)
+        moving.started(stops.single())
+        moving.lens(true)
+        assertEquals(1, photos)
+        moving.shot()
+        clock.pass(60_000)
+        assertEquals(a, moving.target)
+        assertEquals(1, stops.size)
+        // The tap is kept for a while after the lock, as it always is.
+        moving.setLocked(false)
+        clock.pass(TapFocus.HOLD_MILLIS)
+        assertEquals(listOf(a, null), aims)
+    }
 }

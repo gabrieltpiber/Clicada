@@ -2,7 +2,10 @@ package com.camapp.probe
 
 import com.camapp.probe.Negatives.Negative
 import com.camapp.probe.render.Adjustments
+import com.camapp.probe.render.CameraKit
+import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Look
+import com.camapp.probe.render.Optic
 import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
@@ -43,6 +46,46 @@ class RecipeTest {
             Recipe(Look.Daylight, adjustments = Adjustments(stops = .1f + .2f)) +
             Look.entries.map { Recipe.of(it, grain = true, asShot) }
         for (recipe in recipes) assertEquals(recipe, Recipe.parse(recipe.format()))
+    }
+
+    @Test fun readsBackEveryKit() {
+        for (body in FilmBody.entries) for (optic in Optic.entries) for (focal in listOf(35, 50, 70)) {
+            val kit = CameraKit(body, optic, focal)
+            for (recipe in listOf(Recipe(Look.Silver, grain = true, tuned, kit), Recipe(Look.Neutral, kit = kit))) {
+                assertEquals(recipe, Recipe.parse(recipe.format()))
+            }
+            assertEquals(kit, parseKit(kit.format()))
+        }
+    }
+
+    /** Scans are found by this text, so a photo without a kit mustn't get another one. */
+    @Test fun onlyAKitAddsToWhatIsWritten() {
+        val plain = "look=Silver\ngrain=false\nstops=0.0\nkelvin=0\nglow=1.0\nlift=0.0"
+        assertEquals(plain, Recipe(Look.Silver).format())
+        assertNull(Recipe.parse(plain)?.kit)
+        val kit = CameraKit(FilmBody.HalfFrame, Optic.SoftFocus, 50)
+        assertEquals("$plain\nbody=HalfFrame\noptic=SoftFocus\nfocal=50", Recipe(Look.Silver, kit = kit).format())
+        assertNotEquals(Recipe(Look.Silver), Recipe(Look.Silver, kit = CameraKit()))
+    }
+
+    @Test fun aKitThatMakesNoSenseIsNotDropped() {
+        for (field in listOf("body=Disc", "optic=", "focal=wide")) {
+            assertNull(field, Recipe.parse("look=Silver\n$field"))
+            assertNull(field, parseKit(field))
+        }
+        assertEquals(CameraKit(focalMm = 70), Recipe.parse("look=Silver\nfocal=70")?.kit)
+        assertNull(parseKit(""))
+    }
+
+    @Test fun theKitStaysWhateverElseChanges() {
+        val kit = CameraKit(FilmBody.Super16, Optic.PlasticGlass, 70)
+        val recipe = Recipe(Look.Silver, grain = true, tuned, kit)
+        assertEquals(Recipe(Look.Ochre, grain = true, tuned, kit), recipe.revised(look = Look.Ochre))
+        assertEquals(Recipe(Look.Silver, grain = false, tuned, kit), recipe.simpler)
+        assertEquals(Recipe(Look.Neutral, kit = kit), recipe.simpler?.simpler)
+        assertEquals(Recipe(Look.Neutral, kit = kit), recipe.neutral)
+        assertNull(recipe.neutral.simpler)
+        assertEquals(Recipe(Look.Neutral), Recipe().neutral)
     }
 
     /** What is already on phones has to stay readable, also after a field is added. */

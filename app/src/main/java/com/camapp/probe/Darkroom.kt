@@ -8,20 +8,25 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,8 +34,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import com.camapp.probe.queue.QueueFrame
+import com.camapp.probe.render.CameraKit
+import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Look
 
 /** Browses the private originals and opens one at a time. Needs no camera access. */
@@ -48,6 +59,7 @@ internal fun Darkroom(model: DarkroomModel, close: () -> Unit) {
     if (frame == null) Roll(model, scroll, leave) else OpenFrame(model, frame)
 }
 
+/** The print of one photo. Everything here changes only that, and never what the camera is set to. */
 @Composable
 private fun OpenFrame(model: DarkroomModel, frame: Frame) {
     val negative = frame.negative
@@ -56,60 +68,187 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
     val entry = frames?.find { it.original == negative.file }
     // Then the scan that the queue has made is all that is left.
     val missing = entry?.originalMissing == true
-    var opened by rememberSaveable { mutableStateOf<Parameter?>(null) }
-    val title = listOfNotNull(entry?.label, negative.label).joinToString("   ·   ")
+    var adjusting by rememberSaveable { mutableStateOf(false) }
+    var parameter by rememberSaveable { mutableStateOf(Parameter.Exposure) }
+    var sheet by rememberSaveable(negative.file.name) { mutableStateOf<KitSheet?>(null) }
+    // The shape of the photo itself, for the drawing of the one body that turns with it.
+    var wide by rememberSaveable(negative.file.name) { mutableStateOf(true) }
+    frame.shown?.wideNegative?.let { SideEffect { wide = it } }
     val inspection = model.inspector.view
     if (inspection != null) {
-        Microscope(model, inspection, title)
+        Microscope(model, inspection, listOfNotNull(entry?.label, negative.label).joinToString("   ·   "))
         return
     }
-    // While the photo is Neutral for comparison, the controls stay with the film that they change.
+    // While the photo shows something else for comparison, the controls stay with the print that they change.
     val recipe = model.compared ?: frame.recipe
-    // Only film can be adjusted. The panel comes back with the next one.
-    val parameter = opened.takeIf { recipe.film }
-    // Goes before the darkroom's own handler, which closes the photo.
-    BackHandler(enabled = parameter != null) { opened = null }
-    Workbench(title, model::closeFrame,
-        content = { modifier ->
-            Box(modifier.background(Color.Black), Alignment.Center) {
-                ScanView(frame, missing, zoom) { model.develop(negative, it) }
+    val landscape = isLandscape()
+    val choosing = sheet.takeUnless { missing }
+    val close = { sheet = null }
+    // Neutral has nothing to adjust, but the next film has its adjustments open again.
+    val expanded = adjusting && recipe.film
+    // These go before the darkroom's own handler, which closes the photo, and the last one goes first.
+    BackHandler(enabled = expanded && !landscape && !missing) { adjusting = false }
+    BackHandler(enabled = choosing != null, onBack = close)
+    Column(Modifier.fillMaxSize().safelight().safeDrawingPadding()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (choosing != null) {
+                val photo = entry?.let { "Photo ${it.label}" } ?: "This photo"
+                val subtitle = if (landscape) "$photo. The camera stays as it is." else photo
+                PrintSheet(model, choosing, recipe, subtitle, wide, close)
+            } else {
+                Bench(
+                    header = {
+                        DarkroomHeader(
+                            entry?.label ?: "Photo",
+                            printStatus(recipe, model.originalRecipe),
+                            back = "All photos",
+                            leave = model::closeFrame,
+                        ) {
+                            val roll = frames.orEmpty()
+                            Turn("Newer photo", 90f, roll.neighbour(negative.file, newer = true), model::open)
+                            Turn("Older photo", 270f, roll.neighbour(negative.file, newer = false), model::open)
+                        }
+                    },
+                    content = { PrintStage(model, frame, missing, zoom, it) },
+                    caption = {
+                        PhotoCaption(
+                            frame,
+                            model.compared,
+                            model.showingOriginal,
+                            if (missing) null else model::compare,
+                            zoom,
+                        )
+                    },
+                    actions = {
+                        if (!missing) {
+                            PrintActions(model, recipe, expanded.takeUnless { landscape }) { adjusting = !adjusting }
+                        }
+                    },
+                ) {
+                    model.unremembered?.let { StatusText(it.text, it.failed, MaterialTheme.typography.bodySmall) }
+                    StatusLine(
+                        model.status,
+                        hint = if (missing) missingNote(savable = frame.scan is Scan.Ready)
+                        else "The ${negative.size.megabytes} DNG keeps its metadata and any location.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (!missing) {
+                        DevelopControls(model, recipe, open = expanded || landscape, parameter) { parameter = it }
+                    }
+                    // Stays enabled where a closer look isn't possible, as choosing one explains why.
+                    ModeBar(InspectionMode.Frame, enabled = frame.shown != null) {
+                        model.inspect(it, zoom.focus.x, zoom.focus.y)
+                    }
+                    FrameActions(model, frame, missing)
+                }
             }
-        },
-        caption = {
-            PhotoCaption(frame, model.compared, if (missing) null else model::compare, zoom)
-        },
-        controls = {
-            // Stays enabled where a closer look isn't possible, as choosing one explains why.
-            ModeBar(InspectionMode.Frame, enabled = frame.shown != null) {
-                model.inspect(it, zoom.focus.x, zoom.focus.y)
-            }
-            if (!missing) DevelopControls(model, recipe, parameter) { opened = it }
-            model.unremembered?.let { StatusText(it.text, it.failed, MaterialTheme.typography.bodySmall) }
-            StatusLine(
-                model.status,
-                hint = if (missing) missingNote(savable = frame.scan is Scan.Ready)
-                else "The ${negative.size.megabytes} DNG keeps its metadata and any location.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            FrameActions(model, frame, missing)
-        })
+        }
+        EquipmentRail(
+            recipe.usedKit.body,
+            recipe.usedKit.optic,
+            recipe.look,
+            choosing,
+            printMode = true,
+            landscape = wide,
+            enabled = !missing,
+            onSelectSheet = { sheet = if (sheet == it) null else it },
+        )
+    }
     model.replacement?.takeUnless { missing }?.let {
-        ReplaceDialog(recipe.look, it.look, model::cancelReplacement, model::confirmReplacement)
+        val recoverable = model.originalRecipe?.look == recipe.look
+        ReplaceDialog(recipe.look, it.look, recoverable, model::cancelReplacement, model::confirmReplacement)
+    }
+}
+
+/** A photo without a kit counts as taken with the usual one, see [DarkroomModel.chooseBody]. */
+private val Recipe.usedKit get() = kit ?: CameraKit()
+
+/**
+ * Whether the photo that this was made of is at least as wide as high. Null if that can't be told, as the body
+ * always crops to the same shape.
+ */
+private val Scan.Ready.wideNegative: Boolean?
+    get() = if (recipe.usedKit.body == FilmBody.FullFrame) width >= height else null
+
+/** Leads to the photo [next] to the open one. The chevron points down, so it takes a turn by [degrees]. */
+@Composable
+private fun RowScope.Turn(label: String, degrees: Float, next: QueueFrame?, open: (QueueFrame) -> Unit) {
+    IconButton({ next?.let(open) }, enabled = next != null) { Icon(chevron, label, Modifier.rotate(degrees)) }
+}
+
+/** What there is to choose from for the open photo, in place of all but the rail. A choice closes it. */
+@Composable
+private fun PrintSheet(
+    model: DarkroomModel,
+    sheet: KitSheet,
+    recipe: Recipe,
+    subtitle: String,
+    wide: Boolean,
+    close: () -> Unit,
+) {
+    val area = Modifier.fillMaxSize()
+    when (sheet) {
+        KitSheet.Body -> BodyChooserSheet(recipe.usedKit.body, subtitle, wide, {
+            close()
+            model.chooseBody(it)
+        }, close, area)
+        KitSheet.Lens -> LensChooserSheet(recipe.usedKit.optic, subtitle, wide, {
+            close()
+            model.chooseOptic(it)
+        }, close, area)
+        KitSheet.Film -> FilmChooserSheet(recipe.look, subtitle, requireReferenceConfirm = false, wide, {
+            close()
+            model.choose(it)
+        }, close, area)
     }
 }
 
 @Composable
-private fun ReplaceDialog(old: Look, new: Look, dismiss: () -> Unit, replace: () -> Unit) = AlertDialog(
+private fun ReplaceDialog(
+    old: Look,
+    new: Look,
+    recoverable: Boolean,
+    dismiss: () -> Unit,
+    replace: () -> Unit,
+) = AlertDialog(
     onDismissRequest = dismiss,
     title = { Text("Switch to ${new.label}?") },
-    text = { Text("You can no longer pick ${old.label}. If you switch, this photo can't go back to it.") },
+    text = { Text(replacementNote(old.label, recoverable)) },
     confirmButton = { TextButton(replace) { Text("Switch") } },
     dismissButton = { TextButton(dismiss) { Text("Cancel") } },
 )
 
+/** The photo on a dark mat. A tag says so while that isn't the print but the original. */
+@Composable
+private fun PrintStage(model: DarkroomModel, frame: Frame, missing: Boolean, zoom: Zoom, modifier: Modifier) {
+    Box(
+        modifier
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(MaterialTheme.shapes.extraSmall)
+            .background(Color.Black.copy(alpha = .4f))
+            .padding(8.dp),
+        Alignment.Center,
+    ) {
+        ScanView(frame, missing, model.comparing, zoom) { model.develop(frame.negative, it) }
+        if (model.showingOriginal && frame.shown != null) {
+            Text(
+                if (frame.scan is Scan.Developing) "Developing the original…" else "As shot",
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp)
+                    .background(Color.Black.copy(alpha = .85f), MaterialTheme.shapes.small)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .clearAndSetSemantics {}, // The caption says the same.
+                color = TactilePalette.paper,
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+    }
+}
+
 /** The photo to look at can come from an earlier recipe, and then [PhotoCaption] says so. */
 @Composable
-private fun ScanView(frame: Frame, missing: Boolean, zoom: Zoom, develop: (Recipe) -> Unit) {
+private fun ScanView(frame: Frame, missing: Boolean, comparing: Boolean, zoom: Zoom, develop: (Recipe) -> Unit) {
     val recipe = frame.recipe
     val shown = frame.shown
     val scan = frame.scan
@@ -118,7 +257,8 @@ private fun ScanView(frame: Frame, missing: Boolean, zoom: Zoom, develop: (Recip
     } else if (scan is Scan.Failed) {
         val comfort = if (scan.originalMissing) "" else " The original is still here."
         Message("Couldn't develop this photo", scan.reason + comfort) {
-            recipe.simpler?.let { simpler ->
+            // Something simpler than the original would take the place of the print.
+            recipe.simpler?.takeUnless { comparing }?.let { simpler ->
                 Button({ develop(simpler) }) {
                     Text(if (recipe.grain) "Develop without grain" else "Develop ${simpler.label}")
                 }
@@ -153,27 +293,27 @@ private fun ScanView(frame: Frame, missing: Boolean, zoom: Zoom, develop: (Recip
 @Composable
 private fun FrameActions(model: DarkroomModel, frame: Frame, missing: Boolean) {
     val negative = frame.negative
-    // Not an older photo that is still on screen, nor the Neutral that a film is only compared with.
+    // Not an older photo that is still on screen, nor one that the print is only compared with.
     val ready = (frame.scan as? Scan.Ready).takeUnless { model.comparing }
     val export = rememberLauncherForActivityResult(CreateDocument("image/x-adobe-dng")) { uri ->
         if (uri != null) model.exportOriginal(negative, uri)
     }
     val save: @Composable (Modifier) -> Unit = { modifier ->
-        Button(
+        DarkroomKey(
+            // Still works once saved, as the copy may have been deleted in Gallery a moment ago.
+            if (ready?.saved == true) "Saved" else "Save JPEG",
             { if (ready != null) model.saveJpeg(negative, ready) },
             modifier,
             enabled = ready != null && !model.busy,
-            contentPadding = tightPadding,
-            // Still works once saved, as the copy may have been deleted in Gallery a moment ago.
-        ) { Text(if (ready?.saved == true) "Saved" else "Save JPEG") }
+        )
     }
     val exportOriginal: @Composable (Modifier) -> Unit = { modifier ->
-        OutlinedButton(
+        DarkroomKey(
+            "Export DNG",
             { export.launchOr(negative.file.name, model::pickerMissing) },
             modifier,
             enabled = !missing && !model.busy,
-            contentPadding = tightPadding,
-        ) { Text("Export DNG") }
+        )
     }
     TextRoom(Modifier.padding(horizontal = gutter)) { room ->
         if (room >= 240.dp) {

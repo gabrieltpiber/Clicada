@@ -6,6 +6,7 @@ use camapp_engine::Error;
 use camapp_engine::dng::Area;
 use camapp_engine::film::{Average, Cut, Develop, Film, Look, Print};
 use camapp_engine::grain::Developer;
+use camapp_engine::kit::{Body, Kit, Optic};
 use camapp_engine::stock::N500T;
 use jni_sys::{jfloat, jint};
 
@@ -39,6 +40,7 @@ pub struct Recipe {
     kelvin: u32,
     glow: f32,
     lift: f32,
+    kit: Option<Kit>,
 }
 
 /// The look that an `id` of Look.kt stands for: its place in [`Look::ALL`], counted from 1. The neutral
@@ -50,6 +52,21 @@ pub fn look(id: jint) -> Result<Option<Look>, Failure> {
     Look::ALL.get(place).copied().map(Some).ok_or(UNKNOWN)
 }
 
+/// The kit with these numbers of CameraKit.kt: the places of its body and its lens in [`Body::ALL`] and
+/// [`Optic::ALL`], counted from 1, and its focal length. A photo without a kit has 0 for a body, and the
+/// others don't matter.
+pub fn kit([body, optic, focal_mm]: [jint; 3]) -> Result<Option<Kit>, Failure> {
+    const UNKNOWN: Failure = Failure::Misused(c"The engine doesn't know this camera kit.");
+    if body == 0 {
+        return Ok(None);
+    }
+    let place = |id: jint| usize::try_from(id).ok()?.checked_sub(1);
+    let body = place(body).and_then(|at| Body::ALL.get(at)).ok_or(UNKNOWN)?;
+    let optic = place(optic).and_then(|at| Optic::ALL.get(at)).ok_or(UNKNOWN)?;
+    let focal_mm = u32::try_from(focal_mm).map_err(|_| UNKNOWN)?;
+    Ok(Some(Kit::new(*body, *optic, focal_mm)?))
+}
+
 /// The recipe for the [`look`] with this `id`, with the numbers of Adjustments.kt. The neutral scan has
 /// none.
 pub fn recipe(
@@ -58,12 +75,13 @@ pub fn recipe(
     kelvin: jint,
     glow: jfloat,
     lift: jfloat,
+    kit: Option<Kit>,
 ) -> Result<Option<Recipe>, Failure> {
     let Some(look) = look(id)? else { return Ok(None) };
     // Java has no unsigned numbers.
     let kelvin =
         u32::try_from(kelvin).map_err(|_| Failure::Misused(c"The film's balance is negative."))?;
-    Ok(Some(Recipe { look, stops, kelvin, glow, lift }))
+    Ok(Some(Recipe { look, stops, kelvin, glow, lift, kit }))
 }
 
 /// How many threads work at once, the calling one included. None of them changes a pixel.
@@ -73,8 +91,8 @@ pub fn threads(count: jint) -> Result<usize, Failure> {
 }
 
 pub fn open<'a>(dng: &'a File, recipe: &Recipe) -> Result<Film<&'a File>, Failure> {
-    let &Recipe { look, stops, kelvin, glow, lift } = recipe;
-    Ok(Film::open_adjusted(dng, stops, look, kelvin, glow, lift)?)
+    let &Recipe { look, stops, kelvin, glow, lift, kit } = recipe;
+    Ok(Film::open_with_kit(dng, stops, look, kelvin, glow, lift, kit)?)
 }
 
 /// The [`size`] of a photo that [`develop`] won't refuse, with real `grain` or without.

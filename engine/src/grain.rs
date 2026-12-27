@@ -24,7 +24,7 @@ use crate::workers::share_until;
 use block::Block;
 pub use film::Region;
 use film::{CELL, SAMPLES, Scale};
-pub(crate) use film::{FILM_LENGTH, SUPER16_COARSENESS};
+pub(crate) use film::{FILM_LENGTH, HALF_FRAME_COARSENESS, MEDIUM_COARSENESS, SUPER16_COARSENESS};
 use tables::{Counts, Development, Stamps, Transmittance};
 
 /// A colour layer of the film. The discriminant is part of every crystal's identity.
@@ -408,6 +408,15 @@ mod tests {
             (1953, 8192, Region { x: 0, y: 4000, width: 20, height: 66 }),
         ] {
             assert_matches_reference(&coarse, width, height, region);
+        }
+    }
+
+    /// Medium format has the most crystals in a cell, and half a frame lies between the others.
+    #[test]
+    fn matches_the_reference_on_the_other_formats() {
+        for by in [MEDIUM_COARSENESS, HALF_FRAME_COARSENESS] {
+            let region = Region { x: 1517, y: 811, width: 70, height: 9 };
+            assert_matches_reference(&N500T.coarser(by), 3060, 3060, region);
         }
     }
 }

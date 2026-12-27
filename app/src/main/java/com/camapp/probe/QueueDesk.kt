@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -60,6 +61,10 @@ internal class QueueDesk(
     /** The strip, newest first, or null until it has been read. */
     val frames: StateFlow<List<QueueFrame>?> =
         queue.frames.untilStorageWorks().stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** The number that the next original gets, or null until it has been read. */
+    val nextFrameNumber: StateFlow<Long?> =
+        queue.lastNumber.map { it + 1 }.untilStorageWorks().stateIn(scope, SharingStarted.Eagerly, null)
     val paused: StateFlow<Boolean> =
         queue.paused.untilStorageWorks().stateIn(scope, SharingStarted.Eagerly, false)
     val resources: StateFlow<ResourceState> = gate.state
@@ -133,9 +138,17 @@ internal class QueueDesk(
     /** The recipe to open [original] with, or null if it has none that still makes sense. */
     suspend fun recipeOf(original: File): Recipe? = recipeChanges.withLock {
         // If storage fails, what was read last beats starting over with the default.
-        val frame = find(original) ?: frames.value?.find { it.original == original }
-        frame?.let { Recipe.parse(it.recipe) }
+        lastKnown(original)?.let { Recipe.parse(it.recipe) }
     }
+
+    /**
+     * The recipe that [original] joined the roll with, whatever became of it since. Null if that isn't known or no
+     * longer makes sense. See [QueueFrame.firstRecipe].
+     */
+    suspend fun firstRecipeOf(original: File): Recipe? = lastKnown(original)?.let { Recipe.parse(it.firstRecipe) }
+
+    private suspend fun lastKnown(original: File): QueueFrame? =
+        find(original) ?: frames.value?.find { it.original == original }
 
     /**
      * Has the queue develop [original] with [recipe] from now on, but without its grain, and keep the

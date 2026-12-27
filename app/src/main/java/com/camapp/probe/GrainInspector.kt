@@ -6,7 +6,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.SavedStateHandle
-import com.camapp.probe.render.Look
 import com.camapp.probe.render.NeutralRenderer.MIN_GRAIN_SIDE
 import com.camapp.probe.render.Region
 import kotlinx.coroutines.CoroutineScope
@@ -148,9 +147,9 @@ internal class GrainInspector(
         }
         val mode = target.mode
         val loupe = Loupe(target, shown.width, shown.height)
-        val film = with(frame.recipe) { Recipe.of(look, grain || mode == InspectionMode.Grain, adjustments) }
+        val film = with(frame.recipe) { revised(grain = grain || mode == InspectionMode.Grain) }
         val neutral = comparing && film.film
-        val recipe = if (neutral) Recipe(Look.Neutral) else film
+        val recipe = if (neutral) film.neutral else film
         fun show(outcome: Inspection.Outcome) {
             view = Inspection(loupe, recipe, film.film, neutral, shown.preview, fields.firstOrNull(), outcome)
         }

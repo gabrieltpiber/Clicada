@@ -2,6 +2,7 @@ package com.camapp.probe
 
 import com.camapp.probe.queue.replaceDurably
 import com.camapp.probe.queue.syncDirectory
+import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.Look
 import java.io.File
 import java.io.IOException
@@ -31,4 +32,20 @@ internal class NewPhotoLook(
         require(look.offered) { "${look.label} can't be picked any more." }
         file.replaceDurably(look.name.toByteArray(), syncDirectory)
     }
+}
+
+/** The camera that new photos are taken with, as the user last set it. Works like [NewPhotoLook]. */
+internal class NewPhotoKit(
+    private val file: File,
+    private val syncDirectory: (File) -> Unit = File::syncDirectory,
+) {
+    /** The usual one if nothing was chosen yet, or nothing that can still be read. */
+    fun read(): CameraKit = try {
+        parseKit(file.readText()) ?: CameraKit()
+    } catch (_: IOException) {
+        CameraKit()
+    }
+
+    /** See [NewPhotoLook.write]. */
+    fun write(kit: CameraKit) = file.replaceDurably(kit.format().toByteArray(), syncDirectory)
 }
