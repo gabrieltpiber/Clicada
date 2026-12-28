@@ -8,7 +8,8 @@ class FilmPickerTest {
     /** The sheet of films shows these, with the numbers of their places. */
     @Test fun offersOrthoInPlaceOfBlackSun() {
         val labels = listOf("Tungsten", "Cyberpunk", "Daylight", "Midnight", "Silver", "Neutral", "Ochre",
-            "Three-Strip", "Portrait", "Bleach Bypass", "Lagoon", "Instant", "Super 16", "Ortho")
+            "Three-Strip", "Portrait", "Bleach Bypass", "Lagoon", "Instant", "Super 16", "Ortho", "Overcast",
+            "Afternoon", "Matinee", "Two-Strip")
         assertEquals(labels, pickerLooks.map { it.label })
         assertEquals(listOf(Look.BlackSun), Look.entries - pickerLooks)
     }

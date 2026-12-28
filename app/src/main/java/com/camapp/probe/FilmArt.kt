@@ -87,6 +87,27 @@ private val cartons: Map<Look, Carton> = Look.entries.associateWith {
         Look.BlackSun -> carton(0xFF24211F, 0xFFF1E9DC,
             mark(0xFFE07A2C, disc(48, 68, 27), stroke = 3f),
             mark(0xFF050505, disc(48, 68, 22)))
+        // A cloud in front of another, and rain.
+        Look.Overcast -> carton(0xFF5F7384, 0xFFFFFFFF,
+            mark(0xFF93A4B0, "M34 62a13 13 0 0 1 2-26 18 18 0 0 1 34-1 14 14 0 0 1 8 27z"),
+            mark(0xFFE6EBED, "M22 77a13 13 0 0 1 1-26 19 19 0 0 1 36-2 14 14 0 0 1 7 28z"),
+            mark(0xFFC3CED6, "M26 82l-5 12M41 82l-5 12M56 82l-5 12M71 82l-5 12", stroke = 2.5f))
+        // The last rays over a black horizon.
+        Look.Afternoon -> carton(0xFF1B110B, 0xFFFFE2B0,
+            mark(0xFFF39A1F, "M48 92-10 78V60zM48 92-2 40h20zM48 92 38 36h20zM48 92 78 40h20zM48 92l58-32v18z"),
+            mark(0xFFFFD27A, disc(48, 88, 20)),
+            mark(0xFF0A0605, "M0 88h96v12H0z"))
+        // A screen between curtains, over the heads of the audience.
+        Look.Matinee -> carton(0xFFA9C9A4, 0xFF12372A,
+            mark(0xFFF6F2DC, "M0 36h96v64H0z"),
+            mark(0xFF2C6B50, "M0 36h38q-2 24-25 30 9 10 9 34H0z"),
+            mark(0xFF2C6B50, "M96 36H58q2 24 25 30-9 10-9 34h22z"),
+            mark(0xFF12372A, "M0 100V90q8-11 16 0 8-11 16 0 8-11 16 0 8-11 16 0 8-11 16 0 8-11 16 0v10z"))
+        // Two colours, and what they make together.
+        Look.TwoStrip -> carton(0xFFF6E3C5, 0xFF3A1A12,
+            mark(0xFFE4572E, disc(34, 67, 25)),
+            mark(0xFF17908A, disc(62, 67, 25)),
+            mark(0xFF3A1A12, "M48 46.3a25 25 0 0 1 0 41.4 25 25 0 0 1 0-41.4z"))
     }
 }
 
@@ -148,20 +169,30 @@ internal class Character(
     private val gain: List<Float> = listOf(1f, 1f, 1f),
     /** How much red, green and blue count towards grey, for black and white. */
     private val greys: List<Float>? = null,
+    /** How much red, green and blue there is in each of the three, for colours that run together. */
+    private val blend: List<List<Float>>? = null,
     /** What comes of no light, a quarter, half, three quarters and all of it, for each of the colours. */
     private val curves: List<List<Float>> = emptyList(),
     /** The colour that lamps bleed into. */
     val halo: Color? = null,
 ) {
+    init {
+        require(blend == null || greys == null) { "A character can't both blend colours and turn them to grey" }
+    }
+
     fun of(color: Color): Color {
-        val light = listOf(color.red, color.green, color.blue)
-        val grey = (greys ?: LUMINANCE).zip(light) { share, part -> share * part }.sum()
+        val seen = listOf(color.red, color.green, color.blue)
+        val light = blend?.map { it.mix(seen) } ?: seen
+        val grey = (greys ?: LUMINANCE).mix(light)
         val (red, green, blue) = light.mapIndexed { at, part ->
             val mixed = if (greys != null) grey else gain[at] * (grey + (part - grey) * saturation)
             curve(curves.getOrNull(at) ?: curves.firstOrNull(), mixed.coerceIn(0f, 1f))
         }
         return Color(red, green, blue, color.alpha)
     }
+
+    /** What these shares of each part add up to. */
+    private fun List<Float>.mix(parts: List<Float>) = zip(parts) { share, part -> share * part }.sum()
 
     private fun curve(points: List<Float>?, value: Float): Float {
         if (points == null) return value
@@ -214,6 +245,19 @@ private val characters: Map<Look, Character> = Look.entries.associateWith {
         ))
         Look.BlackSun -> Character(greys = listOf(.78f, .3f, -.08f), curves = listOf(listOf(0f, .12f, .5f, .88f, 1f)))
         Look.Ortho -> Character(greys = listOf(-.06f, .4f, .72f), curves = listOf(listOf(0f, .21f, .56f, .86f, 1f)))
+        Look.Overcast -> Character(.68f, listOf(1.02f, 1f, .98f), curves = listOf(
+            listOf(0f, .18f, .5f, .81f, 1f), listOf(0f, .18f, .5f, .8f, .99f), listOf(.01f, .19f, .5f, .8f, .99f),
+        ))
+        Look.Afternoon -> Character(1.12f, listOf(1.06f, 1f, .92f), curves = listOf(
+            listOf(0f, .21f, .57f, .88f, 1f), listOf(0f, .2f, .53f, .81f, .95f), listOf(0f, .2f, .48f, .69f, .8f),
+        ))
+        Look.Matinee -> Character(.78f, listOf(1f, 1.02f, .97f), curves = listOf(
+            listOf(.05f, .28f, .55f, .77f, .92f), listOf(.09f, .33f, .58f, .79f, .94f), listOf(.06f, .29f, .54f, .75f, .9f),
+        ))
+        Look.TwoStrip -> Character(
+            blend = listOf(listOf(1.1f, -.3f, .2f), listOf(-.1f, .95f, .15f), listOf(-.2f, .7f, .5f)),
+            curves = listOf(listOf(0f, .2f, .53f, .83f, 1f)),
+        )
     }
 }
 

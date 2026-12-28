@@ -159,6 +159,9 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
             Look::Lagoon => [14, 30, 32],
             Look::Instant => [42, 45, 47],
             Look::Super16 => [22, 25, 25],
+            Look::Overcast | Look::TwoStrip => [10; 3],
+            Look::Afternoon => [9; 3],
+            Look::Matinee => [20, 29, 21],
         };
         let dark = night.iter().zip(limits).all(|(&code, limit)| code < limit);
         assert!(dark, "{night:?} in {look:?}");
@@ -184,7 +187,11 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
             | Look::BleachBypass
             | Look::Lagoon
             | Look::Instant
-            | Look::Super16 => {
+            | Look::Super16
+            | Look::Overcast
+            | Look::Afternoon
+            | Look::Matinee
+            | Look::TwoStrip => {
                 let [red, green, blue] =
                     [0, 1, 2].map(|channel| i32::from(ring[channel]) - i32::from(night[channel]));
                 red > green && green >= blue && red > 5

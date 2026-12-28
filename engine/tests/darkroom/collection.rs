@@ -284,6 +284,164 @@ fn prints_ortho_with_dark_reds_under_pale_skies() {
     assert!(red > pure_red + 10 && pure_red > black + 15, "{print:?}");
 }
 
+/// Quieter in its blues and greens alone. Bleach Bypass takes as much from skin, and more from reds.
+#[test]
+fn prints_overcast_with_muted_cool_colours_and_rich_shadows() {
+    let surfaces =
+        [SKY, FOLIAGE, BLUE, GREEN, SKIN[1], RED, grey_at(-3.0), grey_at(-2.0), NO_LIGHT];
+    let print = measure(Look::Overcast, surfaces);
+    let plain = measure(Look::Daylight, surfaces);
+    for (muted, plain) in print.iter().zip(&plain).take(4) {
+        let share = muted.chroma() / plain.chroma();
+        assert!((0.4..0.85).contains(&share), "{muted:?} after {plain:?}");
+    }
+    // Rich, but the darkest shadows still stand out from the black.
+    for (deep, plain) in print.iter().zip(&plain).skip(6) {
+        assert!(deep.lightness < plain.lightness - 0.8, "{deep:?} after {plain:?}");
+    }
+    assert!(print[6].lightness > print[8].lightness + 2.0, "{print:?}");
+
+    let codes = photograph(Look::Overcast, SKIN);
+    for (skin, [red, green, blue]) in codes.map(Lab::of).into_iter().zip(codes) {
+        assert!(red > green && green > blue, "skin is {red} {green} {blue}");
+        assert!((40.0..70.0).contains(&skin.hue()), "{skin:?} at {}", skin.hue());
+    }
+    let [silver_skin, silver_red] = measure(Look::BleachBypass, [SKIN[1], RED]);
+    assert!(print[4].chroma() > 1.4 * silver_skin.chroma(), "{:?} is pale", print[4]);
+    assert!(print[5].chroma() > 1.2 * silver_red.chroma(), "{:?} is pale", print[5]);
+}
+
+/// The warmth comes with the light. Ochre has as much of it in its shadows and more in its greys, and
+/// Instant fades its blacks.
+#[test]
+fn prints_afternoon_with_amber_highlights_over_deep_blacks() {
+    let surfaces = [grey_at(2.0), grey_at(3.0), grey_at(-3.0), grey_at(-2.0), NO_LIGHT];
+    let amber = measure(Look::Afternoon, surfaces);
+    for other in [Look::Daylight, Look::Ochre, Look::Instant] {
+        let usual = measure(other, surfaces);
+        assert!(amber[4].lightness < usual[4].lightness - 0.8, "{:?} in {other:?}", usual[4]);
+        for (amber, usual) in amber.iter().zip(&usual).take(2) {
+            assert!(
+                amber.chroma() > usual.chroma() + 1.0,
+                "{amber:?} after {usual:?} in {other:?}"
+            );
+        }
+    }
+    for highlight in &amber[..2] {
+        // Between orange and yellow, as sunlight is late in the day.
+        assert!((60.0..90.0).contains(&highlight.hue()), "{highlight:?} at {}", highlight.hue());
+        assert!(highlight.chroma() > 8.0, "{highlight:?} is pale");
+    }
+    let ochre = measure(Look::Ochre, surfaces);
+    for (at, shadow) in amber.iter().enumerate().skip(2) {
+        assert!(shadow.chroma() < 3.0, "{shadow:?} is tinted");
+        assert!(at == 4 || ochre[at].chroma() > shadow.chroma() + 3.0, "{shadow:?} in Ochre");
+    }
+    // The two trade places between a grey card and a highlight, so neither passes for the other.
+    let warmth = |look| {
+        photograph(look, [grey_at(0.0), grey_at(2.0)])
+            .map(|[red, _, blue]| i32::from(red) - i32::from(blue))
+    };
+    let ([card, bright], [ochre_card, ochre_bright]) =
+        (warmth(Look::Afternoon), warmth(Look::Ochre));
+    assert!(ochre_card >= card + 6, "a grey card is {card} warm after {ochre_card} in Ochre");
+    assert!(
+        bright >= ochre_bright + 6,
+        "a highlight is {bright} warm after {ochre_bright} in Ochre"
+    );
+
+    // Contrast lies between the tones, not only at their ends.
+    let faded = measure(Look::Instant, surfaces);
+    let contrast = |tones: &[Lab; 5]| tones[0].lightness - tones[3].lightness;
+    assert!(contrast(&amber) > contrast(&faded) + 8.0, "{amber:?} after {faded:?}");
+    assert!(contrast(&amber) > contrast(&ochre) + 4.0, "{amber:?} after {ochre:?}");
+}
+
+/// The green of its shadows sets it apart from Portrait, which is about as gentle, and from the cyan of
+/// Lagoon.
+#[test]
+fn prints_matinee_with_soft_cinema_greens_and_gentle_highlights() {
+    let surfaces = [FOLIAGE, GREEN, SKY, grey_at(-3.0), grey_at(0.0), grey_at(2.0), grey_at(1.0)];
+    let print = measure(Look::Matinee, surfaces);
+    let plain = measure(Look::Daylight, surfaces);
+    for (soft, plain) in print.iter().zip(&plain).take(3) {
+        assert!(soft.chroma() < 0.8 * plain.chroma(), "{soft:?} after {plain:?}");
+    }
+    for (soft, plain) in print.iter().zip(&plain).take(2) {
+        // A little cooler, and still green.
+        let (hue, plain_hue) = (soft.hue(), plain.hue());
+        assert!(hue > plain_hue + 3.0 && hue < 160.0, "{soft:?} at {hue} after {plain_hue}");
+    }
+    assert!((130.0..170.0).contains(&print[3].hue()), "{:?} at {}", print[3], print[3].hue());
+    assert!(print[3].chroma() > 3.0, "{:?} has no green", print[3]);
+    let [cyan] = measure(Look::Lagoon, [grey_at(-3.0)]);
+    assert!(cyan.hue() > print[3].hue() + 40.0, "{:?} is as cyan as {cyan:?}", print[3]);
+
+    // Shadows are open and highlights rise less, but still stand apart.
+    assert!(print[3].lightness > plain[3].lightness + 2.0, "{:?} is closed", print[3]);
+    let rise = |print: &[Lab; 7]| print[5].lightness - print[4].lightness;
+    let (gentle, usual) = (rise(&print), rise(&plain));
+    assert!(gentle < usual - 0.5, "{gentle} after {usual}");
+    assert!(print[5].lightness > print[6].lightness + 8.0, "{print:?}");
+
+    let codes = photograph(Look::Matinee, SKIN);
+    for (skin, [red, green, blue]) in codes.map(Lab::of).into_iter().zip(codes) {
+        assert!(red > green && green > blue, "skin is {red} {green} {blue}");
+        assert!((40.0..70.0).contains(&skin.hue()), "{skin:?} at {}", skin.hue());
+        assert!(skin.chroma() > print[4].chroma() + 5.0, "{skin:?} is as grey as a card");
+    }
+}
+
+/// All colours gather around two: that of a face, and the blue-green that leaves and skies share.
+#[test]
+fn prints_two_strip_with_warm_faces_against_blue_green_foliage() {
+    let surfaces = [SKIN[1], FOLIAGE, SKY, GREEN, BLUE, SKIN[0], SKIN[2]];
+    let print @ [face, foliage, sky, green, blue, ..] = measure(Look::TwoStrip, surfaces);
+    let plain @ [plain_face, plain_foliage, plain_sky, plain_green, plain_blue, ..] =
+        measure(Look::Daylight, surfaces);
+    for (at, plain) in [(0, plain[0]), (5, plain[5]), (6, plain[6])] {
+        let skin = print[at];
+        assert!((30.0..60.0).contains(&skin.hue()), "{skin:?} at {}", skin.hue());
+        assert!(skin.chroma() > 0.85 * plain.chroma(), "{skin:?} after {plain:?}");
+    }
+    // Foliage turns to jade and the sky to turquoise, from either side.
+    assert!((155.0..200.0).contains(&foliage.hue()), "{foliage:?} at {}", foliage.hue());
+    assert!((200.0..245.0).contains(&sky.hue()), "{sky:?} at {}", sky.hue());
+    for (green, blue, plain_green, plain_blue) in
+        [(foliage, sky, plain_foliage, plain_sky), (green, blue, plain_green, plain_blue)]
+    {
+        let (near, far) = (blue.hue() - green.hue(), plain_blue.hue() - plain_green.hue());
+        assert!(near < 0.6 * far, "{near} degrees apart after {far}");
+        assert!(green.colour_apart(blue) < 0.6 * plain_green.colour_apart(plain_blue));
+    }
+    // Red is on a strip of its own, so a face stands out from both, almost opposite to leaves.
+    let opposite = |face: Lab, leaves: Lab| (leaves.hue() - face.hue()).abs();
+    let (far, usual) = (opposite(face, foliage), opposite(plain_face, plain_foliage));
+    assert!(far > usual + 40.0, "{far} degrees apart after {usual}");
+    assert!(face.colour_apart(sky) > 25.0 && face.colour_apart(foliage) > 25.0, "{print:?}");
+
+    // Pure colours keep to the same two sides, and none is lost in the black or the white.
+    let primaries = photograph(Look::TwoStrip, [RED, GREEN, BLUE]);
+    for primary in primaries {
+        assert!(primary.iter().all(|code| (10..=245).contains(code)), "{primary:?} clips");
+    }
+    let [[red, green, blue], leaf, water] = primaries;
+    assert!(red > green + 100 && red > blue + 100, "red is {red} {green} {blue}");
+    let [red, leaf_hue, water_hue] = primaries.map(|primary| Lab::of(primary).hue());
+    assert!((20.0..55.0).contains(&red), "red is at {red}");
+    assert!(leaf[1] > leaf[0] + 60 && leaf[1] >= leaf[2], "green is {leaf:?}");
+    assert!((155.0..205.0).contains(&leaf_hue), "{leaf:?} at {leaf_hue}");
+    assert!(water[2] > water[1] + 15 && water[1] > water[0] + 40, "blue is {water:?}");
+    assert!((225.0..plain_blue.hue() - 20.0).contains(&water_hue), "{water:?} at {water_hue}");
+
+    let greys = [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0].map(grey_at);
+    for grey in measure(Look::TwoStrip, greys) {
+        assert!(grey.chroma() < 5.0, "grey is {grey:?}");
+    }
+    let [card] = measure(Look::TwoStrip, [grey_at(0.0)]);
+    assert!(card.chroma() < 2.0, "a grey card is {card:?}");
+}
+
 /// Develops with real crystals and keeps the light that gets through the green layer.
 struct Negative<'a, 'g> {
     developer: &'a mut Developer<'g>,

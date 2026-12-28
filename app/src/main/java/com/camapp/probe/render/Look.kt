@@ -29,7 +29,11 @@ internal enum class Look(
     Instant(11, kelvin = 5500),
     Super16(12, kelvin = 5000, "Super 16"),
     BlackSun(13, kelvin = 5500, "Black Sun", offered = false),
-    Ortho(14, kelvin = 5500);
+    Ortho(14, kelvin = 5500),
+    Overcast(15, kelvin = 5500),
+    Afternoon(16, kelvin = 5500),
+    Matinee(17, kelvin = 5500),
+    TwoStrip(18, kelvin = 5500, "Two-Strip");
 
     /** What people get to read, also in the file names of JPEGs. */
     val label: String = label ?: name

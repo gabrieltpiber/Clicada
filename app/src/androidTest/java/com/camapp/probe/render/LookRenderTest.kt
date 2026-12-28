@@ -95,6 +95,8 @@ class LookRenderTest {
 
         val greys = looks.associateWith { greyPatch(file, it) }
         assertMost("warmth in grey", Look.Ochre) { warmth(greys.getValue(it)) }
+        val highlights = looks.associateWith { greyPatch(file, it, Adjustments(stops = 2f)) }
+        assertMost("warmth in its highlights", Look.Afternoon) { warmth(highlights.getValue(it)) }
 
         val shadows = looks.associateWith { greyPatch(file, it, Adjustments(stops = -3f)) }
         assertMost("light in its shadows", Look.Instant) { brightness(shadows.getValue(it)) }
@@ -108,8 +110,17 @@ class LookRenderTest {
         val muted = listOf(Look.BleachBypass, Look.Portrait, Look.Daylight)
         assertRises("Colour of $muted", muted.map { colour(reds.getValue(it)) })
         // Instant is about as muted, but pale where silver leaves deep blacks.
-        val dense = listOf(Look.BleachBypass, Look.Daylight)
+        val dense = listOf(Look.BleachBypass, Look.Overcast, Look.Daylight)
         assertRises("Shadows of $dense", dense.map { brightness(shadows.getValue(it)) })
+
+        val greens = looks.associateWith { greenPatch(file, it) }
+        assertMost("cyan in green", Look.TwoStrip) {
+            val green = greens.getValue(it)
+            minOf(Color.green(green), Color.blue(green)) - Color.red(green)
+        }
+        // Portrait has about as much of it as Overcast, but not its shadows.
+        val soft = listOf(Look.Super16, Look.Matinee, Look.Overcast, Look.Daylight)
+        assertRises("Colour of green in $soft", soft.map { colour(greens.getValue(it)) })
 
         val grain = looks.associateWith { roughness(NeutralRenderer.render(sliver, it, grain = true)) }
         assertMost("grain", Look.Super16) { grain.getValue(it) }
@@ -458,6 +469,11 @@ class LookRenderTest {
     private fun redPatch(file: File, look: Look): Int {
         val scan = NeutralRenderer.render(file, look)
         return scan.getPixel(scan.width / 4, scan.height / 4)
+    }
+
+    private fun greenPatch(file: File, look: Look): Int {
+        val scan = NeutralRenderer.render(file, look)
+        return scan.getPixel(scan.width * 3 / 4, scan.height / 4)
     }
 
     private fun bluePatch(file: File, look: Look): Int {
