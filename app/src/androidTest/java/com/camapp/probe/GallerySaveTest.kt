@@ -21,7 +21,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 
-private const val ALREADY_THERE = "Already in the CamApp album in Gallery."
+private const val ALREADY_THERE = "Already in the Clicada album in Gallery."
 
 /** That Gallery gets each render once. Uses the real album, but only touches entries named after [stem]. */
 internal class GallerySaveTest : QueuedDarkroom() {
@@ -160,6 +160,26 @@ internal class GallerySaveTest : QueuedDarkroom() {
         assertArrayEquals(scan.jpeg, read(entries().single()))
     }
 
+    /** As after an update from when the app was called CamApp. */
+    @Test fun aCopyInTheOldAlbumIsNotAddedAgain() {
+        val scan = openPhoto()
+        val old = leaveHidden("Pictures/$OLD_GALLERY_FOLDER", scan.jpeg)
+        assertEquals(1, resolver.update(old, ContentValues().apply { put(Media.IS_PENDING, 0) }, null, null))
+
+        assertEquals("Already in the CamApp album in Gallery.", save(scan).text)
+        assertTrue(scan.saved)
+        assertEquals(old, entries().single().uri)
+        onMain { model.closeFrame() }
+        val reopened = openPhoto()
+        await { reopened.saved.takeIf { it } }
+
+        // Once it is deleted, saving brings it back in the new album.
+        assertEquals(1, resolver.delete(old, null, null))
+        val notice = save(reopened)
+        assertTrue(notice.text, !notice.failed && "saved to the Clicada album" in notice.text)
+        assertArrayEquals(scan.jpeg, read(entries().single()))
+    }
+
     @Test fun anotherAdjustmentIsAnotherPhotoDespiteItsName() {
         openPhoto()
         val first = adjust(Adjustments(stops = 1f))
@@ -202,8 +222,9 @@ internal class GallerySaveTest : QueuedDarkroom() {
         assertEquals(PublishResult.Published, resolver.publishJpeg("$stem.jpg", jpeg))
         val published = entries().single()
         val leftovers = setOf(
-            leaveHidden("Pictures/CamApp", ByteArray(0)),
-            leaveHidden("Pictures/CamApp", jpeg.copyOf(jpeg.size / 2)),
+            leaveHidden("Pictures/Clicada", ByteArray(0)),
+            leaveHidden("Pictures/Clicada", jpeg.copyOf(jpeg.size / 2)),
+            leaveHidden("Pictures/$OLD_GALLERY_FOLDER", jpeg.copyOf(jpeg.size / 3)),
         )
         val elsewhere = leaveHidden("Pictures", jpeg)
         assertEquals(leftovers + elsewhere, hidden())
