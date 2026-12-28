@@ -56,10 +56,10 @@ abstract class BuildEngine : DefaultTask() {
         processes.exec {
             workingDir(directory)
             environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
-            environment("CAMAPP_SHADERS", temporaryDir.invariantSeparatorsPath)
+            environment("CLICADA_SHADERS", temporaryDir.invariantSeparatorsPath)
             commandLine("cargo", "ndk", "--platform", minSdk.get(), "--output-dir", libraries.get().asFile.path)
             abis.get().sorted().forEach { args("--target", it) }
-            args("build", "--release", "--locked", "--package", "camapp-engine-android")
+            args("build", "--release", "--locked", "--package", "clicada-engine-android")
         }
     }
 
