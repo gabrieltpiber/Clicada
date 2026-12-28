@@ -25,6 +25,12 @@ internal data class CameraProfile(
         tapSupport(info[C.CONTROL_MAX_REGIONS_AF], info[C.CONTROL_AF_AVAILABLE_MODES],
             info[C.CONTROL_MAX_REGIONS_AE], array.width(), array.height())
     }
+
+    /** Whether the lens focuses by itself. Otherwise there is nothing to stop. */
+    val autofocus = info[C.CONTROL_AF_AVAILABLE_MODES]?.any {
+        it != C.CONTROL_AF_MODE_OFF && it != C.CONTROL_AF_MODE_EDOF
+    } == true
+    val locksExposure = info[C.CONTROL_AE_LOCK_AVAILABLE] == true
 }
 
 internal fun CameraManager.probeRear(): CameraProfile {

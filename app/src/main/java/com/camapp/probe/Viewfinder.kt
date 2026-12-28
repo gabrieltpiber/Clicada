@@ -2,18 +2,38 @@ package com.camapp.probe
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.BlendMode
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
+import android.graphics.RadialGradient
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.TextureView
 import android.view.View
 import android.widget.FrameLayout
+import androidx.annotation.RequiresApi
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
-/** The live preview. If the camera supports it, a tap on the picture goes to [onMeter]. */
+/** The space around the frame in the finder. */
+internal const val FINDER_MARGIN_DP = 7
+
+/**
+ * The live preview, zoomed so that what the kit takes in fills the frame of its [FinderLayout], with the picture as
+ * sharp as the lens is. It never has the colours of a film. If the camera supports it, a tap inside the frame goes
+ * to [onMeter].
+ */
 @SuppressLint("ViewConstructor")
 internal class Viewfinder(
     context: Context,
@@ -25,7 +45,13 @@ internal class Viewfinder(
 ) : FrameLayout(context), TextureView.SurfaceTextureListener, DisplayManager.DisplayListener {
     private val displays = context.getSystemService(DisplayManager::class.java)
     private val preview = TextureView(context)
+    /** Around the [preview]. It is this that blurs, as a TextureView draws in a layer of its own. */
+    private val glass = FrameLayout(context)
+    private val dp = resources.displayMetrics.density
     private val reticle = Reticle(context)
+    private var framing: Framing? = null
+    private var optics = OpticMix()
+    private var layout: FinderLayout? = null
     private var frame: PreviewFrame? = null
     private var live = false
     private val taps = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
@@ -42,9 +68,19 @@ internal class Viewfinder(
 
     init {
         preview.surfaceTextureListener = this
-        addView(preview)
+        glass.addView(preview)
+        addView(glass)
         addView(reticle)
         isClickable = profile.tap != null
+    }
+
+    /** Shows what [framing] takes in through [optics]. */
+    fun show(framing: Framing, optics: OpticMix) {
+        val reframed = framing != this.framing
+        val refocused = optics != this.optics
+        this.framing = framing
+        this.optics = optics
+        if (reframed) transformPreview() else if (refocused) blur()
     }
 
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
@@ -80,7 +116,8 @@ internal class Viewfinder(
     private fun meter(x: Float, y: Float) {
         if (profile.tap == null || !live) return
         val picture = frame ?: return
-        val point = picture.sensorPoint(x, y) ?: return
+        if (layout?.frame?.contains(Offset(x, y)) != true) return
+        val point = picture.sensorPoint(x - (width - picture.width) / 2, y - (height - picture.height) / 2) ?: return
         // If the picture has turned or moved since, the spot is no longer at x, y.
         onMeter(point) { if (frame === picture) reticle.mark(x, y) }
     }
@@ -89,9 +126,17 @@ internal class Viewfinder(
         val rotation = (display?.rotation ?: return) * 90
         val width = preview.width
         val height = preview.height
-        if (width == 0 || height == 0) return
-        val picture = PreviewFrame(width, height, profile.preview.width, profile.preview.height,
+        val framing = framing
+        if (width == 0 || height == 0 || framing == null) return
+        val buffer = profile.preview
+        val sideways = (profile.orientation - rotation) % 180 != 0
+        val aspect = if (sideways) buffer.height.toFloat() / buffer.width else buffer.width.toFloat() / buffer.height
+        val layout = FinderLayout(width.toFloat(), height.toFloat(), FINDER_MARGIN_DP * dp, framing)
+        val shown = layout.picture(aspect)
+        // As if in a view of just its own size, which can be larger than this one.
+        val picture = PreviewFrame(shown.width.roundToInt(), shown.height.roundToInt(), buffer.width, buffer.height,
             profile.orientation, rotation)
+        this.layout = layout
         frame = picture
         reticle.hide()
         // TextureView rotates the buffer for sensor orientation but stretches it to the view.
@@ -103,8 +148,42 @@ internal class Viewfinder(
             setScale(upWidth / width, upHeight / height, width / 2f, height / 2f)
             postRotate(-rotation.toFloat(), width / 2f, height / 2f)
         })
+        blur()
+    }
+
+    /** Older versions of Android can't, and show the lens only by its light. See [drawOptics]. */
+    private fun blur() {
+        val frame = layout?.frame ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) glass.setRenderEffect(softness(optics, frame, dp))
     }
 }
+
+/**
+ * How [optics] soften a picture whose frame is [frame], or null if they leave it sharp. Soft focus lays a blurred
+ * picture over the sharp one, and plastic takes over from the sharp one towards the corners of the frame.
+ */
+@RequiresApi(Build.VERSION_CODES.S)
+private fun softness(optics: OpticMix, frame: Rect, dp: Float): RenderEffect? {
+    if (optics.soft <= 0 && optics.plastic <= 0) return null
+    var picture = RenderEffect.createOffsetEffect(0f, 0f) // The sharp one.
+    if (optics.soft > 0) {
+        val veil = ColorMatrix().apply { setScale(1f, 1f, 1f, .34f * optics.soft) }
+        val glow = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(veil), blur(9 * dp))
+        picture = RenderEffect.createBlendModeEffect(picture, glow, BlendMode.SCREEN)
+    }
+    if (optics.plastic > 0) {
+        val black = Color.argb(optics.plastic, 0f, 0f, 0f)
+        val rim = RadialGradient(frame.center.x, frame.center.y, hypot(frame.width, frame.height) / 2,
+            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, black, black), floatArrayOf(0f, .28f, .78f, 1f),
+            Shader.TileMode.CLAMP)
+        val smear = RenderEffect.createBlendModeEffect(blur(6 * dp), RenderEffect.createShaderEffect(rim), BlendMode.DST_IN)
+        picture = RenderEffect.createBlendModeEffect(picture, smear, BlendMode.SRC_OVER)
+    }
+    return picture
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private fun blur(radius: Float) = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
 
 /** Marks a tap for a moment. It shows where the camera was pointed, not whether it found focus. */
 private class Reticle(context: Context) : View(context) {
@@ -117,7 +196,7 @@ private class Reticle(context: Context) : View(context) {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         alpha = 0f
         // The dark ring keeps the light one visible on a bright scene.
-        background = LayerDrawable(arrayOf(ring(4 * dp, 0x80000000.toInt()), ring(2 * dp, 0xFFFFB76A.toInt()))).apply {
+        background = LayerDrawable(arrayOf(ring(4 * dp, 0x80000000.toInt()), ring(2 * dp, 0xFFF07A2C.toInt()))).apply {
             val inset = dp.toInt()
             setLayerInset(1, inset, inset, inset, inset)
         }

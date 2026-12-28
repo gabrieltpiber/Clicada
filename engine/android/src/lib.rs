@@ -68,7 +68,8 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_balan
 
 /// Refuses a DNG that can't be developed in `look`, an id of Look.kt, or is too small for film to
 /// have `grain`. The numbers from `stops` to `lift` are those of Adjustments.kt. The neutral scan
-/// ignores them and `grain`. Returns the size of the upright scan, with the width in the high half
+/// ignores them and `grain`. Those from `body` to `focal_mm` are those of CameraKit.kt, and `body` is 0
+/// for a photo without a kit. Returns the size of the upright scan, with the width in the high half
 /// and the height in the low one.
 ///
 /// # Safety
@@ -84,6 +85,9 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_measu
     kelvin: jint,
     glow: jfloat,
     lift: jfloat,
+    body: jint,
+    optic: jint,
+    focal_mm: jint,
     grain: jboolean,
 ) -> jlong {
     // SAFETY: the runtime passes the environment of the thread that is calling.
@@ -91,8 +95,9 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_measu
     java.answer(|| {
         // SAFETY: Kotlin keeps the file open until this returns, and leaves it alone meanwhile.
         let dng = unsafe { borrow(dng) }?;
-        let (width, height) = match film::recipe(look, stops, kelvin, glow, lift)? {
-            None => Neutral::open(&*dng)?.size(),
+        let kit = film::kit([body, optic, focal_mm])?;
+        let (width, height) = match film::recipe(look, stops, kelvin, glow, lift, kit)? {
+            None => Neutral::open_with_kit(&*dng, kit)?.size(),
             Some(recipe) => film::measure(&dng, &recipe, grain != JNI_FALSE)?,
         };
         Ok(pack(width, height))
@@ -104,7 +109,8 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_measu
 /// and crystals that the whole scan has there. Refuses one that is empty or leaves the scan.
 ///
 /// Everything from `look` to `grain` must be as it was measured. If film is to have `grain`, `seed`
-/// decides where its crystals lie. The neutral scan ignores all of these but `look`.
+/// decides where its crystals lie. The neutral scan ignores all of these but `look`
+/// and the kit.
 ///
 /// Film is developed on `threads` threads, from 1 to 8, which changes no pixel. The neutral scan only
 /// takes the calling one, but still refuses any other number. With `gpu`, grain develops on the GPU if
@@ -130,6 +136,9 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
     kelvin: jint,
     glow: jfloat,
     lift: jfloat,
+    body: jint,
+    optic: jint,
+    focal_mm: jint,
     grain: jboolean,
     seed: jlong,
     left: jint,
@@ -154,9 +163,10 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
         let region = region([left, top, width, height])?;
         // SAFETY: Kotlin declares a Bitmap, and shares it with nobody until this returns.
         let mut bitmap = unsafe { Bitmap::new(&java, bitmap, (region.width, region.height)) }?;
-        let on_gpu = match film::recipe(look, stops, kelvin, glow, lift)? {
+        let kit = film::kit([body, optic, focal_mm])?;
+        let on_gpu = match film::recipe(look, stops, kelvin, glow, lift, kit)? {
             None => {
-                let mut neutral = Neutral::open(&*dng)?;
+                let mut neutral = Neutral::open_with_kit(&*dng, kit)?;
                 let mut place = bitmap.place_each(neutral.bands(region)?, &progress);
                 neutral.develop_region(region, |band| {
                     check_active.run()?;

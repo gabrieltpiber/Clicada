@@ -16,6 +16,12 @@ pub const FILM_LENGTH: u32 = 36_000;
 /// How many times as long as a Super 16 frame that is. The frame is 12.52 mm long, so enlarging it to
 /// the same picture makes its grain that much coarser.
 pub const SUPER16_COARSENESS: f64 = FILM_LENGTH as f64 / 12_520.0;
+/// The same for half a frame of 35 mm film, whose long side is the 24 mm across the film.
+pub const HALF_FRAME_COARSENESS: f64 = FILM_LENGTH as f64 / 24_000.0;
+/// Medium format is 56 mm long, which would come to 0.64. That would take more crystals than a cell can
+/// [count](super::tables::Counts::new), and three times as long as 35 mm film. This is about as fine as
+/// they go, and still clearly finer than there.
+pub const MEDIUM_COARSENESS: f64 = 0.8;
 /// Film units in a micrometre.
 pub const UNITS_PER_UM: f64 = 2048.0;
 /// Side of a crystal cell in micrometres.

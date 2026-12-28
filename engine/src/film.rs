@@ -5,6 +5,7 @@
 //! 1. The [`Dng`] reader linearises the mosaic and applies its gain maps. (1, 2)
 //! 2. The demosaic interpolates it. Noise reduction is still missing before this. (3, 4)
 //! 3. [`exposure`] turns camera colour into the light each layer takes. (5, 6)
+//!    The [`lens`] of a [`Kit`] has taken some of it away by then, and strays more in the next stage.
 //! 4. [`spread`] carries light from place to place: lamps, scatter, halation and mist. (7)
 //! 5. [`latent`] writes the result down in codes. (8)
 //! 6. A [`Develop`]er turns the codes into dye: the [grain](crate::grain) kernel, or [`Average`]
@@ -13,7 +14,7 @@
 //!
 //! A look balances and filters the light in [`exposure`], says how light glows in [`spread`] and how
 //! coarse the [grain](Film::grain) is, and brings its own papers to the [`Print`]. Everything else is
-//! the same for all of them.
+//! the same for all of them. A [`Kit`] crops the photo to its format, whose grain replaces the look's.
 //!
 //! Only a window of rows is held at a time. Every pixel depends on the photo and the settings
 //! alone, never on how the frame was divided to get there.
@@ -24,6 +25,7 @@ mod grain;
 mod halation;
 mod lamps;
 mod latent;
+pub(crate) mod lens;
 mod look;
 mod mosaic;
 mod print;
@@ -44,11 +46,13 @@ use crate::dng::{Area, Dng, Source};
 use crate::error::{Error, Result, ensure, zeroed};
 pub use crate::grain::CLEAR;
 use crate::grain::Grain;
+use crate::kit::Kit;
 use crate::stock::Stock;
 use crate::upright::Upright;
 pub use crate::upright::{Band, Pixel};
 use crate::workers::share;
 use exposure::LayerExposure;
+use lens::{Falloff, Lens};
 use look::Treatment;
 use mosaic::{Demosaicker, Mosaic};
 use rows::Run;
@@ -169,6 +173,10 @@ pub struct Film<S> {
     exposure: LayerExposure,
     optics: Optics,
     look: &'static Treatment,
+    /// How the light of the lens falls off, if it does.
+    falloff: Option<Falloff>,
+    /// How many times as coarse as the stock's the grain is.
+    coarseness: f64,
     /// Stops by which the scan is brighter.
     lift: f32,
 }
@@ -206,6 +214,23 @@ impl<S: Source> Film<S> {
         glow: f32,
         lift: f32,
     ) -> Result<Self> {
+        Self::open_with_kit(source, stops, look, kelvin, glow, lift, None)
+    }
+
+    /// [Opens](Self::open_adjusted) a photo as a `kit` would have taken it. That crops it, so the scan is
+    /// only as large as what the kit sees, and every distance on the film counts from that. The grain is
+    /// that of the kit's format, whatever the look. The lens draws the same at any `glow`.
+    ///
+    /// Without a kit it is the whole photo, with the grain of the look.
+    pub fn open_with_kit(
+        source: S,
+        stops: f32,
+        look: Look,
+        kelvin: u32,
+        glow: f32,
+        lift: f32,
+        kit: Option<Kit>,
+    ) -> Result<Self> {
         ensure!(
             matches!(kelvin, OWN_BALANCE | AS_SHOT) || KELVIN.contains(&kelvin),
             "The film can only be balanced for light from {} K to {} K.",
@@ -220,7 +245,10 @@ impl<S: Source> Film<S> {
             LIFT.end()
         );
         let look = look.treatment();
-        let dng = Dng::open(source)?;
+        let mut dng = Dng::open(source)?;
+        if let Some(kit) = &kit {
+            kit.crop(&mut dng)?;
+        }
         let camera = dng.camera_color()?;
         let asked_for = dng.baseline_exposure + look.finish.extra_stops();
         let balanced = |kelvin| LayerExposure::new(&camera, kelvin, asked_for, stops);
@@ -233,11 +261,21 @@ impl<S: Source> Film<S> {
             _ => balanced(kelvin)?.matched_to(&own),
         };
         let exposure = exposure.through(&look.filter);
-        let optics = Optics::new(dng.crop.width, dng.crop.height, look, f64::from(glow))?;
-        Ok(Self { dng, exposure, optics, look, lift })
+        let Area { width, height, .. } = dng.crop;
+        let mut optics = Optics::new(width, height, look, f64::from(glow))?;
+        let mut falloff = None;
+        if let Some(kit) = &kit
+            && let Some(lens) = Lens::new(kit.optic, width, height)?
+        {
+            optics = optics.behind(lens.veils);
+            falloff = lens.falloff;
+        }
+        let coarseness = kit.map_or(look.coarseness, |kit| kit.body.coarseness());
+        Ok(Self { dng, exposure, optics, look, falloff, coarseness, lift })
     }
 
-    /// The whole frame, in the sensor's orientation. It is the DNG's default crop.
+    /// The whole frame, in the sensor's orientation. It is the DNG's default crop,
+    /// or what the kit sees of that.
     pub fn frame(&self) -> Area {
         Area { left: 0, top: 0, ..self.dng.crop }
     }
@@ -249,13 +287,14 @@ impl<S: Source> Film<S> {
     }
 
     /// The crystals of this photo on `stock`, to be handed to a [`Developer`](crate::grain::Developer).
-    /// They are coarser in a look that asks for it. The same look and seed always give the same ones.
+    /// They are coarser in a look or on a format that asks for it. The same look, kit and seed always give
+    /// the same ones.
     /// Refuses whatever [`check_grain`](Self::check_grain) does.
     pub fn grain(&self, stock: &Stock, seed: u64) -> Result<Grain> {
         self.check_grain()?;
         let Area { width, height, .. } = self.dng.crop;
         // The reader refuses frames too large for this.
-        Grain::new(&stock.coarser(self.look.coarseness), seed, width as u32, height as u32)
+        Grain::new(&stock.coarser(self.coarseness), seed, width as u32, height as u32)
     }
 
     /// Refuses photos too tiny for [`grain`](Self::grain), before anyone goes looking for a seed.
@@ -312,7 +351,7 @@ impl<S: Source> Film<S> {
 
         let band_rows = band_rows.min(area.height);
         let upright = self.upright(area);
-        let Self { dng, exposure, optics, look, lift } = self;
+        let Self { dng, exposure, optics, look, falloff, lift, .. } = self;
         let finished = print.finished(&look.finish, *lift)?;
         let print = finished.as_ref().unwrap_or(print);
         let mut workers = Vec::new();
@@ -366,7 +405,13 @@ impl<S: Source> Film<S> {
             while let Some(rows) = spread.advance(&window_rows) {
                 let stored = mosaic.read(&rows, &mut check_active)?;
                 spread.expose(rows, &mut workers, |worker, y, light, missing| {
-                    exposure.row(worker.demosaicker.colors(&stored, y), light, missing);
+                    let colors = worker.demosaicker.colors(&stored, y);
+                    match &falloff {
+                        None => exposure.row(colors, light, missing),
+                        Some(falloff) => {
+                            exposure.row_behind(colors, light, missing, falloff.row(y, 0));
+                        }
+                    }
                 });
             }
             spread.glow(&window_rows, &mut workers, |worker| &mut worker.scratch);

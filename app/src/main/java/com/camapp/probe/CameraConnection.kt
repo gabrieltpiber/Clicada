@@ -20,19 +20,24 @@ internal class CameraConnection {
         texture: SurfaceTexture,
         negatives: Negatives,
         onStatus: (CameraStatus) -> Unit,
-        onMessage: (String) -> Unit,
+        onReading: (ExposureReading) -> Unit,
+        onRefusal: (String) -> Unit,
     ) {
         val manager = context.getSystemService(CameraManager::class.java)
         lateinit var session: CameraSession
         session = CameraSession(manager, profile, texture, negatives,
             { value -> ui.post { if (current === session) onStatus(value) } },
-            { text -> ui.post { if (current === session) onMessage(text) } },
+            { value -> ui.post { if (current === session) onReading(value) } },
+            { text -> ui.post { if (current === session) onRefusal(text) } },
         )
         current = session
         cameraQueue.post { cameraTurn.begin { session.open() } }
     }
 
     fun exposure(index: Int) = current?.let { cameraQueue.post { it.setExposure(index) } }
+
+    /** See [CameraSession.setLocked]. */
+    fun setLocked(locked: Boolean) = current?.let { cameraQueue.post { it.setLocked(locked) } }
 
     /** Calls [onAimed] if the camera takes the tap. */
     fun meter(point: SensorPoint, onAimed: () -> Unit) {

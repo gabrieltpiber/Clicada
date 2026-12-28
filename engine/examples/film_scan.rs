@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo run --release --example film_scan -- photo.dng output-prefix \
-//!     [stops] [threads] [seed] [look] [kelvin] [glow] [lift]
+//!     [stops] [threads] [seed] [look] [kelvin] [glow] [lift] [kit]
 //! ```
 //!
 //! Arguments can be left out from the end, or skipped with a `-`:
@@ -17,6 +17,8 @@
 //!   camera recorded. That of the look if skipped.
 //! - `glow` around lamps, from 0 for none to 2 for twice that of the look. 1 if skipped.
 //! - `lift` of the scan in stops, from -2 to 2. 0 if skipped.
+//! - `kit` that the photo is taken with, for the neutral scan too: a [`Body`], an [`Optic`] and a focal
+//!   length, such as HalfFrame,SoftFocus,50. None if skipped.
 //!
 //! To compare the looks without grain, and then Night City with a stronger glow and more light in the
 //! shadows:
@@ -40,11 +42,12 @@ use std::time::Instant;
 
 use clicada_engine::film::{Average, Cut, Develop, Film, Look, Print};
 use clicada_engine::grain::Developer;
+use clicada_engine::kit::{Body, Kit, Optic};
 use clicada_engine::neutral::{Band, Neutral, Pixel};
 use clicada_engine::stock::N500T;
 
 const USAGE: &str = "film_scan photo.dng output-prefix [stops] [threads] [seed] [look|all] \
-                     [kelvin] [glow] [lift]";
+                     [kelvin] [glow] [lift] [kit]";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
@@ -59,13 +62,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let kelvin = next(&mut arguments)?.unwrap_or(0);
     let glow = next(&mut arguments)?.unwrap_or(1.0);
     let lift = next(&mut arguments)?.unwrap_or(0.0);
+    let kit: Option<String> = next(&mut arguments)?;
+    let kit = kit.map(|kit| self::kit(&kit)).transpose()?;
     if arguments.next().is_some() {
         return Err(USAGE.into());
     }
     let looks = looks(look.as_deref().unwrap_or("Tungsten"))?;
     let file = File::open(input)?;
 
-    let mut neutral = Neutral::open(&file)?;
+    let mut neutral = Neutral::open_with_kit(&file, kit)?;
     let mut picture = Picture::new(neutral.size());
     neutral.develop(|band| {
         picture.place(&band);
@@ -75,7 +80,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     for (look, name) in looks {
         print!("{look:?}: ");
-        let film = Film::open_adjusted(&file, stops, look, kelvin, glow, lift)?;
+        let film = Film::open_with_kit(&file, stops, look, kelvin, glow, lift, kit)?;
         let picture = match seed {
             Some(seed) => {
                 let grain = film.grain(&N500T, seed)?;
@@ -103,6 +108,18 @@ fn looks(asked_for: &str) -> Result<Vec<(Look, String)>, String> {
     let look =
         look.ok_or_else(|| format!("There is no look {asked_for}, only {:?}.", Look::ALL))?;
     Ok(vec![(look, "film".into())])
+}
+
+fn kit(asked_for: &str) -> Result<Kit, Box<dyn Error>> {
+    let [body, optic, focal_mm] = asked_for.split(',').collect::<Vec<_>>()[..] else {
+        return Err("A kit is a body, a lens and a focal length, with commas in between.".into());
+    };
+    let is = |name: String, asked_for| name.eq_ignore_ascii_case(asked_for);
+    let body = Body::ALL.into_iter().find(|it| is(format!("{it:?}"), body));
+    let optic = Optic::ALL.into_iter().find(|it| is(format!("{it:?}"), optic));
+    let body = body.ok_or_else(|| format!("The bodies are {:?}.", Body::ALL))?;
+    let optic = optic.ok_or_else(|| format!("The lenses are {:?}.", Optic::ALL))?;
+    Ok(Kit::new(body, optic, focal_mm.parse()?)?)
 }
 
 fn develop(

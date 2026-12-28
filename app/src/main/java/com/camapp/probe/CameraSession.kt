@@ -11,6 +11,7 @@ import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import java.util.concurrent.Executor
@@ -23,6 +24,20 @@ internal sealed interface CameraStatus {
     data object Writing : CameraStatus
     data class Error(val message: String) : CameraStatus
 }
+
+/** How the camera exposes the preview right now. Not every camera tells its [aperture]. */
+internal data class ExposureReading(val nanos: Long, val iso: Int, val aperture: Float?)
+
+/** Null unless the frame tells both, which cameras don't have to. */
+private fun TotalCaptureResult.reading(): ExposureReading? {
+    val nanos = get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: return null
+    val gain = get(CaptureResult.SENSOR_SENSITIVITY) ?: return null
+    val boost = get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) ?: 100
+    return ExposureReading(nanos, gain * boost / 100, get(CaptureResult.LENS_APERTURE))
+}
+
+/** The preview has a new reading with every frame, which is more than anyone can read. */
+private const val READING_MILLIS = 250L
 
 // A single ordered queue for all camera generations. Never block it with DNG encoding.
 internal val cameraQueue = Handler(HandlerThread("Clicada-Camera").apply { start() }.looper)
@@ -39,14 +54,15 @@ private class Order(
     val failed: (CaptureProblem) -> Unit,
 )
 
-/** Every method and hardware callback runs on cameraQueue. */
+/** Every method and hardware callback runs on cameraQueue. [refusal] gets the reason why a photo isn't taken. */
 internal class CameraSession(
     private val manager: CameraManager,
     private val profile: CameraProfile,
     texture: SurfaceTexture,
     private val negatives: Negatives,
     private val status: (CameraStatus) -> Unit,
-    private val message: (String) -> Unit,
+    private val reading: (ExposureReading) -> Unit,
+    private val refusal: (String) -> Unit,
 ) : AutoCloseable {
     private val executor = Executor { cameraQueue.post(it) }
     private val preview = Surface(texture.apply {
@@ -60,6 +76,7 @@ internal class CameraSession(
     private var pending: Shot<Image, TotalCaptureResult>? = null
     private var writing = false
     private var compensation = 0
+    private var nextReading = 0L
     private var closed = false
     private var onRetired: (() -> Unit)? = null
     private val timeout = Runnable { fail("Camera timed out. Try reopening it.") }
@@ -76,7 +93,7 @@ internal class CameraSession(
             task = null
         }
     }
-    private val focus = TapFocus(alarm, ::aim)
+    private val focus = TapFocus(alarm, ::lock, ::aim)
 
     @SuppressLint("MissingPermission")
     fun open() = guarded {
@@ -149,16 +166,34 @@ internal class CameraSession(
         if (session != null && profile.tap != null && focus.tap(point)) onAimed()
     }
 
+    /**
+     * Keeps focus and exposure as they are until this is called again, also through photos. Taps are ignored
+     * meanwhile, but [setExposure] still works. A camera that can't lock its exposure only keeps the focus.
+     */
+    fun setLocked(locked: Boolean) = guarded { if (session != null) focus.setLocked(locked) }
+
     private fun updatePreview() {
         val stream = session ?: return
         val tap = profile.tap
         val point = focus.target
-        val progress = if (tap == null || point == null) null else object : CameraCaptureSession.CaptureCallback() {
+        val progress = object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, data: TotalCaptureResult) = guarded {
-                focus.frame(point, tap.settled(data[CaptureResult.CONTROL_AF_STATE], data[CaptureResult.CONTROL_AE_STATE]))
+                report(data)
+                val lens = data[CaptureResult.CONTROL_AF_STATE]
+                if (tap != null && point != null) {
+                    focus.frame(point, tap.settled(lens, data[CaptureResult.CONTROL_AE_STATE]))
+                }
+                focus.lens(lensHeld(lens))
             }
         }
         stream.setRepeatingRequest(previewRequest(stream), progress, cameraQueue)
+    }
+
+    private fun report(data: TotalCaptureResult) {
+        val now = SystemClock.uptimeMillis()
+        if (now < nextReading) return
+        nextReading = now + READING_MILLIS
+        data.reading()?.let(reading)
     }
 
     private fun previewRequest(
@@ -169,7 +204,32 @@ internal class CameraSession(
         set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensation)
         set(CaptureRequest.CONTROL_AF_TRIGGER, trigger)
         aimAtTarget()
+        lockExposure()
     }.build()
+
+    /** Compensation still applies to a locked exposure. */
+    private fun CaptureRequest.Builder.lockExposure() {
+        if (profile.locksExposure) set(CaptureRequest.CONTROL_AE_LOCK, focus.steady)
+    }
+
+    private fun lock() {
+        updatePreview()
+        val stream = session ?: return
+        // After a tap to focus, the lens already stays where it is. A tap that only meters leaves it in continuous
+        // focus, which stops at a trigger, until that is cancelled.
+        val stopped = focus.target != null && profile.tap?.focus == true
+        if (stopped || !profile.autofocus) return
+        if (!focus.steady) {
+            stream.capture(previewRequest(stream, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL), null, cameraQueue)
+            return
+        }
+        // It first finishes a scan that is under way.
+        val stop = focus.awaitLens()
+        stream.capture(previewRequest(stream, CaptureRequest.CONTROL_AF_TRIGGER_START), object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, data: TotalCaptureResult) =
+                focus.started(stop)
+        }, cameraQueue)
+    }
 
     /** Without a target the template's own settings stay: continuous focus, and exposure for the whole frame. */
     private fun CaptureRequest.Builder.aimAtTarget() {
@@ -201,7 +261,7 @@ internal class CameraSession(
 
     /**
      * Takes one photo to be developed with [recipe], unless another is still under way or there is no room for
-     * it, which goes to [message]. [accepted] is called at once if it does take one, before anything can go wrong
+     * it, which goes to [refusal]. [accepted] is called at once if it does take one, before anything can go wrong
      * with it. Then [saved] gets its finished original, or [failed] the reason why there is none. Either can come
      * on a background thread, and even after the session has closed.
      */
@@ -215,7 +275,7 @@ internal class CameraSession(
         val taken = acceptsShot(
             ready = session != null && reader != null && !focus.shooting && !writing,
             hasRoom = { negatives.hasRoom(requireNotNull(profile.raw)) },
-            refuse = { message(LOW_STORAGE) },
+            refuse = { refusal(LOW_STORAGE) },
             accept = accepted,
         )
         if (!taken) return@guarded
@@ -231,6 +291,7 @@ internal class CameraSession(
         val request = stream.device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
             addTarget(target)
             aimAtTarget()
+            lockExposure()
             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensation)
             set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
@@ -274,7 +335,7 @@ internal class CameraSession(
         writing = true
         status(CameraStatus.Writing)
         writer.execute {
-            val outcome = runCatching {
+            runCatching {
                 image.use { negatives.save(profile, result, it, photo.rotation, photo.recipe) }.also(photo.saved)
             }.onFailure {
                 Log.w("Clicada", "A photo couldn't be saved.", it)
@@ -286,17 +347,6 @@ internal class CameraSession(
                     closeParts({ reader?.close() })
                     return@post
                 }
-                val feedback = outcome.fold(
-                    onSuccess = { _ ->
-                        listOfNotNull(
-                            "Saved DNG",
-                            result[CaptureResult.SENSOR_SENSITIVITY]?.let { "ISO $it" },
-                            result[CaptureResult.SENSOR_EXPOSURE_TIME]?.let { "%.2f ms".format(it / 1e6) },
-                        ).joinToString("   ·   ")
-                    },
-                    onFailure = { "Photo not saved" }, // The problem says more.
-                )
-                message(feedback)
                 status(CameraStatus.Streaming)
             }
         }
