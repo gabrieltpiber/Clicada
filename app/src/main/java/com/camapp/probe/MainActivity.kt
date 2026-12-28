@@ -153,7 +153,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         CameraLayout(header = {
-            ScreenHeader("Clicada") {
+            ScreenHeader("clicada.") {
                 TextButton({ info = true }, enabled = allowed && profile != null) { Text("Sensor") }
                 TextButton({ inDarkroom = true }, enabled = !shooting) { Text("Darkroom") }
             }

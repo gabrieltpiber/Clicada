@@ -1,4 +1,4 @@
-//! Clicada's photographic engine: the pixel work behind the darkroom.
+//! clicada's photographic engine: the pixel work behind the darkroom.
 
 mod demosaic;
 pub mod dng;
