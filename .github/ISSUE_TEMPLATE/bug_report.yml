@@ -1,0 +1,50 @@
+name: Bug report
+description: Report a crash, rendering bug, DNG compatibility issue, or unexpected behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can we reproduce the issue?
+      placeholder: |
+        1. Shoot or import a DNG...
+        2. Select look / body / aspect / grain...
+        3. Observe...
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and Android version
+      description: Phone model, Android version / API level, and app commit or version.
+      placeholder: "e.g. Samsung Galaxy S23 (SM-S911B), Android 16, commit ddf9bed"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Camera capture / viewfinder
+        - Darkroom UI / zoom / fullscreen
+        - Film looks / colour / optics
+        - Film grain (Soft clouds / Crystals / Vulkan / GLES)
+        - DNG import / JPEG or DNG export
+        - Queue / storage / thermal or memory handling
+        - Build / Rust engine
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, screenshots, or DNG details
+      description: Attach screenshots, relevant logcat output, or Camera2/DNG metadata (resolution, source app, bit depth). Please do not include private personal info.

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security & privacy vulnerabilities
+    url: https://github.com/gabrieltpiber/Clicada/security/advisories/new
+    about: Report security, hostile DNG parsing, or privacy boundary issues privately.

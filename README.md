@@ -1,102 +1,154 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center">
+  <img src="./app/src/main/res/drawable-xxxhdpi/night_flash.png" width="96" height="96" alt="clicada. Night Flash icon" />
+</p>
 
-# clicada.
+<h1 align="center">clicada.</h1>
 
-clicada is an Android RAW camera with a film darkroom inside. Shoot by day or by night, keep the negative, and choose the film afterwards.
+<p align="center">An offline Android RAW camera and pure-Rust film darkroom.</p>
 
-Imagine a portrait outside a late-night diner. The light through the window warms the face, the street falls into cooler shadows, and a soft red glow spills just beyond the neon lettering. You can still read the sign. Our first film was made for that picture. The next morning, the same roll can hold a walk in the sun with natural colours and open shadows.
+<p align="center">
+  <a href="#what-you-get"><strong>Features</strong></a> ·
+  <a href="#film-looks">Film looks</a> ·
+  <a href="#camera-kit--grain">Camera kit</a> ·
+  <a href="#build-from-source">Build from source</a> ·
+  <a href="./CONTRIBUTING.md">Contributing</a> ·
+  <a href="./LICENSE">License</a>
+</p>
 
-Everything develops on the phone, without an account or an upload. clicada is an early prototype, and this page describes what it does today.
+Shoot uncompressed Bayer DNGs with Android Camera2, keep the private negatives on your phone, and develop them locally through a pure-Rust photographic engine.
 
-## The looks
+No accounts, no cloud uploads, no telemetry, and no internet permission — everything runs on-device.
 
-Each film look is a development recipe. The films all start from the same simulated emulsion and differ in how it takes in light, how lamps glow and how the result is printed. Super 16 also enlarges its grain. **Neutral** uses no film at all.
+## What you get
 
-| Look | What you get |
-| --- | --- |
-| **Tungsten** | Our night film, with warm light and red halos around lamps |
-| **Cyberpunk** | Indigo shadows, amber lamps and a wide glow |
-| **Daylight** | A film for the day, with natural colours, clean blacks and a soft, warm glow |
-| **Midnight** | A cool blue glow |
-| **Silver** | Black and white |
-| **Neutral** | A plain render without film |
-| **Ochre** | Golden sand and soft, muted skies |
-| **Three-Strip** | Rich, distinct primary colours |
-| **Portrait** | Gentle highlights and warm skin |
-| **Bleach Bypass** | Muted colour and dense blacks |
-| **Lagoon** | Cyan shadows and warm faces |
-| **Instant** | Soft, warm paper and lifted blacks |
-| **Super 16** | Earthy greens and reds. **Film grain** is almost three times as coarse, as on a frame only 12.52 mm wide |
-| **Ortho** | Black and white that prints reds darker and blues lighter than Silver |
-| **Overcast** | Quiet blues and greens, rich shadows and natural skin |
-| **Afternoon** | Amber highlights over deep blacks |
-| **Matinee** | Soft cinema greens, open shadows and gentle highlights |
-| **Two-Strip** | Two colour records instead of three: warm faces against jade leaves and turquoise skies |
+- **Offline and private by construction.** Asks only for `CAMERA`, declares no `INTERNET` permission, and opts out of Android cloud backup and device transfer (`allowBackup="false"`). Private DNG originals live in app-private `no_backup/` storage until you explicitly export them.
+- **Real film physics in pure Rust.** Emulsion curves, optical halation and highlight irradiation, lens optics, and three-layer colour dye grain live in `#![forbid(unsafe_code)]` Rust (`engine/`), accelerated deterministically on-device by Vulkan and OpenGL ES compute shaders.
+- **Pixel-honest scans and previews.** Full-size exports use a pure-Rust **4:4:4 Q95 JPEG** encoder with an embedded sRGB ICC profile so colour dye grain is never smeared by Android's 4:2:0 encoder. Darkroom previews render up to 4096 px and switch to crisp nearest-neighbor (`1:1+`) with deep zoom and a fullscreen viewer.
+- **17 original film looks + Neutral.** From halated night stocks (`Tungsten`, `Cyberpunk`, `Midnight`) to daylight, monochrome, and cinema palettes (`Daylight`, `Overcast`, `Afternoon`, `Matinee`, `Two-Strip`, `Three-Strip`, `Ortho`, `Silver`, and more). Every recipe describes a mood — never a trademarked film name.
+- **Orthogonal format, crop, and optics.** Four film gauges (`Super 16`, `Half Frame`, `35 mm`, `Medium Format`) control grain coarseness independently from frame crop (`Full`, `3:2`, `4:5`, `1:1`, `16:9`), paired with four lens optics and `35 / 50 / 70 mm` framing.
+- **Durable darkroom queue.** Shots are written and `fsync`ed before acknowledging the shutter. The queue survives crashes, process death, and database corruption, and pauses automatically under thermal or memory pressure.
+- **Open source.** Source code is MIT licensed, with zero subscriptions or lock-in.
 
-The recipes are our own designs. The names describe a mood, and none reproduces an exact process or a film you can buy.
+## Film looks
 
-Ortho takes the place of **Black Sun**, which you can no longer pick. A photo already saved in Black Sun stays in it, and you can still compare, adjust and export it. clicada asks before it switches such a photo to another look, because there is no way back.
+Every film starts from the same simulated emulsion and differs in spectral response, halation, print curve, and colour balance. **Neutral** renders a plain scan without film.
+
+| Look | Balance | Character |
+| --- | --- | --- |
+| **Tungsten** | 3200 K | Warm night light with red halos around lamps |
+| **Cyberpunk** | 4000 K | Indigo shadows, amber lamps, and a wide glow |
+| **Daylight** | 5500 K | Natural colours, clean blacks, and a soft warm glow |
+| **Midnight** | 3200 K | Streets after dark with a cool blue glow |
+| **Silver** | 3200 K | Classic black and white |
+| **Neutral** | As shot | Plain render without film |
+| **Ochre** | 5500 K | Golden sand and soft, muted skies |
+| **Three-Strip** | 5500 K | Rich, distinct primary colours |
+| **Portrait** | 5500 K | Gentle highlights and warm skin |
+| **Bleach Bypass** | 5500 K | Muted colour and dense blacks |
+| **Lagoon** | 5000 K | Cyan shadows and warm faces |
+| **Instant** | 5500 K | Soft, warm paper and lifted blacks |
+| **Super 16** | 5000 K | Earthy greens and reds with coarse 16 mm grain |
+| **Ortho** | 5500 K | Black and white with darker reds and lighter blues |
+| **Overcast** | 5500 K | Quiet blues and greens, rich shadows, natural skin |
+| **Afternoon** | 5500 K | Amber highlights over deep blacks |
+| **Matinee** | 5500 K | Soft cinema greens, open shadows, gentle highlights |
+| **Two-Strip** | 5500 K | Two colour records: warm faces against jade and turquoise |
+
+> **Note:** Every recipe is an original design and does not reproduce a trademarked commercial stock. Legacy photos previously saved in **Black Sun** remain intact and exportable, though new photos use **Ortho**.
+
+## Camera kit & grain
+
+Format, crop, optics, and grain are decoupled so you can mix them freely both while shooting and later in the Darkroom:
+
+- **Film bodies (gauge / grain scale):** `Super 16`, `Half Frame`, `35 mm` *(default)*, and `Medium Format`. Controls physical grain coarseness only — switching gauge never crops your shot.
+- **Frame aspect (independent cut):** `Full` *(default, uncut sensor)*, `3:2`, `4:5`, `1:1`, and `16:9`. Orientation-aware cuts switchable live in the viewfinder or inside the Darkroom **Body** sheet.
+- **Lens optics & focal lengths:** `Standard`, `Soft Focus`, `Vintage Compact`, and `Plastic Glass`, with `35 mm`, `50 mm`, and `70 mm` framing.
+- **Film grain:** **Soft clouds** *(default, scanner-like overlapping dye clouds developed automatically in the queue)* and **Crystals** *(hard-edged halide grain developed interactively while a photo is open)*. Grain can be toggled off anytime and requires at least 1000 px on the long edge.
+- **Inspection & fullscreen:** Tap any photo (or the expand icon) for a full-bleed black fullscreen viewer with deep zoom up to **6 screen pixels per photo pixel** and double-tap straight to **1:1 native pixels**. Switch between **Frame** (up to 4096 px), **Detail** (512 × 512), and **Grain** (256 × 256) microscopes, or hold **Compare** against Neutral.
 
 ## From shot to print
 
-**Shoot.** Tap the preview to focus and meter where you touch, or do whichever of the two your camera supports. Use **−** and **+** to set the exposure. Each shot is saved as a DNG original before it develops, so you can keep shooting. If you turn the phone or leave right after pressing the shutter, clicada still finishes that photo. If one is lost or can't be saved, the camera and the darkroom both say so. A strip below the preview shows your six latest photos. Tap one to open it.
-
-**Watch the roll develop.** **Darkroom** holds every photo, marked **Waiting**, **Developing**, **Ready**, **Failed** or **Missing**. New photos develop one at a time, with film grain and in the look you chose under **New photos** on the camera screen. That is Daylight until you pick another, and you can still change the look of each photo in the darkroom. **Import DNG** adds a file stored on the phone, which starts with the same look, and works without camera access.
-
-- **Pause all** stops the queue until you tap **Resume**, even if you restart the app.
-- The queue also pauses when you leave clicada, open a photo, run low on memory or let the phone get too hot. It carries on by itself afterwards, but if memory keeps running out it waits for you to tap **Retry**. In extreme heat the camera closes too, and **Reopen camera** appears once the phone has cooled.
-- **Failed** means a photo couldn’t be developed, but its original is still there. The roll says what went wrong and offers **Retry**.
-- **Missing** means clicada can’t find the original any more, so the photo can’t be developed again or exported as a DNG. If a finished scan is left, you can still open it and save the JPEG.
-- **Delete** asks first, then removes the original and its scan for good. Copies you saved elsewhere stay.
-- clicada keeps free storage in reserve for the scans that are still to come. If there isn't enough for another photo, it says so when you press the shutter or import. You can still open and delete photos.
-- An import stops with a message if the app that has the file doesn't respond for 30 seconds or takes longer than five minutes, and you can try again.
-
-**Choose a film.** Open a photo and pick a look from the row, or tap **All** to see every look with a short description. **Adjust** sets **Exposure**, **Balance**, **Glow** and **Shadows**, and the photo develops again when you let go of the slider. **Balance** starts at the colour temperature of the film. **As shot** uses the white balance that the camera noted in the DNG instead, tint included, and the scale sets 2000 to 7500 K by hand. **Film default** or **Reset** goes back. Your adjustments follow you from film to film, but choosing Neutral drops them. Each photo reopens with its last look and adjustments.
-
-**Compare** shows the photo in Neutral until you tap it again. Pinch or double-tap to zoom. The photo keeps its place while you compare, and **Fit** brings all of it back.
-
-**Look into the grain.** Every new photo on film has simulated grain, unless it is too small for that. It starts as **Soft clouds**: overlapping clouds of dye in many sizes, as a scanner sees them. **Crystals** beside that is another kind of grain, with hard edges, and can take much longer. Turn **Film grain** off for a smooth photo, and **Reset** brings back the grain it was taken with. Photos from before grain was the default stay as they are. For a closer look, switch from **Frame** to **Grain**: a microscope develops only a 256 × 256 pixel square. It shows the grain that the photo has, or **Soft clouds** if the photo is smooth. **Detail** shows a 512 × 512 square of the photo as it is. Tap the small overview or use the arrows to move from a bright window to a deep shadow, and tap **Neutral render** to see the same spot without film.
-
-**Take it with you.** **Save JPEG** puts the full-size photo in the Clicada album in Gallery, with its look in the file name, such as `_Tungsten_Soft Grain` or `_Cyberpunk_Adjusted`. The button then reads **Saved**, also when you open the photo again later. Tapping it again never makes a second copy, but brings the photo back if you deleted it in Gallery. Photos saved while the app was called CamApp stay in the CamApp album. They still count as saved, so the same JPEG isn't added again. If Gallery can't say whether it has the photo, clicada adds nothing and asks you to try again. **Export DNG** copies the untouched original wherever you choose, including its metadata and any location in it. If the app that receives the copy reports an error by the time it is written, clicada tells you that it failed. Some apps have no way to report one, and a cloud app can still fail to upload the copy later. "Exported" then only means that clicada has handed over the whole file, so check that the copy is there before you delete the original.
+- **Shoot:** Tap the viewfinder to focus and meter, dial exposure with **−** / **+**, and preview your crop live. Each shot saves and `fsync`s its DNG negative before developing so you can keep shooting immediately.
+- **Darkroom queue:** Holds every shot and imported DNG (`Waiting`, `Developing`, `Ready`, `Failed`, or `Missing`). Develops one photo at a time in the foreground, pauses automatically on backgrounding, low memory, or high heat, and keeps a sidecar backup beside the Room database for crash recovery.
+- **Develop & adjust:** Switch looks, bodies, aspects, optics, and grain non-destructively at any time. Dial **Exposure** (`−3` to `+3` stops), **Balance** (`Film default`, `As shot`, or `2000–7500 K`), **Glow**, and **Shadows**.
+- **Export:** **Save JPEG** writes a full-resolution 4:4:4 Q95 scan to Gallery (`Clicada` album) without duplicating already-saved scans. **Export DNG** hands over the untouched original negative with its metadata.
 
 > [!IMPORTANT]
-> Originals live only inside clicada, and **uninstalling clicada deletes them**. clicada opts out of Android’s backup and device transfer. Other transfer tools may behave differently, so don’t count on one to move your photos or to leave them out. Export the originals you want to keep.
->
-> Saved JPEGs and exported DNGs are ordinary files outside clicada. Your gallery or cloud app may sync them.
+> Originals live only inside **clicada.** — **uninstalling the app permanently deletes them.** clicada opts out of Android cloud backup and device transfer (`allowBackup="false"`). Export any DNGs you want to archive. Saved JPEGs and exported DNGs are ordinary external files that your gallery or cloud apps may sync.
 
-## What to know first
+## Requirements & DNG support
 
-**Phones.** clicada needs a 64-bit phone with Android 10 or later. The only permission it asks for is the camera. It uses a rear camera with Bayer RAW of up to 16 megapixels, without flash or a choice of lens. Without such a camera you may still get a preview, and the darkroom works.
+- **Android device:** 64-bit (`arm64-v8a` or `x86_64`) phone running **Android 10 (API 29) or later**. Capture requires a rear camera with Camera2 Bayer RAW up to 16 MP (reference test device: Samsung Galaxy S23 `SM-S911B`). Even without RAW capture hardware, the Darkroom can import and develop compatible DNGs.
+- **DNG files:** Supports Camera2-style uncompressed 16-bit Bayer DNGs stored in strips, up to **16 megapixels** and **96 MiB**, with valid as-shot neutral, forward matrix, and calibration metadata.
+- **Rejected cleanly:** Compressed, tiled, and LinearRaw DNGs are rejected with an explicit reason. Embedded JPEG previews are never substituted for RAW sensor data.
 
-Our first physical test phone is a Samsung Galaxy S23 (SM-S911B) with Android 17 (API 37). In a first field test it captured binned Bayer RAW photos of 4080 × 3060 pixels, and the darkroom developed them. Full calibration, sustained speed and heat benchmarks and the release checks are still in progress.
+## Build from source
 
-**DNG files.** clicada reads the kind of DNG that Android’s Camera2 writes: uncompressed 16-bit Bayer, stored in strips, up to 96 MiB and 16 megapixels. It turns down the rest and says why:
+### Prerequisites
 
-- Compressed, tiled and LinearRaw DNGs aren’t supported. Many camera apps and converters write those, so a `.dng` extension alone doesn’t mean a file will open. An embedded preview is never used in place of the RAW data.
-- The file needs an as-shot neutral and a forward matrix for each calibration. Film also needs a colour matrix. With a single calibration, Neutral can work without a colour matrix. With two, both lights must be standard illuminants and each needs a colour matrix, even for Neutral. clicada rejects three-light calibrations and camera calibration matrices that mix channels.
-- Black and white levels, gain maps, white balance and baseline exposure are applied. Optional corrections such as lens distortion and hot pixels are skipped, so both can show. A file that requires any other correction is turned down. Tone curves and other profile looks are ignored.
+- **JDK 21** *(Gradle 8.13 requires JDK 21; point `JAVA_HOME` at JDK 21 if a newer JDK is installed)*
+- **Android SDK** Platform 36, Build Tools 35.0.0, and **NDK 29.0.14206865** (`ANDROID_HOME` or `local.properties`)
+- **Rust 1.100+** with Android targets:
+  ```sh
+  rustup target add aarch64-linux-android x86_64-linux-android
+  ```
+- **[cargo-ndk](https://github.com/bbqsrc/cargo-ndk) 4:**
+  ```sh
+  cargo install cargo-ndk --locked
+  ```
 
-**Developing.**
+### Rust engine (host, no Android SDK required)
 
-- Nothing develops in the background. The queue stops when you leave clicada, and so does a photo you have open. If it wasn’t done, it starts over when you come back.
-- An open photo can keep developing while the queue is paused. When the phone gets too warm, it stops and says so. Tap **Try again** once the phone has cooled.
-- Film grain needs at least 1000 pixels on the long side, so a smaller DNG is imported without. An open photo shows how much of it is done, but no estimate of the time left. Turn grain off or close the photo to stop it. Switching to **Detail** or **Grain** before it is done holds it up, and it starts over once you go back to **Frame**.
-- The queue develops **Soft clouds**, but never **Crystals**. Those only develop while the photo is open. Either is kept when you close the photo, which then reopens with its grain, ready to save. If there is no room to keep **Crystals**, clicada says so while you can still save the JPEG. An unfinished render is discarded, and the photo reopens as it last came out.
-- clicada keeps a small backup of photo numbers, looks and finished scans beside its database. If the database is damaged, clicada sets it aside and carries on from the backup.
-- **Frame** shows up to 4096 pixels on the long side, which is all of a 12-megapixel photo, or up to 2048 if memory is short. **Detail**, **Grain** and the saved JPEG always use the full resolution.
-- A saved JPEG keeps the colour of every pixel (4:4:4), as grain differs from one to the next. That takes more storage than the usual JPEG, which shares colour between four pixels.
+```sh
+cd engine
+cargo test
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+```
 
-## Build it
+### Android app
 
-The app is Kotlin. The engine that reads DNGs and develops them is Rust, in `engine/`. Gradle builds both, so you need:
+```sh
+# macOS / Linux (use .\gradlew.bat on Windows)
+./gradlew testDebugUnitTest testReleaseUnitTest lintDebug lintRelease
+./gradlew compileDebugAndroidTestKotlin assembleDebug assembleRelease
+```
 
-- JDK 21.
-- Android SDK Platform 36, Build Tools 35.0.0 and NDK 29.0.14206865. Set `ANDROID_HOME` to your SDK directory or configure `sdk.dir` in `local.properties`.
-- Rust 1.100 or later with the two Android targets: `rustup target add aarch64-linux-android x86_64-linux-android`.
-- [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) 4: `cargo install cargo-ndk --locked`.
+`assembleDebug` and `assembleRelease` compile the SPIR-V compute shaders, build the native Rust libraries (`arm64-v8a` and `x86_64`) via `cargo-ndk`, and verify **16 KB ELF page alignment** for every `.so`.
 
-On Windows, run `gradlew.bat testDebugUnitTest assembleDebug`. On macOS and Linux, use `./gradlew testDebugUnitTest assembleDebug`. To try it, run the wrapper’s `installDebug` task with a 64-bit Android 10+ device or emulator connected. Installing over an existing copy keeps its photos.
+### Install on a device
 
-clicada used to be called CamApp. The application ID is still `com.camapp.probe`, so it updates an installed CamApp and keeps its photos and settings. The Kotlin packages, the database schemas and the header of the queue backup keep the old name for the same reason. Leave them as they are.
+```sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
 
-The engine doesn’t need Android for its own tests. Run `cargo test` in `engine/`.
+Installing in place with `adb install -r` preserves existing photos and settings.
+
+> [!CAUTION]
+> **Never run `./gradlew connectedDebugAndroidTest` on a physical phone containing photos you want to keep** — Gradle uninstalls the app at the end of the task, deleting `no_backup/`. On a real device, install both APKs with `adb install -r` and run tests via `adb shell am instrument` (see [AGENTS.md](./AGENTS.md)).
+
+> **Legacy package ID:** clicada was originally named CamApp. The `applicationId` (`com.camapp.probe`), Kotlin package, Room schemas, and queue backup headers intentionally preserve that identifier so updates install cleanly over existing copies without losing photos or settings.
+
+## Project layout
+
+| Path | Description |
+| --- | --- |
+| [`engine/`](./engine) | Pure-Rust photographic engine (`clicada-engine`, `#![forbid(unsafe_code)]`): DNG reader, demosaic, film looks, optics, grain, and 4:4:4 JPEG encoder |
+| [`engine/android/`](./engine/android) | Thin JNI + Vulkan / OpenGL ES compute bridge (`clicada-engine-android`) |
+| [`app/`](./app) | Jetpack Compose Android app: Camera2 viewfinder, Darkroom UI, durable Room + backup queue, thermal/memory gating |
+| [`app/schemas/`](./app/schemas) | Committed Room database schemas used by migration tests |
+| [`AGENTS.md`](./AGENTS.md) | Architecture invariants, gotchas, and contributor/agent reference |
+
+## Contributing
+
+Small, focused bug fixes, parser hardening, and test improvements are welcome. Please open an issue first before starting large feature or UI changes.
+
+- Read [CONTRIBUTING.md](./CONTRIBUTING.md) and [AGENTS.md](./AGENTS.md) before opening a pull request.
+- Report bugs or propose ideas via [GitHub Issues](https://github.com/gabrieltpiber/Clicada/issues).
+- Report security or privacy vulnerabilities privately following [SECURITY.md](./SECURITY.md).
+
+## License
+
+The source code in this repository is licensed under the [MIT License](./LICENSE).
+
+The MIT license applies to the source code. If you publish or redistribute a fork, please use your own app name and icon so it is unmistakably clear that your build is unofficial.
