@@ -3,6 +3,8 @@ package com.camapp.probe
 import androidx.compose.ui.graphics.ImageBitmap
 import com.camapp.probe.Negatives.Negative
 import com.camapp.probe.render.Adjustments
+import com.camapp.probe.render.CameraKit
+import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Look
 import java.io.File
 import java.lang.reflect.Proxy
@@ -39,6 +41,55 @@ class CaptionTest {
         assertEquals(
             "Developing changes…" to "Still showing the last one",
             captionOf(brighter, Scan.Developing(), ready(full)),
+        )
+    }
+
+    @Test fun tellsTheOriginalFromThePrintThatItIsComparedWith() {
+        assertEquals(
+            "Silver as shot" to "Comparing with Silver with grain and adjustments",
+            captionOf(plain, ready(plain), ready(plain), compared = full),
+        )
+        // Only the camera or the numbers differ, which the labels don't say.
+        val cropped = Recipe(Look.Silver, kit = CameraKit(FilmBody.HalfFrame))
+        assertEquals(
+            "Silver as shot" to "Comparing with your edit",
+            captionOf(plain, ready(plain), ready(plain), compared = cropped),
+        )
+        assertEquals(
+            "Neutral as shot" to "Comparing with your edit",
+            captionOf(neutral, ready(neutral), ready(neutral), compared = cropped.neutral),
+        )
+    }
+
+    /** The recipes are the same either way, so only the kind of comparison tells the two apart. */
+    @Test fun tellsANeutralOriginalFromAComparisonWithNeutral() {
+        val frame = Frame(negative, neutral, ready(neutral), ready(neutral))
+        assertEquals(
+            "Neutral as shot" to "Comparing with your edit",
+            caption(frame, compared = plain, comparingOriginal = true),
+        )
+        assertEquals("Neutral" to "Comparing with Silver", caption(frame, compared = plain, comparingOriginal = false))
+        val developing = Frame(negative, neutral, Scan.Developing(), ready(plain))
+        assertEquals(
+            "Developing Neutral as shot…" to "Still showing Silver",
+            caption(developing, compared = plain, comparingOriginal = true),
+        )
+    }
+
+    @Test fun saysThatTheOriginalIsOnItsWay() {
+        val developing = Scan.Developing(RenderProgressState(done = 20, total = 47))
+        assertEquals(
+            "Developing Silver as shot… 42%" to "Still showing Silver with grain and adjustments",
+            captionOf(plain, developing, ready(full), compared = full),
+        )
+        val cropped = Recipe(Look.Silver, kit = CameraKit(FilmBody.HalfFrame))
+        assertEquals(
+            "Developing Silver as shot…" to "Still showing the last one",
+            captionOf(plain, Scan.Developing(), ready(cropped), compared = cropped),
+        )
+        assertEquals(
+            "Silver as shot" to "Couldn't develop",
+            captionOf(plain, Scan.Failed("Broken."), ready(full), compared = full),
         )
     }
 

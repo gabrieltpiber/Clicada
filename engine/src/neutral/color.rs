@@ -74,25 +74,53 @@ impl NeutralColor {
         Ok(Self { balance, to_srgb })
     }
 
-    /// Writes a pixel for each sample of `colors`.
-    pub fn row(&self, [red, green, blue]: &Colors, pixels: &mut [Pixel]) {
+    /// The balanced light of each sample of `colors`, which [`encode`](Self::encode) turns into pixels.
+    /// `light` takes the red, the green and then the blue one.
+    ///
+    /// # Panics
+    ///
+    /// If `light` doesn't have room for exactly these three.
+    pub fn light(&self, [red, green, blue]: &Colors, light: &mut [f32]) {
+        assert_eq!(light.len(), red.len() * 3, "light for another number of samples");
+        let (light_red, others) = light.split_at_mut(red.len());
+        let (light_green, light_blue) = others.split_at_mut(red.len());
+        for (x, ((&red, &green), &blue)) in red.iter().zip(green).zip(blue).enumerate() {
+            [light_red[x], light_green[x], light_blue[x]] = self.balanced([red, green, blue]);
+        }
+    }
+
+    /// Writes a pixel for each one of balanced `light`, whose colours follow each other.
+    ///
+    /// # Panics
+    ///
+    /// If there isn't exactly one pixel for each.
+    pub fn encode(&self, light: &[f32], pixels: &mut [Pixel]) {
+        assert_eq!(light.len(), pixels.len() * 3, "light for another number of pixels");
         let transfer = &*TRANSFER;
-        let [balance_r, balance_g, balance_b] = self.balance;
-        let [rr, rg, rb, gr, gg, gb, br, bg, bb] = self.to_srgb;
+        let (red, others) = light.split_at(pixels.len());
+        let (green, blue) = others.split_at(pixels.len());
         for (pixel, ((&red, &green), &blue)) in
             pixels.iter_mut().zip(red.iter().zip(green).zip(blue))
         {
-            // Clipping balanced channels together keeps blown highlights white instead of magenta.
-            let r = (red * balance_r).min(1.0);
-            let g = (green * balance_g).min(1.0);
-            let b = (blue * balance_b).min(1.0);
-            *pixel = [
-                transfer[step(rr * r + rg * g + rb * b)],
-                transfer[step(gr * r + gg * g + gb * b)],
-                transfer[step(br * r + bg * g + bb * b)],
-                u8::MAX,
-            ];
+            *pixel = self.encoded(transfer, [red, green, blue]);
         }
+    }
+
+    /// Clipping balanced channels together keeps blown highlights white instead of magenta.
+    #[inline(always)]
+    fn balanced(&self, samples: [f32; 3]) -> [f32; 3] {
+        array::from_fn(|channel| (samples[channel] * self.balance[channel]).min(1.0))
+    }
+
+    #[inline(always)]
+    fn encoded(&self, transfer: &[u8; TRANSFER_STEPS + 1], [r, g, b]: [f32; 3]) -> Pixel {
+        let [rr, rg, rb, gr, gg, gb, br, bg, bb] = self.to_srgb;
+        [
+            transfer[step(rr * r + rg * g + rb * b)],
+            transfer[step(gr * r + gg * g + gb * b)],
+            transfer[step(br * r + bg * g + bb * b)],
+            u8::MAX,
+        ]
     }
 }
 
@@ -123,8 +151,9 @@ mod tests {
     }
 
     fn develop(color: &NeutralColor, light: [f32; 3]) -> Pixel {
-        let mut pixels = [[0; 4]];
-        color.row(&light.map(|channel| vec![channel]), &mut pixels);
+        let (mut balanced, mut pixels) = ([0.0; 3], [[0; 4]]);
+        color.light(&light.map(|channel| vec![channel]), &mut balanced);
+        color.encode(&balanced, &mut pixels);
         pixels[0]
     }
 
@@ -167,6 +196,20 @@ mod tests {
     fn develops_less_than_no_light_as_black() {
         let color = coarse([1.0; 3], 0.0);
         assert_eq!(develop(&color, [-0.01, -0.02, -0.01]), [0, 0, 0, 255]);
+    }
+
+    /// Room for four, which would otherwise pass for three with some light left over.
+    #[test]
+    #[should_panic(expected = "light for another number of samples")]
+    fn does_not_balance_into_light_of_another_length() {
+        let colors = [vec![0.1; 3], vec![0.1; 3], vec![0.1; 3]];
+        coarse([1.0; 3], 0.0).light(&colors, &mut [0.0; 12]);
+    }
+
+    #[test]
+    #[should_panic(expected = "light for another number of pixels")]
+    fn does_not_encode_light_of_another_length() {
+        coarse([1.0; 3], 0.0).encode(&[0.1; 12], &mut [[0; 4]; 3]);
     }
 
     #[test]

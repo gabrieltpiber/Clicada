@@ -57,6 +57,16 @@ class ZoomTest {
         }
     }
 
+    /** As another camera body does. */
+    @Test fun keepsToThePhotoOnceItIsCroppedOnTheSameStage() {
+        val zoom = zoom(portrait, upright, scale = 2f)
+        zoom.pan(-far, -far)
+        assertFocus(.75f, .625f, zoom)
+        zoom.fit(landscape, upright)
+        // Now only 1500 high, it has no reason to leave the middle of a stage of 2000.
+        assertFocus(.75f, .5f, zoom)
+    }
+
     @Test fun followsThePhotoRatherThanTheStage() {
         for (case in cases) {
             val zoom = zoom(case.photo, case.stage, 4f)

@@ -31,7 +31,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         val closed = model
         closeDarkrooms()
         val file = File(originals, "CAM_1_1.dng").apply { writeText("A negative") }
-        closed.registerCapture(file, Look.Daylight) // As from the thread that wrote the DNG.
+        closed.registerCapture(file, Recipe(Look.Daylight)) // As from the thread that wrote the DNG.
         model = darkroom()
         assertEquals(file, awaitStage(1, Stage.Waiting).original)
     }
@@ -39,7 +39,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
     @Test fun aCaptureJoinsTheRollOnceStorageWorksAgain() {
         breakStorage()
         val file = capture("CAM_1_1.dng")
-        model.registerCapture(file, Look.Daylight) // Twice, which must not make two of it.
+        model.registerCapture(file, Recipe(Look.Daylight)) // Twice, which must not make two of it.
         await { model.waitingToJoin.value.takeIf { it == setOf(file) } }
         assertEquals(emptyList<QueueFrame>(), onMain { model.queueFrames.value })
 
@@ -56,7 +56,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         val file = capture("CAM_1_1.dng")
         await { model.waitingToJoin.value.takeIf { it == setOf(file) } }
         onMain { model.chooseNewPhotoLook(Look.Midnight) }
-        model.registerCapture(file, Look.Midnight) // Not even this changes it.
+        model.registerCapture(file, Recipe(Look.Midnight)) // Not even this changes it.
 
         repairStorage()
         assertEquals(Recipe(Look.Silver).format(), awaitStage(1, Stage.Waiting).recipe)
@@ -154,7 +154,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         val silver = Recipe(Look.Silver)
         fun shoot(): Negatives.Capture {
             val taken = model.negatives.capture(bytes.size.toLong(), silver) { it.write(bytes) }
-            model.registerCapture(taken.file, silver.look, taken.noted)
+            model.registerCapture(taken.file, silver, taken.noted)
             return taken
         }
         model = darkroom(negatives = withoutRoomForNotes())
@@ -177,7 +177,7 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
         closeDarkrooms()
         // As from the thread of the camera, and from the one that writes the DNG.
         closed.reportCaptureProblem(CaptureProblem.Lost)
-        closed.registerCapture(File(originals, "CAM_1_1.dng").apply { writeText("A negative") }, Look.Daylight, noted = false)
+        closed.registerCapture(File(originals, "CAM_1_1.dng").apply { writeText("A negative") }, Recipe(Look.Daylight), noted = false)
         closed.reportCaptureProblem(CaptureProblem.NotSaved)
 
         val all = listOf(CaptureProblem.Lost, CaptureProblem.LookNotNoted, CaptureProblem.NotSaved)

@@ -51,6 +51,14 @@ class TapSupportTest {
         assertFalse(camera.settled(CONTROL_AF_STATE_FOCUSED_LOCKED, CONTROL_AE_STATE_SEARCHING))
     }
 
+    /** Continuous focus can be sharp and still move on, unless a trigger has stopped it. */
+    @Test fun theLensIsOnlyHeldOnceATriggerHasStoppedIt() {
+        assertTrue(lensHeld(CONTROL_AF_STATE_FOCUSED_LOCKED))
+        assertTrue(lensHeld(CONTROL_AF_STATE_NOT_FOCUSED_LOCKED))
+        for (state in listOf(CONTROL_AF_STATE_INACTIVE, CONTROL_AF_STATE_PASSIVE_SCAN, CONTROL_AF_STATE_PASSIVE_FOCUSED,
+            CONTROL_AF_STATE_PASSIVE_UNFOCUSED, CONTROL_AF_STATE_ACTIVE_SCAN, null)) assertFalse("$state", lensHeld(state))
+    }
+
     @Test fun waitsOnlyForWhatTheCameraCanDo() {
         assertTrue(TapSupport(false, true, 4000, 3000).settled(null, CONTROL_AE_STATE_CONVERGED))
         assertTrue(TapSupport(true, false, 4000, 3000).settled(CONTROL_AF_STATE_FOCUSED_LOCKED, CONTROL_AE_STATE_SEARCHING))

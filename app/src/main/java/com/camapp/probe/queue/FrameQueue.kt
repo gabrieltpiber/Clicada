@@ -95,6 +95,8 @@ internal data class QueueFrame(
      * then its recipe can be another one than [recipe], if it was [made elsewhere][FrameQueue.keepScan].
      */
     val scan: CachedScan?,
+    /** What the frame joined the strip with. That never changes, whatever becomes of [recipe]. */
+    val firstRecipe: String = recipe,
 )
 
 /** A finished scan. Its files go away once a newer scan of the same frame is ready. */
@@ -194,6 +196,9 @@ internal class FrameQueue(
 
     /** The strip, newest first. */
     val frames: Flow<List<QueueFrame>> = observe { it.observe() }.map { rows -> rows.map(::describe) }
+
+    /** The highest number that a frame ever had, even if that is deleted by now, or 0 before the first one. */
+    val lastNumber: Flow<Long> = observe { dao -> dao.observeHighest().map { dao.lastNumber() } }
 
     /** Whether the user has paused the queue. */
     val paused: Flow<Boolean> = observe { it.observePaused() }
@@ -702,6 +707,7 @@ internal class FrameQueue(
             scan = row.scan?.let {
                 CachedScan(it.recipe, it.width, it.height, scans.jpegFile(it.id), scans.thumbnailFile(it.id))
             },
+            firstRecipe = row.firstRecipe ?: row.recipe,
         )
         return when {
             !row.missing -> frame

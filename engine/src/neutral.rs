@@ -1,15 +1,18 @@
 //! Develops a DNG into a plain upright sRGB scan of its default crop.
 
 mod color;
+mod light;
 
 use std::result;
 
-use crate::demosaic::{Colors, Demosaic};
 use crate::dng::{Area, Dng, Source};
 use crate::error::{Error, Result, zeroed};
+use crate::film::lens::Lens;
+use crate::kit::Kit;
 use crate::upright::Upright;
 pub use crate::upright::{Band, Pixel};
 use color::NeutralColor;
+use light::Light;
 
 const BAND_ROWS: usize = 32;
 
@@ -18,15 +21,27 @@ pub struct Neutral<S> {
     dng: Dng<S>,
     color: NeutralColor,
     upright: Upright,
+    lens: Option<Lens>,
 }
 
 impl<S: Source> Neutral<S> {
     /// Refuses whatever can't be developed, down to colour that only fails once it is set up.
     pub fn open(source: S) -> Result<Self> {
-        let dng = Dng::open(source)?;
+        Self::open_with_kit(source, None)
+    }
+
+    /// [Opens](Self::open) a photo as a `kit` would have taken it: cropped to what that sees, and drawn by
+    /// its lens. There is no film in it, so the format changes nothing else.
+    pub fn open_with_kit(source: S, kit: Option<Kit>) -> Result<Self> {
+        let mut dng = Dng::open(source)?;
+        if let Some(kit) = &kit {
+            kit.crop(&mut dng)?;
+        }
         let color = NeutralColor::new(dng.neutral, dng.forward_matrix, dng.baseline_exposure)?;
-        let upright = Upright::new(dng.orientation, dng.crop.width, dng.crop.height);
-        Ok(Self { dng, color, upright })
+        let Area { width, height, .. } = dng.crop;
+        let upright = Upright::new(dng.orientation, width, height);
+        let lens = kit.map_or(Ok(None), |kit| Lens::new(kit.optic, width, height))?;
+        Ok(Self { dng, color, upright, lens })
     }
 
     /// The width and height of the upright scan.
@@ -57,26 +72,22 @@ impl<S: Source> Neutral<S> {
         region: Area,
         mut place: impl FnMut(Band) -> result::Result<(), E>,
     ) -> result::Result<(), E> {
-        let Self { dng, color, upright } = self;
-        let Area { left, top, width, height } = upright.sensor_area(region)?;
-        let (left, top) = (dng.crop.left + left, dng.crop.top + top);
+        let Self { dng, color, upright, lens } = self;
+        let area = upright.sensor_area(region)?;
+        let Area { top, width, height, .. } = area;
         let upright = Upright::new(dng.orientation, width, height);
-        // Sees the whole mosaic, so it only mirrors samples where that ends.
-        let mut demosaic = Demosaic::new(dng.width, dng.height, dng.pattern)?;
-        let mut colors: Colors = [zeroed(width)?, zeroed(width)?, zeroed(width)?];
+        let step = BAND_ROWS.min(height);
+        let mut source = Light::new(dng, color, lens.as_ref(), area, step)?;
+        let mut light = zeroed(width * 3)?;
         let mut line = zeroed(width)?;
-        let mut band = zeroed(width * BAND_ROWS.min(height))?;
+        let mut band = zeroed(width * step)?;
         for first in (0..height).step_by(BAND_ROWS) {
             let rows = BAND_ROWS.min(height - first);
             let pixels = &mut band[..width * rows];
+            source.advance(&(top + first..top + first + rows))?;
             for row in 0..rows {
-                let y = top + first + row;
-                demosaic.row(y, left, &mut colors, |y, row| {
-                    dng.read_row(y, row)?;
-                    row.iter_mut().for_each(|light| *light = light.max(0.0));
-                    Ok(())
-                })?;
-                color.row(&colors, &mut line);
+                source.row(top + first + row, &mut light)?;
+                color.encode(&light, &mut line);
                 upright.place(&line, row, rows, pixels);
             }
             place(upright.band(first, rows, pixels))?;

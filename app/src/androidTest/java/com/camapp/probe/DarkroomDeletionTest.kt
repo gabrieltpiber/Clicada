@@ -227,6 +227,26 @@ internal class DarkroomDeletionTest : QueuedDarkroom() {
         assertTrue(third.exists())
     }
 
+    @Test fun theCounterDoesNotGoBackAfterADeletion() {
+        await { model.nextFrameNumber.value?.takeIf { it == 1L } }
+        capture("CAM_1_1.dng")
+        awaitStage(1, Stage.Waiting)
+        capture("CAM_2_1.dng")
+        awaitStage(2, Stage.Waiting)
+        await { model.nextFrameNumber.value?.takeIf { it == 3L } }
+        onMain { model.deleteFrame(frame(2)!!) }
+        assertDeleted()
+        await { model.queueFrames.value?.takeIf { it.size == 1 } }
+        assertEquals(3L, onMain { model.nextFrameNumber.value })
+
+        closeDarkrooms()
+        startQueue()
+        model = darkroom()
+        assertEquals(3L, await { model.nextFrameNumber.value })
+        capture("CAM_3_1.dng")
+        awaitStage(3, Stage.Waiting)
+    }
+
     @Test fun aDeletionThatFailsIsReported() {
         val original = capture("CAM_1_1.dng")
         awaitStage(1, Stage.Waiting)

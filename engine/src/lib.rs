@@ -6,6 +6,7 @@ pub mod dng;
 mod error;
 pub mod film;
 pub mod grain;
+pub mod kit;
 mod math;
 pub mod neutral;
 pub mod stock;

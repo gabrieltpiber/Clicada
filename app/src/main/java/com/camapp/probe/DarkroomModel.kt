@@ -12,7 +12,10 @@ import com.camapp.probe.Negatives.Negative
 import com.camapp.probe.queue.FrameQueue
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.render.Adjustments
+import com.camapp.probe.render.CameraKit
+import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Look
+import com.camapp.probe.render.Optic
 import com.camapp.probe.resources.AndroidPhone
 import com.camapp.probe.resources.Phone
 import com.camapp.probe.resources.ResourceState
@@ -60,7 +63,8 @@ private class Opening(val negative: Negative, val recipe: Recipe, val scan: Scan
  * there. [publish] adds a JPEG to Gallery under the name it is given, unless the same file is there.
  * [cleanPending] removes what a crash during that left behind, and is called once on a background thread. [renderPart] is like [render], but makes the pixels of a part of
  * the photo for the [inspector]. [isPublished] tells whether Gallery has a JPEG, or throws an exception if
- * it can't. [savedLook] keeps the [newPhotoLook], and [negatives] the originals. [openImport] opens a file to
+ * it can't. [savedLook] keeps the [newPhotoLook], [savedKit] the [cameraKit], and [negatives] the originals.
+ * [openImport] opens a file to
  * import, which fails if nothing comes from there for [stallMillis], see [ProviderInput].
  */
 internal class DarkroomModel(
@@ -80,6 +84,7 @@ internal class DarkroomModel(
     val negatives: Negatives = Negatives(app.noBackupFilesDir, roomToDevelop = queue::hasRoomNow),
     private val openImport: (Uri) -> InputStream? = app.contentResolver::openInputStream,
     private val stallMillis: Long = IMPORT_STALL_MILLIS,
+    private val savedKit: NewPhotoKit = NewPhotoKit(File(app.noBackupFilesDir, "camera-kit.txt")),
 ) : AndroidViewModel(app) {
     /** The one that Android calls. It looks for exactly these parameters, so a default won't do. */
     constructor(app: Application, saved: SavedStateHandle) : this(app, saved, queueOf(app))
@@ -91,16 +96,27 @@ internal class DarkroomModel(
     var newPhotoLook by mutableStateOf<Look?>(null)
         private set
 
-    /** Says that a restart won't bring back the [newPhotoLook], as long as that is so. */
-    var newPhotoLookProblem by mutableStateOf<Notice?>(null)
+    /**
+     * The camera that photos are taken with from now on. Change it with [chooseCameraKit]. It is the usual one until
+     * the last choice has been read, which is no later than the [newPhotoLook] is there. Imports don't get it.
+     */
+    var cameraKit by mutableStateOf(CameraKit())
         private set
 
-    /** Goes up with each [chooseNewPhotoLook]. */
+    private var lookProblem by mutableStateOf<Notice?>(null)
+    private var kitProblem by mutableStateOf<Notice?>(null)
+
+    /** Says that a restart won't bring back the [newPhotoLook] or the [cameraKit], as long as that is so. */
+    val newPhotoLookProblem: Notice? get() = lookProblem ?: kitProblem
+
+    /** Go up with each [chooseNewPhotoLook] and [chooseCameraKit]. */
     private var lookChoices = 0
+    private var kitChoices = 0
 
     private val readingLook = viewModelScope.launch {
-        val last = withContext(preferences) { savedLook.read() }
-        if (newPhotoLook == null) newPhotoLook = last
+        val (look, kit) = withContext(preferences) { savedLook.read() to savedKit.read() }
+        if (kitChoices == 0) cameraKit = kit // First, as the camera waits for the look.
+        if (newPhotoLook == null) newPhotoLook = look
     }
 
     private var opening: Job? = null
@@ -115,9 +131,25 @@ internal class DarkroomModel(
     private var session by mutableStateOf<OpenSession?>(null)
     val frame: Frame? get() = session?.frame
 
-    /** The recipe of the film that the open frame is compared with, or null outside a comparison. */
+    /**
+     * The recipe of the print that the open frame is compared with, or null outside a comparison. What it is
+     * compared with is the recipe of the [frame].
+     */
     val compared: Recipe? get() = session?.compared
     val comparing: Boolean get() = compared != null
+
+    /**
+     * Whether the print makes way for how the photo was taken, see [compareOriginal]. That can be Neutral too, so the
+     * recipe of the [frame] alone doesn't tell this from [compare].
+     */
+    val showingOriginal: Boolean get() = session?.showingOriginal == true
+
+    /**
+     * What the open photo was taken or imported with, whatever has been made of it since. A photo that was on the
+     * roll before clicada kept this has the recipe from when it began to. Null while no photo is open, for the first
+     * moment, and if storage fails.
+     */
+    val originalRecipe: Recipe? get() = session?.originalRecipe
 
     /**
      * What the open photo would change to if the user confirms it, as its own look is no longer
@@ -202,6 +234,9 @@ internal class DarkroomModel(
     /** Originals that are safe, but that storage has kept off the roll so far. */
     val waitingToJoin: StateFlow<Set<File>> get() = desk.waitingToJoin
 
+    /** The number that the next photo gets, or null until that is known. It never goes back, even after a deletion. */
+    val nextFrameNumber: StateFlow<Long?> get() = desk.nextFrameNumber
+
     /**
      * What went wrong with photos that were just taken, whichever screen that was on. The roll and the camera
      * show it until the user [leaves the roll][leaveRoll] or the camera takes the next one.
@@ -233,7 +268,9 @@ internal class DarkroomModel(
         session?.setPaused(hidden)
         inspector.setPaused(hidden)
         // The user may have made room on the phone.
-        if (!hidden && newPhotoLookProblem != null) newPhotoLook?.let { chooseNewPhotoLook(it) }
+        if (hidden) return
+        if (lookProblem != null) newPhotoLook?.let { chooseNewPhotoLook(it) }
+        if (kitProblem != null) chooseCameraKit(cameraKit)
     }
 
     /** Whether the camera is running or about to, which the queue then leaves some cores for. */
@@ -270,26 +307,45 @@ internal class DarkroomModel(
         require(look.offered) { "${look.label} can't be picked any more." }
         newPhotoLook = look
         val choice = ++lookChoices
-        viewModelScope.launch {
-            // To its end even if the darkroom closes, and one at a time, so that the last choice stays.
-            val written = withContext(NonCancellable + preferences) {
-                unlessStorageFails {
-                    savedLook.write(look)
-                    true
-                } ?: false
-            }
+        store({ savedLook.write(look) }) { written ->
             // How an earlier one went doesn't matter any more, as the last one replaces it.
-            if (choice == lookChoices) newPhotoLookProblem = if (written) null else lookNotSaved(look)
+            if (choice == lookChoices) lookProblem = if (written) null else lookNotSaved(look)
         }
     }
 
     /**
-     * Puts a finished original on the roll, to start with the [look] that was chosen when it was taken.
-     * Unless that was [noted] beside it, the user hears that the look needs a check. Can be called from any
-     * thread, even once this is cleared.
+     * Has the camera work as [kit] from now on, also after a restart. That changes no photo that is there already.
+     * If storage fails, it is as with [chooseNewPhotoLook].
      */
-    fun registerCapture(file: File, look: Look, noted: Boolean = true) {
-        desk.enlistLater(file, Recipe(look))
+    fun chooseCameraKit(kit: CameraKit) {
+        cameraKit = kit
+        val choice = ++kitChoices
+        store({ savedKit.write(kit) }) { written ->
+            if (choice == kitChoices) kitProblem = if (written) null else kitNotSaved()
+        }
+    }
+
+    /** Calls [write] in the background, and then [report] with whether storage took it. */
+    private fun store(write: () -> Unit, report: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            // To its end even if the darkroom closes, and one at a time, so that the last choice stays.
+            val written = withContext(NonCancellable + preferences) {
+                unlessStorageFails {
+                    write()
+                    true
+                } ?: false
+            }
+            report(written)
+        }
+    }
+
+    /**
+     * Puts a finished original on the roll, to start with the whole [recipe] that it was taken with, which stays
+     * its [originalRecipe]. Unless that was [noted] beside it, the user hears that the look needs a check. Can be
+     * called from any thread, even once this is cleared.
+     */
+    fun registerCapture(file: File, recipe: Recipe, noted: Boolean = true) {
+        desk.enlistLater(file, recipe)
         if (!noted) reportCaptureProblem(CaptureProblem.LookNotNoted)
     }
 
@@ -419,15 +475,34 @@ internal class DarkroomModel(
      * Changes the look of the open frame. Grain and adjustments stay between films, but not through
      * Neutral. It may have to be confirmed first, see [replacement].
      */
-    fun choose(look: Look) = revise { Recipe.of(look, it.grain, it.adjustments) }
+    fun choose(look: Look) = revise { it.revised(look = look) }
 
     /** Turns grain on or off in the open frame. Does nothing to a neutral render. */
-    fun setGrain(on: Boolean) = revise { Recipe.of(it.look, on, it.adjustments) }
+    fun setGrain(on: Boolean) = revise { it.revised(grain = on) }
 
     /** Changes the adjustments of the open frame. Does nothing to a neutral render. */
-    fun adjust(adjustments: Adjustments) = revise { Recipe.of(it.look, it.grain, adjustments) }
+    fun adjust(adjustments: Adjustments) = revise { it.revised(adjustments = adjustments) }
 
     fun resetAdjustments() = adjust(Adjustments())
+
+    /** Prints the open frame as if on the film of [body]. The rest of its kit stays, and so does the [cameraKit]. */
+    fun chooseBody(body: FilmBody) = reviseKit { it.copy(body = body) }
+
+    /** Prints the open frame as if through [optic]. The rest of its kit stays, and so does the [cameraKit]. */
+    fun chooseOptic(optic: Optic) = reviseKit { it.copy(optic = optic) }
+
+    /** A photo without a kit counts as taken with the usual one. It only gets one, and its crop, if that changes. */
+    private fun reviseKit(change: (CameraKit) -> CameraKit) = revise {
+        val kit = it.kit ?: CameraKit()
+        val next = change(kit)
+        if (next == kit) it else it.copy(kit = next)
+    }
+
+    /** Goes back to the [originalRecipe], grain and adjustments included. Does nothing as long as that isn't known. */
+    fun resetPrint() {
+        val original = originalRecipe ?: return
+        revise { original }
+    }
 
     /** Goes ahead with the [replacement], unless the original has gone missing since. */
     fun confirmReplacement() = switchTo(session?.takeReplacement())
@@ -461,18 +536,28 @@ internal class DarkroomModel(
     }
 
     /**
+     * Like [compare], but with the [originalRecipe] in place of Neutral. From a comparison with one, this and
+     * [compare] go to the other. Does nothing if the photo still is as it was taken.
+     */
+    fun compareOriginal() {
+        session?.compareOriginal()
+    }
+
+    /**
      * Looks closer at the photo on screen, or goes back to the whole frame. See [GrainInspector.open]. A
      * comparison of the whole frame ends, as the microscope looks at the film. If the whole frame is still
      * [getting its grain][Frame.growingGrain], that is turned off, or the microscope would have to wait.
      */
     fun inspect(mode: InspectionMode, fx: Float = .5f, fy: Float = .5f) {
-        // Ending the comparison can leave no scan, if the film was never finished. This one is as large.
-        val scan = frame?.shown
+        val before = frame?.shown
         if (mode != InspectionMode.Frame) {
-            if (comparing) compare()
+            session?.endComparison()
             // Back to the smooth scan. If the photo has none in this look yet, one doesn't take long.
             if (frame?.growingGrain == true) setGrain(false)
         }
+        // Ending the comparison can leave no scan, if the film was never finished. The one from before is as large,
+        // unless it is an original that another kit has cropped.
+        val scan = before?.takeIf { it.recipe.kit == frame?.recipe?.kit } ?: frame?.shown
         inspector.open(mode, scan, fx, fy)
     }
 
@@ -576,6 +661,11 @@ internal fun queueOf(app: Application): FrameQueue =
 
 private fun lookNotSaved(look: Look) = Notice(
     "New photos start as ${look.label} only until clicada restarts. Check free storage, then choose it again.",
+    failed = true,
+)
+
+private fun kitNotSaved() = Notice(
+    "The camera keeps these settings only until clicada restarts. Check free storage, then choose them again.",
     failed = true,
 )
 

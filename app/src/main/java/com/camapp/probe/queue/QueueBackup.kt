@@ -3,8 +3,11 @@ package com.camapp.probe.queue
 import java.io.File
 import java.util.zip.CRC32
 
-private const val HEADER = "CamApp queue 1"
-private const val FIELDS = 8
+private const val HEADER = "CamApp queue 2"
+private const val FIELDS = 9
+
+/** From before the first recipe of a frame was kept, which was the last field to be added. */
+private const val OLD_HEADER = "CamApp queue 1"
 
 /** What the [QueueDatabase] says that nobody could work out again without it. */
 internal data class QueueSnapshot(
@@ -24,6 +27,7 @@ internal data class FrameSnapshot(
     val recipe: String,
     val state: State,
     val scan: ScanSnapshot?,
+    val firstRecipe: String = recipe,
 ) {
     enum class State { Unfinished, Ready, Deleting }
 }
@@ -43,6 +47,7 @@ internal fun FrameRow.toSnapshot() = FrameSnapshot(
         else -> FrameSnapshot.State.Unfinished
     },
     scan = scan?.let { ScanSnapshot(it.id, it.recipe) },
+    firstRecipe = firstRecipe ?: recipe,
 )
 
 /** The row that this was made of, but at [position], and with the [found] scan if its files are still there. */
@@ -55,6 +60,7 @@ internal fun FrameSnapshot.toRow(position: Long, found: ScanRow?) = FrameRow(
     position = position,
     stage = if (state == FrameSnapshot.State.Ready && found != null) Stage.Ready else Stage.Waiting,
     deleting = state == FrameSnapshot.State.Deleting,
+    firstRecipe = firstRecipe,
     scan = found,
 )
 
@@ -94,7 +100,10 @@ internal class QueueBackup(
             append("$HEADER\n${snapshot.last}\n${snapshot.paused}\n")
             for (frame in snapshot.frames) {
                 val fields = with(frame) {
-                    listOf("$number", file, "$modified", "$size", state.name, recipe, scan?.id.orEmpty(), scan?.recipe.orEmpty())
+                    listOf(
+                        "$number", file, "$modified", "$size", state.name, recipe,
+                        scan?.id.orEmpty(), scan?.recipe.orEmpty(), firstRecipe,
+                    )
                 }
                 append(fields.joinToString("\t") { it.escaped() }).append('\n')
             }
@@ -106,17 +115,22 @@ internal class QueueBackup(
         val body = text.substring(0, text.lastIndexOf('\n') + 1)
         if (text.substring(body.length) != checksum(body)) return null
         val lines = body.removeSuffix("\n").split('\n')
-        if (lines.size < 3 || lines[0] != HEADER) return null
+        if (lines.size < 3) return null
+        val fields = when (lines[0]) {
+            HEADER -> FIELDS
+            OLD_HEADER -> FIELDS - 1
+            else -> return null
+        }
         return try {
-            QueueSnapshot(lines[1].toLong(), lines[2].toBooleanStrict(), lines.drop(3).map(::parseFrame))
+            QueueSnapshot(lines[1].toLong(), lines[2].toBooleanStrict(), lines.drop(3).map { parseFrame(it, fields) })
         } catch (_: IllegalArgumentException) { // Including a NumberFormatException.
             null
         }
     }
 
-    private fun parseFrame(line: String): FrameSnapshot {
+    private fun parseFrame(line: String, count: Int): FrameSnapshot {
         val fields = line.split('\t').map { it.unescaped() }
-        require(fields.size == FIELDS) { "Not a frame." }
+        require(fields.size == count) { "Not a frame." }
         return FrameSnapshot(
             number = fields[0].toLong(),
             file = fields[1],
@@ -125,6 +139,7 @@ internal class QueueBackup(
             state = FrameSnapshot.State.valueOf(fields[4]),
             recipe = fields[5],
             scan = if (fields[6].isEmpty()) null else ScanSnapshot(fields[6], fields[7]),
+            firstRecipe = fields.getOrElse(8) { fields[5] }, // The closest that an old backup has.
         )
     }
 }

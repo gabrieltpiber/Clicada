@@ -157,14 +157,40 @@ impl LayerExposure {
     ///
     /// Noise below black stays negative, and so does light too pure for film until
     /// [`limit_purity`] has seen it.
-    pub fn row(&self, [red, green, blue]: &Colors, layers: &mut [f32], missing: &mut [f32]) {
+    pub fn row(&self, colors: &Colors, layers: &mut [f32], missing: &mut [f32]) {
+        self.row_with(colors, layers, missing, |light| light);
+    }
+
+    /// [Exposes](Self::row) a row behind a lens. `shares` says how much each pixel gets of its red, green
+    /// and blue light. The samples as they are still tell what clipped.
+    pub fn row_behind(
+        &self,
+        colors: &Colors,
+        layers: &mut [f32],
+        missing: &mut [f32],
+        mut shares: impl Iterator<Item = [f32; 3]>,
+    ) {
+        self.row_with(colors, layers, missing, |light| {
+            let shares = shares.next().expect("shares for every pixel");
+            array::from_fn(|channel| light[channel] * shares[channel])
+        });
+    }
+
+    #[inline(always)]
+    fn row_with(
+        &self,
+        [red, green, blue]: &Colors,
+        layers: &mut [f32],
+        missing: &mut [f32],
+        mut pass: impl FnMut([f32; 3]) -> [f32; 3],
+    ) {
         let (layer_red, others) = layers.split_at_mut(red.len());
         let (layer_green, layer_blue) = others.split_at_mut(red.len());
         let [rr, rg, rb, gr, gg, gb, br, bg, bb] = self.to_layers;
         for (x, missing) in missing.iter_mut().enumerate() {
             let light;
             (light, *missing) = self.balanced([red[x], green[x], blue[x]]);
-            let [r, g, b] = light;
+            let [r, g, b] = pass(light);
             layer_red[x] = rr * r + rg * g + rb * b;
             layer_green[x] = gr * r + gg * g + gb * b;
             layer_blue[x] = br * r + bg * g + bb * b;

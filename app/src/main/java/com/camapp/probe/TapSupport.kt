@@ -23,8 +23,7 @@ internal data class TapSupport(val focus: Boolean, val expose: Boolean, val widt
 
     /** Whether a frame's autofocus and exposure states show nothing left to wait for. Failed focus counts too. */
     fun settled(afState: Int?, aeState: Int?): Boolean {
-        val focused = !focus || afState == M.CONTROL_AF_STATE_FOCUSED_LOCKED ||
-            afState == M.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
+        val focused = !focus || lensHeld(afState)
         val exposed = !expose || aeState != M.CONTROL_AE_STATE_SEARCHING
         return focused && exposed
     }
@@ -34,6 +33,10 @@ internal data class TapSupport(val focus: Boolean, val expose: Boolean, val widt
         const val AREA_SHARE = .15f
     }
 }
+
+/** Whether a frame's autofocus state says that a trigger has stopped the lens, in focus or not. */
+internal fun lensHeld(afState: Int?): Boolean =
+    afState == M.CONTROL_AF_STATE_FOCUSED_LOCKED || afState == M.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
 
 /** Null if the camera can neither focus nor meter at a point. */
 internal fun tapSupport(afRegions: Int?, afModes: IntArray?, aeRegions: Int?, width: Int, height: Int): TapSupport? {

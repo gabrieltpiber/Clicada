@@ -16,6 +16,7 @@ import com.camapp.probe.queue.QueueDatabase
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.queue.scanFiles
+import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.Region
 import java.io.ByteArrayOutputStream
@@ -241,9 +242,13 @@ internal abstract class QueuedDarkroom {
 
     protected fun show() = onMain { model.setVisible(true) }
 
-    protected fun capture(name: String, look: Look = checkNotNull(model.newPhotoLook)): File {
+    protected fun capture(
+        name: String,
+        look: Look = checkNotNull(model.newPhotoLook),
+        kit: CameraKit? = null,
+    ): File {
         val file = File(originals, name).apply { writeText("The negative $name") }
-        model.registerCapture(file, look)
+        model.registerCapture(file, Recipe(look, kit = kit))
         return file
     }
 

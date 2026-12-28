@@ -43,7 +43,7 @@ internal object NeutralRenderer {
      * refuse the file, as it also depends on the camera's ColorMatrix.
      */
     fun check(file: File) {
-        file.openToRead().use { it.measure(Look.Neutral, Adjustments(), grain = false) }
+        file.openToRead().use { it.measure(Look.Neutral, Adjustments(), kit = null, grain = false) }
     }
 
     /** Renders [Look.Neutral]. Calls [checkActive] before placing each band. It can throw to abandon the render. */
@@ -66,6 +66,9 @@ internal object NeutralRenderer {
      * read for its seed before, unless [CrystalSeeds] still has that. Should the GPU fail, the bands start over
      * without it. Either can throw to abandon the render.
      *
+     * With a [kit], the scan is only what that sees of the photo, drawn by its lens. Its grain is that of the kit's
+     * film, whatever the look. That goes for [Look.Neutral] too, but for the grain.
+     *
      * In the end it calls [onDeveloped] with whether the crystals came from the GPU. That is false if there are none.
      */
     fun render(
@@ -75,19 +78,20 @@ internal object NeutralRenderer {
         adjustments: Adjustments = Adjustments(),
         threads: Int = DEFAULT_THREADS,
         gpu: Boolean = true,
+        kit: CameraKit? = null,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
         onDeveloped: (onGpu: Boolean) -> Unit = {},
         checkActive: () -> Unit = {},
     ): Bitmap =
-        develop(file, look, grain, adjustments, region = null, threads, gpu, onProgress, onDeveloped, checkActive)
+        develop(file, look, grain, adjustments, region = null, threads, gpu, kit, onProgress, onDeveloped, checkActive)
 
     /**
      * Renders no more than a [region] of the upright scan that [render] makes of the same file, with
      * the same pixels and the same crystals. The bitmap is as large as the region. Fails with an
      * IllegalArgumentException if the region leaves the scan.
      *
-     * Takes [threads] and [gpu], and calls [onProgress], [onDeveloped] and [checkActive] like [render]. The bands are
-     * those of the region.
+     * Takes [threads], [gpu] and [kit], and calls [onProgress], [onDeveloped] and [checkActive] like [render]. The
+     * bands are those of the region.
      */
     fun renderRegion(
         file: File,
@@ -97,10 +101,12 @@ internal object NeutralRenderer {
         region: Region,
         threads: Int = DEFAULT_THREADS,
         gpu: Boolean = true,
+        kit: CameraKit? = null,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
         onDeveloped: (onGpu: Boolean) -> Unit = {},
         checkActive: () -> Unit = {},
-    ): Bitmap = develop(file, look, grain, adjustments, region, threads, gpu, onProgress, onDeveloped, checkActive)
+    ): Bitmap =
+        develop(file, look, grain, adjustments, region, threads, gpu, kit, onProgress, onDeveloped, checkActive)
 
     /** Develops the whole scan if there is no [region]. */
     private fun develop(
@@ -111,6 +117,7 @@ internal object NeutralRenderer {
         region: Region?,
         threads: Int,
         gpu: Boolean,
+        kit: CameraKit?,
         onProgress: (done: Int, total: Int) -> Unit,
         onDeveloped: (onGpu: Boolean) -> Unit,
         checkActive: () -> Unit,
@@ -119,7 +126,7 @@ internal object NeutralRenderer {
         return file.openToRead().use { dng ->
             val hasCrystals = grain && look.film
             // Refuses a photo too small for crystals before the whole file is read for their seed.
-            val size = dng.measure(look, adjustments, hasCrystals)
+            val size = dng.measure(look, adjustments, kit, hasCrystals)
             val scan = Region(0, 0, width = size.high, height = size.low)
             val part = region ?: scan
             // Nor does a region outside the photo need a seed, or a bitmap that could be of any size.
@@ -129,7 +136,8 @@ internal object NeutralRenderer {
             try {
                 val onGpu = with(adjustments) {
                     developRegion(
-                        dng.fd, bitmap, look.id, stops, kelvin, glow, lift, hasCrystals, seed,
+                        dng.fd, bitmap, look.id, stops, kelvin, glow, lift,
+                        kit.bodyId, kit.opticId, kit.focal, hasCrystals, seed,
                         part.left, part.top, part.width, part.height, threads, gpu, checkActive,
                         progress = { onProgress(it.high, it.low) },
                     )
@@ -145,15 +153,27 @@ internal object NeutralRenderer {
 
     private fun File.openToRead() = ParcelFileDescriptor.open(this, ParcelFileDescriptor.MODE_READ_ONLY)
 
-    private fun ParcelFileDescriptor.measure(look: Look, adjustments: Adjustments, grain: Boolean): Long =
-        with(adjustments) { measure(fd, look.id, stops, kelvin, glow, lift, grain) }
+    private fun ParcelFileDescriptor.measure(
+        look: Look,
+        adjustments: Adjustments,
+        kit: CameraKit?,
+        grain: Boolean,
+    ): Long = with(adjustments) {
+        measure(fd, look.id, stops, kelvin, glow, lift, kit.bodyId, kit.opticId, kit.focal, grain)
+    }
+
+    // The places of a body and a lens in `ALL` of engine/src/kit.rs, counted from 1. No kit is all zeros.
+    private val CameraKit?.bodyId get() = if (this == null) 0 else body.ordinal + 1
+    private val CameraKit?.opticId get() = if (this == null) 0 else optic.ordinal + 1
+    private val CameraKit?.focal get() = this?.focalMm ?: 0
 
     /** The halves of a long in which the engine passes two numbers at once. */
     private val Long.high get() = (this ushr 32).toInt()
     private val Long.low get() = toInt()
 
     // engine/android/src/lib.rs implements these. It relies on the file staying open and on nobody
-    // else using the bitmap until they return. The numbers from stops to lift are those of [Adjustments].
+    // else using the bitmap until they return. The numbers from stops to lift are those of [Adjustments], and
+    // those from body to focalMm come from a [CameraKit], or are 0 without one.
 
     /** The engine's own [MAX_THREADS]. */
     external fun maxThreads(): Int
@@ -181,6 +201,9 @@ internal object NeutralRenderer {
         kelvin: Int,
         glow: Float,
         lift: Float,
+        body: Int,
+        optic: Int,
+        focalMm: Int,
         grain: Boolean,
     ): Long
 
@@ -198,6 +221,9 @@ internal object NeutralRenderer {
         kelvin: Int,
         glow: Float,
         lift: Float,
+        body: Int,
+        optic: Int,
+        focalMm: Int,
         grain: Boolean,
         seed: Long,
         left: Int,

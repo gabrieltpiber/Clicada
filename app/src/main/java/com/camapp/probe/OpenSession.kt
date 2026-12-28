@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.camapp.probe.Negatives.Negative
 import com.camapp.probe.queue.Kept
-import com.camapp.probe.render.Look
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +59,9 @@ internal class EditorTools(
     val keepOpen: (Negative, Recipe) -> Unit,
 )
 
+/** What makes the [print] give way to something else: the original recipe if it is [withOriginal], or else Neutral. */
+private class Comparison(val print: Frame, val withOriginal: Boolean)
+
 /**
  * A photo from when it is opened until it is closed or makes way for another, with all that is only true of it
  * until then. [begin] once the darkroom has this, and drop it after [close].
@@ -77,12 +79,21 @@ internal class OpenSession(
     var frame by mutableStateOf(Frame(negative, recipe, Scan.Developing(), scan))
         private set
 
-    /** The film to go back to while the [frame] shows Neutral for comparison. */
-    private var film by mutableStateOf<Frame?>(null)
+    private var comparison by mutableStateOf<Comparison?>(null)
 
-    /** The recipe of the film that the [frame] is compared with, or null outside a comparison. */
-    val compared: Recipe? get() = film?.recipe
-    val comparing: Boolean get() = film != null
+    /** What to go back to while the [frame] shows something else for comparison. */
+    private val print: Frame? get() = comparison?.print
+
+    /** The recipe of the print that the [frame] is compared with, or null outside a comparison. */
+    val compared: Recipe? get() = print?.recipe
+    val comparing: Boolean get() = comparison != null
+
+    /** See [DarkroomModel.showingOriginal]. */
+    val showingOriginal: Boolean get() = comparison?.withOriginal == true
+
+    /** See [DarkroomModel.originalRecipe]. */
+    var originalRecipe by mutableStateOf<Recipe?>(null)
+        private set
 
     /** See [DarkroomModel.replacement]. */
     var replacement by mutableStateOf<Recipe?>(null)
@@ -113,7 +124,17 @@ internal class OpenSession(
 
     fun begin() {
         tools.keepOpen(negative, frame.recipe)
+        findOriginalRecipe()
         show(frame.recipe, frame.finished)
+    }
+
+    /** It never changes, so once it is there that is all. A later attempt that fails mustn't take it back. */
+    private fun findOriginalRecipe() {
+        if (originalRecipe != null || closed) return
+        tools.scope.launch {
+            val found = tools.desk.firstRecipeOf(negative.file)
+            if (!closed && found != null && originalRecipe == null) originalRecipe = found
+        }
     }
 
     /** What the queue was asked goes on, as the roll has to say if that loses the grain. */
@@ -136,6 +157,7 @@ internal class OpenSession(
             if (frame.scan is Scan.Developing) frame = Frame(negative, frame.recipe, Scan.Developing(), frame.finished)
             return
         }
+        findOriginalRecipe()
         startRender()
         val scan = (frame.scan as? Scan.Ready)?.takeUnless { comparing } ?: return
         if (unremembered != null) remember(scan)
@@ -144,11 +166,11 @@ internal class OpenSession(
 
     /**
      * What a [change] makes of the current recipe, to [switchTo]. The screen may not have caught up with the last
-     * change yet. During a comparison it is the film's recipe, not the Neutral it is compared with. Returns null
+     * change yet. During a comparison it is the print's recipe, not the one it is compared with. Returns null
      * if the look couldn't be picked again: then the change only becomes the [replacement].
      */
     fun propose(change: (Recipe) -> Recipe): Recipe? {
-        val current = (film ?: frame).recipe
+        val current = (print ?: frame).recipe
         val next = change(current)
         if (current.look.offered || next.look == current.look) return next
         replacement = next.takeIf { hasOriginal() }
@@ -176,16 +198,15 @@ internal class OpenSession(
         return false
     }
 
-    /** Changes the recipe. That ends a comparison, without rendering the film again if it is about to change. */
+    /** Changes the recipe. That ends a comparison, without rendering the print again if it is about to change. */
     fun switchTo(next: Recipe) {
-        val base = (film ?: frame).recipe
+        val base = (print ?: frame).recipe
+        // Even if a comparison already shows it smooth.
+        if (base.grain && next == base.copy(grain = false)) dropGrain()
         when {
-            comparing && next == frame.recipe -> keepNeutral()
-            comparing && next == base -> compare()
-            else -> {
-                if (base.grain && next == base.copy(grain = false)) dropGrain()
-                develop(next)
-            }
+            comparing && next == frame.recipe -> keepCompared()
+            comparing && next == base -> endComparison()
+            else -> develop(next)
         }
     }
 
@@ -194,10 +215,10 @@ internal class OpenSession(
      * Another recipe ends a comparison, but trying its failed render again doesn't.
      */
     fun develop(recipe: Recipe) {
-        // During a comparison, the last scan of the film rather than the Neutral on screen.
-        val finished = film?.finished ?: frame.finished
+        // During a comparison, the last scan of the print rather than what is on screen.
+        val finished = print?.finished ?: frame.finished
         if (frame.recipe != recipe) {
-            film = null
+            comparison = null
         } else if (frame.scan !is Scan.Failed) {
             return
         }
@@ -217,10 +238,13 @@ internal class OpenSession(
         }
     }
 
-    /** Ends a comparison on its Neutral. The render of that carries on, unless it failed and has to start over. */
-    private fun keepNeutral() {
+    /**
+     * Ends a comparison on what is on screen for it. The render of that carries on, unless it failed and has to
+     * start over.
+     */
+    private fun keepCompared() {
         tools.tasks.dismissNotice()
-        film = null
+        comparison = null
         tools.keepOpen(negative, frame.recipe)
         when (val scan = frame.scan) {
             is Scan.Ready -> {
@@ -233,19 +257,30 @@ internal class OpenSession(
     }
 
     /** See [DarkroomModel.compare]. */
-    fun compare() {
-        val open = frame
-        val back = film
-        if (back == null && !open.recipe.film) return
+    fun compare() = compareWith((print ?: frame).recipe.neutral, original = false)
+
+    /** See [DarkroomModel.compareOriginal]. */
+    fun compareOriginal() {
+        compareWith(originalRecipe ?: return, original = true)
+    }
+
+    /** Shows [other] in place of the print, or goes back if this comparison is on already or [other] no different. */
+    private fun compareWith(other: Recipe, original: Boolean) {
+        val back = print ?: frame
+        if (other == back.recipe || comparison?.withOriginal == original) return endComparison()
         tools.tasks.dismissNotice()
-        if (back != null) {
-            film = null
-            show(back.recipe, back.finished)
-        } else {
-            tools.inspector.close() // It has a comparison of its own.
-            film = open
-            show(Recipe(Look.Neutral), open.finished)
-        }
+        tools.inspector.close() // It has a comparison of its own.
+        comparison = Comparison(back, original)
+        // An original can be the very Neutral that is there from the other comparison, or on its way.
+        if (other != frame.recipe) show(other, back.finished)
+    }
+
+    /** Goes back to the print, unless it is on screen anyway. */
+    fun endComparison() {
+        val back = print ?: return
+        tools.tasks.dismissNotice()
+        comparison = null
+        show(back.recipe, back.finished)
     }
 
     /** Changes what is on screen, and lets the inspector catch up. */
