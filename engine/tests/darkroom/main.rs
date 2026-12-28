@@ -2,6 +2,7 @@
 
 mod adjusting;
 mod cases;
+mod clouds;
 mod collection;
 mod color;
 mod developing;

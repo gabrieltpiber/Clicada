@@ -31,6 +31,50 @@ class EngineContractTest {
         }
     }
 
+    @Test fun bothKnowTheSameBackends() {
+        assertEquals(listOf("Processor", "Vulkan", "Gles"), GrainBackend.entries.map { it.name })
+        assertTrue("The processor always works", NeutralRenderer.cloudsOn(GrainBackend.Processor.ordinal))
+        for (id in listOf(GrainBackend.entries.size, -1, Int.MIN_VALUE, Int.MAX_VALUE)) {
+            val refusal = assertThrows("$id", IllegalStateException::class.java) { NeutralRenderer.cloudsOn(id) }
+            assertEquals("The engine doesn't know this backend.", refusal.message)
+        }
+        // Each one that can be used says that it was itself, and only Vulkan can also develop crystals.
+        for (backend in GrainBackend.entries) {
+            val usable = NeutralRenderer.cloudsOn(backend.ordinal)
+            assertEquals("Clouds", backend.takeIf { usable }, developedOn(GrainTexture.Clouds, backend)?.first)
+            val crystals = when (backend) {
+                GrainBackend.Processor -> true
+                GrainBackend.Vulkan -> NeutralRenderer.grainsOnGpu()
+                GrainBackend.Gles -> false
+            }
+            assertEquals("Crystals", backend.takeIf { crystals }, developedOn(GrainTexture.Crystals, backend)?.first)
+        }
+    }
+
+    /** The processor develops crystals in bands of 64 rows and clouds in bands of 128, which gives them away. */
+    @Test fun bothKnowTheSameTextures() {
+        assertEquals(listOf("Crystals", "Clouds"), GrainTexture.entries.map { it.name })
+        assertEquals(4, developedOn(GrainTexture.Crystals, GrainBackend.Processor)?.second)
+        assertEquals(2, developedOn(GrainTexture.Clouds, GrainBackend.Processor)?.second)
+    }
+
+    /** What 200 rows with this grain developed on and in how many bands, or null if the [backend] was refused. */
+    private fun developedOn(texture: GrainTexture, backend: GrainBackend): Pair<GrainBackend, Int>? {
+        var used: GrainBackend? = null
+        var bands = 0
+        try {
+            NeutralRenderer.renderRegion(
+                strip, Look.Super16, grain = true, region = Region(1000, 0, 4, 200), backend = backend, texture = texture,
+                onProgress = { _, total -> bands = total }, onDeveloped = { used = it },
+            )
+        } catch (_: IllegalStateException) {
+            return null
+        }
+        return checkNotNull(used) to bands
+    }
+
+    private val strip by lazy { write(ChartDng.encode(orientation = 1, across = 51, down = 5)) }
+
     @Test fun bothTakeAsManyThreads() {
         assertEquals(NeutralRenderer.maxThreads(), MAX_THREADS)
     }

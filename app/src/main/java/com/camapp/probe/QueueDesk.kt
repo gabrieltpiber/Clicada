@@ -162,7 +162,7 @@ internal class QueueDesk(
         recipeChanges.withLock {
             // Off the main thread, but only once locked, or calls could overtake each other.
             withContext(Dispatchers.IO) {
-                val smooth = recipe.copy(grain = false).format()
+                val smooth = recipe.smooth.format()
                 unlessStorageFails {
                     queue.keepScan(original, smooth, jpeg, madeWith = recipe.format(), onlyIfCurrent = lookIsKnown)
                 } ?: Kept.Nothing
@@ -175,7 +175,7 @@ internal class QueueDesk(
      */
     suspend fun dropGrain(original: File): Boolean = recipeChanges.withLock {
         unlessStorageFails {
-            queue.redevelop(original) { grainyRecipe(it)?.copy(grain = false)?.format() }
+            queue.redevelop(original) { grainyRecipe(it)?.smooth?.format() }
             true
         } ?: false
     }

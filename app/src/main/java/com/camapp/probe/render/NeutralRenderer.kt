@@ -34,6 +34,11 @@ internal object NeutralRenderer {
 
     private val seeds = CrystalSeeds()
 
+    /** What [GrainTexture.Clouds] develop on, unless a render says so itself. */
+    val cloudBackends = GrainBackends { backend, threads, checkActive ->
+        probeClouds(backend.ordinal, threads, checkActive)
+    }
+
     init {
         System.loadLibrary("clicada_engine_android")
     }
@@ -51,14 +56,16 @@ internal object NeutralRenderer {
         render(file, Look.Neutral, checkActive = checkActive)
 
     /**
-     * Renders [look], with every crystal of the film if it is to have [grain]. That takes far longer
+     * Renders [look], with every crystal of the film if it is to have [grain], or with clouds if that is its [texture]. That takes far longer
      * and needs a photo of at least [MIN_GRAIN_SIDE] pixels on the long side. The same file always gets the same
      * crystals, whatever the [adjustments]. [Look.Neutral] isn't film, so it never has any and ignores
      * the adjustments.
      *
      * Film develops on so many [threads], from 1 to [MAX_THREADS] and with this one among them. Their
-     * number changes no pixel. [Look.Neutral] only ever takes this one. With [gpu], crystals develop on the
-     * GPU if [grainsOnGpu] and no other render has it. That is much faster and changes no pixel either.
+     * number changes no pixel. [Look.Neutral] only ever takes this one. Without a [backend], grain develops on the
+     * fastest one that is known to work and that no other render has: crystals on Vulkan if [grainsOnGpu], and clouds
+     * on what [cloudBackends] finds, which takes a moment the first time. That changes no pixel either. If someone
+     * asks for a [backend] that can't be used, this fails with an IllegalStateException.
      *
      * Calls [checkActive] on this thread, at least once for each band and more often on film. After each
      * band it calls [onProgress] on this thread too, with how many are done and how many there are in
@@ -69,7 +76,7 @@ internal object NeutralRenderer {
      * With a [kit], the scan is only what that sees of the photo, drawn by its lens. Its grain is that of the kit's
      * film, whatever the look. That goes for [Look.Neutral] too, but for the grain.
      *
-     * In the end it calls [onDeveloped] with whether the crystals came from the GPU. That is false if there are none.
+     * In the end it calls [onDeveloped] with what the grain developed on. That is the processor if there is none.
      */
     fun render(
         file: File,
@@ -77,20 +84,24 @@ internal object NeutralRenderer {
         grain: Boolean = false,
         adjustments: Adjustments = Adjustments(),
         threads: Int = DEFAULT_THREADS,
-        gpu: Boolean = true,
+        backend: GrainBackend? = null,
         kit: CameraKit? = null,
+        texture: GrainTexture = GrainTexture.Crystals,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
-        onDeveloped: (onGpu: Boolean) -> Unit = {},
+        onDeveloped: (GrainBackend) -> Unit = {},
         checkActive: () -> Unit = {},
     ): Bitmap =
-        develop(file, look, grain, adjustments, region = null, threads, gpu, kit, onProgress, onDeveloped, checkActive)
+        develop(
+            file, look, texture.takeIf { grain }, adjustments, region = null, threads, backend, kit,
+            onProgress, onDeveloped, checkActive,
+        )
 
     /**
      * Renders no more than a [region] of the upright scan that [render] makes of the same file, with
      * the same pixels and the same crystals. The bitmap is as large as the region. Fails with an
      * IllegalArgumentException if the region leaves the scan.
      *
-     * Takes [threads], [gpu] and [kit], and calls [onProgress], [onDeveloped] and [checkActive] like [render]. The
+     * Takes [texture], [threads], [backend] and [kit], and calls [onProgress], [onDeveloped] and [checkActive] like [render]. The
      * bands are those of the region.
      */
     fun renderRegion(
@@ -100,49 +111,66 @@ internal object NeutralRenderer {
         adjustments: Adjustments = Adjustments(),
         region: Region,
         threads: Int = DEFAULT_THREADS,
-        gpu: Boolean = true,
+        backend: GrainBackend? = null,
         kit: CameraKit? = null,
+        texture: GrainTexture = GrainTexture.Crystals,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
-        onDeveloped: (onGpu: Boolean) -> Unit = {},
+        onDeveloped: (GrainBackend) -> Unit = {},
         checkActive: () -> Unit = {},
     ): Bitmap =
-        develop(file, look, grain, adjustments, region, threads, gpu, kit, onProgress, onDeveloped, checkActive)
+        develop(
+            file, look, texture.takeIf { grain }, adjustments, region, threads, backend, kit,
+            onProgress, onDeveloped, checkActive,
+        )
 
-    /** Develops the whole scan if there is no [region]. */
+    /** Develops the whole scan if there is no [region], and without grain if there is no [texture]. */
     private fun develop(
         file: File,
         look: Look,
-        grain: Boolean,
+        texture: GrainTexture?,
         adjustments: Adjustments,
         region: Region?,
         threads: Int,
-        gpu: Boolean,
+        backend: GrainBackend?,
         kit: CameraKit?,
         onProgress: (done: Int, total: Int) -> Unit,
-        onDeveloped: (onGpu: Boolean) -> Unit,
+        onDeveloped: (GrainBackend) -> Unit,
         checkActive: () -> Unit,
     ): Bitmap {
         require(threads in 1..MAX_THREADS) { "A photo develops on 1 to $MAX_THREADS threads, not $threads." }
         return file.openToRead().use { dng ->
-            val hasCrystals = grain && look.film
+            val grain = texture?.takeIf { look.film }
             // Refuses a photo too small for crystals before the whole file is read for their seed.
-            val size = dng.measure(look, adjustments, kit, hasCrystals)
+            val size = dng.measure(look, adjustments, kit, grain != null)
             val scan = Region(0, 0, width = size.high, height = size.low)
             val part = region ?: scan
             // Nor does a region outside the photo need a seed, or a bitmap that could be of any size.
             part.requireFits(scan.width, scan.height)
-            val seed = if (hasCrystals) seeds.of(dng, checkActive) else 0L
+            val seed = if (grain != null) seeds.of(dng, checkActive) else 0L
             val bitmap = Bitmap.createBitmap(part.width, part.height, Bitmap.Config.ARGB_8888)
             try {
-                val onGpu = with(adjustments) {
-                    developRegion(
+                fun developOn(wanted: GrainBackend): GrainBackend = with(adjustments) {
+                    val developedOn = developRegion(
                         dng.fd, bitmap, look.id, stops, kelvin, glow, lift,
-                        kit.bodyId, kit.opticId, kit.focal, hasCrystals, seed,
-                        part.left, part.top, part.width, part.height, threads, gpu, checkActive,
+                        kit.bodyId, kit.opticId, kit.focal, grain.id, seed,
+                        part.left, part.top, part.width, part.height, threads,
+                        wanted.ordinal, backend != null, checkActive,
                         progress = { onProgress(it.high, it.low) },
                     )
+                    GrainBackend.entries[developedOn]
                 }
-                onDeveloped(onGpu)
+                val developedOn = when {
+                    backend != null -> developOn(backend)
+                    grain == null -> developOn(GrainBackend.Processor)
+                    grain == GrainTexture.Crystals -> developOn(GrainBackend.Vulkan)
+                    else -> cloudBackends.develop(threads, checkActive) { wanted ->
+                        developOn(wanted).also {
+                            // It may only have been busy.
+                            if (it != wanted && !cloudsOn(wanted.ordinal)) cloudBackends.gaveUp(wanted)
+                        }
+                    }
+                }
+                onDeveloped(developedOn)
             } catch (failure: Throwable) {
                 bitmap.recycle()
                 throw failure
@@ -167,6 +195,9 @@ internal object NeutralRenderer {
     private val CameraKit?.opticId get() = if (this == null) 0 else optic.ordinal + 1
     private val CameraKit?.focal get() = this?.focalMm ?: 0
 
+    /** No grain is 0. */
+    private val GrainTexture?.id get() = if (this == null) 0 else ordinal + 1
+
     /** The halves of a long in which the engine passes two numbers at once. */
     private val Long.high get() = (this ushr 32).toInt()
     private val Long.low get() = toInt()
@@ -183,6 +214,19 @@ internal object NeutralRenderer {
      * can't have failed since the app started. Slow the first time, so don't call it on the main thread.
      */
     external fun grainsOnGpu(): Boolean
+
+    /**
+     * Whether clouds can develop on the [GrainBackend] in this place. It can't have failed since the app started.
+     * Slow the first time.
+     */
+    external fun cloudsOn(backend: Int): Boolean
+
+    /**
+     * Tries clouds on the [GrainBackend] in this place, see [GrainBackends]. The processor takes so many [threads], and
+     * what it makes is what the others have to come to. Returns how many microseconds a megapixel takes, 0 if the
+     * backend is of no use, or -1 if it is too busy to tell.
+     */
+    external fun probeClouds(backend: Int, threads: Int, checkActive: Runnable): Long
 
     /**
      * The engine's own [Look.kelvin] for a [Look.id], or 0 if that isn't film. Fails with an
@@ -210,8 +254,9 @@ internal object NeutralRenderer {
     /**
      * Fills [bitmap], which has the size of the region from [left] to [height]. [seed] places the
      * crystals, and only matters with [grain]. Calls back on this thread only. [progress] gets how many
-     * bands are done in the high half, and how many there are in the low one. Returns whether the crystals came
-     * from the GPU.
+     * bands are done in the high half, and how many there are in the low one. [grain] is 0 for none, or the
+     * place of a [GrainTexture] counted from 1. Returns the place of the [GrainBackend] that it developed on. That is
+     * the processor if [backend] can't be used, unless this is [strict] and fails.
      */
     private external fun developRegion(
         dng: Int,
@@ -224,15 +269,16 @@ internal object NeutralRenderer {
         body: Int,
         optic: Int,
         focalMm: Int,
-        grain: Boolean,
+        grain: Int,
         seed: Long,
         left: Int,
         top: Int,
         width: Int,
         height: Int,
         threads: Int,
-        gpu: Boolean,
+        backend: Int,
+        strict: Boolean,
         checkActive: Runnable,
         progress: LongConsumer,
-    ): Boolean
+    ): Int
 }

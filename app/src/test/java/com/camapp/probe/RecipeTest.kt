@@ -4,6 +4,7 @@ import com.camapp.probe.Negatives.Negative
 import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.FilmBody
+import com.camapp.probe.render.GrainTexture
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.Optic
 import java.io.File
@@ -143,6 +144,31 @@ class RecipeTest {
         val names = Look.entries.map { jpegName(negative, Recipe.of(it, grain = true, tuned)) }
         for (name in names) assertTrue(name, Regex("[A-Za-z0-9_-]+( [A-Za-z0-9_-]+)*\\.jpg").matches(name))
         assertEquals(names.size, names.distinctBy { it.lowercase() }.size)
+    }
+
+    /** Recipes with crystals are written as before, or nobody would find their scans again. */
+    @Test fun onlyCloudsAreWrittenAsATexture() {
+        val crystals = Recipe(Look.Silver, grain = true)
+        val clouds = crystals.revised(texture = GrainTexture.Clouds)
+        assertFalse("texture" in crystals.format())
+        assertEquals("${crystals.format()}\ntexture=Clouds", clouds.format())
+        assertEquals("Silver with soft grain", clouds.label)
+        for (recipe in listOf(clouds, clouds.copy(adjustments = tuned, kit = CameraKit()))) {
+            assertEquals(recipe, Recipe.parse(recipe.format()))
+        }
+        assertNull(Recipe.parse("look=Silver\ngrain=true\ntexture=Sand"))
+        val negative = Negative(File("CAM_1_1.dng"), modified = 1, size = 1)
+        assertEquals("CAM_1_1_Silver_Soft Grain.jpg", jpegName(negative, clouds))
+    }
+
+    @Test fun losesItsTextureWithItsGrain() {
+        val clouds = Recipe(Look.Silver, grain = true, texture = GrainTexture.Clouds)
+        assertEquals(Recipe(Look.Silver), clouds.smooth)
+        assertEquals(Recipe(Look.Silver), clouds.simpler)
+        assertEquals(Recipe(Look.Neutral), clouds.neutral)
+        assertEquals(GrainTexture.Clouds, clouds.revised(look = Look.Ochre).texture)
+        assertEquals(Recipe(Look.Silver), Recipe(Look.Silver).revised(texture = GrainTexture.Clouds))
+        assertThrows(IllegalArgumentException::class.java) { Recipe(texture = GrainTexture.Clouds) }
     }
 
     @Test fun readsGrainOnlyAsItIsWritten() {

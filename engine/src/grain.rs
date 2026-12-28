@@ -7,6 +7,7 @@
 //! the same however the frame is cut into regions or shared between threads.
 
 mod block;
+pub mod clouds;
 mod film;
 pub mod gpu;
 mod philox;
@@ -22,9 +23,9 @@ use crate::error::Result;
 use crate::stock::{self, CrystalClass, SLABS, Stock};
 use crate::workers::share_until;
 use block::Block;
-pub use film::Region;
+pub(crate) use film::FILM_LENGTH;
 use film::{CELL, SAMPLES, Scale};
-pub(crate) use film::{FILM_LENGTH, HALF_FRAME_COARSENESS, MEDIUM_COARSENESS, SUPER16_COARSENESS};
+pub use film::{HALF_FRAME_COARSENESS, MEDIUM_COARSENESS, Region, SUPER16_COARSENESS};
 use tables::{Counts, Development, Stamps, Transmittance};
 
 /// A colour layer of the film. The discriminant is part of every crystal's identity.

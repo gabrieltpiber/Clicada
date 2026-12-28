@@ -47,13 +47,18 @@ impl Buffer {
 
     fn allocate(&mut self, gpu: &Gpu, used: Use) -> Result<()> {
         let device = gpu.device;
-        let cleared = if used == Use::Scratch { vk::BUFFER_USAGE_TRANSFER_DST } else { 0 };
+        let besides = match used {
+            // The shaders of the clouds also take the first words as a uniform buffer.
+            Use::Written => vk::BUFFER_USAGE_UNIFORM,
+            Use::Read => 0,
+            Use::Scratch => vk::BUFFER_USAGE_TRANSFER_DST,
+        };
         let info = vk::BufferCreateInfo {
             tag: Tag::IT,
             next: Next::NONE,
             flags: 0,
             size: self.length as u64 * WORD,
-            usage: vk::BUFFER_USAGE_STORAGE | cleared,
+            usage: vk::BUFFER_USAGE_STORAGE | besides,
             sharing: 0,
             family_count: 0,
             families: ptr::null(),

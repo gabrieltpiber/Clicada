@@ -1,6 +1,6 @@
 //! clicada's photographic engine: the pixel work behind the darkroom.
 
-mod cache;
+pub mod cache;
 mod demosaic;
 pub mod dng;
 mod error;

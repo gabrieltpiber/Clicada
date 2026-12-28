@@ -11,6 +11,7 @@ import androidx.lifecycle.SavedStateHandle
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.ChartDng
+import com.camapp.probe.render.GrainTexture
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.NeutralRenderer
 import com.camapp.probe.render.Tag
@@ -144,6 +145,23 @@ internal class DarkroomModelTest : QueuedDarkroom() {
 
         val restored = realDarkroom()
         assertEquals(Recipe(Look.Silver, grain = true, tuned), await { restored.frame?.recipe })
+    }
+
+    @Test fun processDeathKeepsTheTextureOfTheGrain() {
+        openNegative()
+        val soft = Recipe(Look.Silver, grain = true, texture = GrainTexture.Clouds)
+        onMain {
+            val before = model.frame?.recipe
+            model.setGrainTexture(GrainTexture.Clouds) // Does nothing without grain.
+            assertEquals(before, model.frame?.recipe)
+            model.setGrain(true)
+            model.setGrainTexture(GrainTexture.Clouds)
+            model.choose(Look.Silver)
+            assertEquals(soft, model.frame?.recipe)
+        }
+
+        val restored = realDarkroom()
+        assertEquals(soft, await { restored.frame?.recipe })
     }
 
     @Test fun aPhotoReopensAsItLastCameOut() {
