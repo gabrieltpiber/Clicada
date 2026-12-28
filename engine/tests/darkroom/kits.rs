@@ -1,12 +1,12 @@
 //! Photos as other cameras would have taken them: cropped to a format, drawn by a lens, and with the
 //! grain of that format.
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Average, Film, Look, Print};
-use camapp_engine::grain::Developer;
-use camapp_engine::kit::{Body, Kit, Optic};
-use camapp_engine::neutral::Neutral;
-use camapp_engine::stock::N500T;
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Average, Film, Look, Print};
+use clicada_engine::grain::Developer;
+use clicada_engine::kit::{Body, Kit, Optic};
+use clicada_engine::neutral::Neutral;
+use clicada_engine::stock::N500T;
 
 use crate::film::*;
 use crate::regions::*;

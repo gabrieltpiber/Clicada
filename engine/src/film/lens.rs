@@ -2,7 +2,7 @@
 //! and does the same in the neutral scan.
 //!
 //! The phone's own lens has already been corrected by then, so this adds to a clean picture. All of these
-//! numbers are CamApp's own proposals. None was measured on a lens. Distances are in micrometres of a
+//! numbers are clicada's own proposals. None was measured on a lens. Distances are in micrometres of a
 //! frame that is 36 mm long on every body, so a lens draws alike on all of them.
 
 use std::ops::Range;

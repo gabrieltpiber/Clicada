@@ -900,7 +900,7 @@ internal class DarkroomModelTest : QueuedDarkroom() {
         return app.contentResolver.query(photos, columns, "${Media.DISPLAY_NAME} = ?", arrayOf(name), null)!!.use {
             assertEquals(1, it.count)
             it.moveToFirst()
-            assertEquals("Pictures/CamApp/", it.getString(1))
+            assertEquals("Pictures/Clicada/", it.getString(1))
             assertEquals(0, it.getInt(2))
             val photo = Uri.withAppendedPath(photos, it.getString(0))
             app.contentResolver.openInputStream(photo)!!.use { stream -> stream.readBytes() }
