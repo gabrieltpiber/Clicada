@@ -1,4 +1,4 @@
-# CamApp workflow
+# Clicada workflow
 
 - Astra coordinates the work, runs integration checks and commits verified changes. Claude Opus 5.6 writes the implementation, tests and fixes. Astra steps in for hands-on review or coding only when something has gone seriously wrong.
 - For code changes, have DeepSeek V4.1 Flash through OpenCode (`opencode-go/deepseek-v4.1-flash`) review the actual feature diff first. Use parallel reviewers with distinct scopes when useful. Have Opus address material findings, then have Gemini Neon independently re-review the resulting diff against the original findings and check for regressions before committing.

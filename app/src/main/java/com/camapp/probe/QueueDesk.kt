@@ -49,7 +49,7 @@ internal class QueueDesk(
     private val gate = ResourceGate(phone)
     private val editorOpen = MutableStateFlow(false)
     private val worker = DevelopmentWorker(queue, gate, editorOpen) { frame ->
-        val recipe = requireNotNull(Recipe.parse(frame.recipe)) { "CamApp no longer knows the look of this photo." }
+        val recipe = requireNotNull(Recipe.parse(frame.recipe)) { "Clicada no longer knows the look of this photo." }
         render(frame.original, recipe)
     }
 
@@ -173,7 +173,7 @@ internal class QueueDesk(
 
     private fun change(action: suspend () -> Unit) {
         scope.launch {
-            unlessStorageFails { action() } ?: onTrouble("CamApp couldn't update its photos. Check free storage and try again.")
+            unlessStorageFails { action() } ?: onTrouble("Clicada couldn't update its photos. Check free storage and try again.")
         }
     }
 }
