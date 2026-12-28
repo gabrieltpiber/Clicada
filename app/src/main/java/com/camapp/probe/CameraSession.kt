@@ -11,8 +11,8 @@ import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.view.Surface
-import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
@@ -28,6 +28,17 @@ internal sealed interface CameraStatus {
 internal val cameraQueue = Handler(HandlerThread("Clicada-Camera").apply { start() }.looper)
 private val writer = Executors.newSingleThreadExecutor()
 
+/**
+ * A photo that the user has asked for, until it is being written. It either reaches [saved] or [failed], and
+ * neither needs the session or its screen.
+ */
+private class Order(
+    val rotation: Int,
+    val recipe: Recipe,
+    val saved: (Negatives.Capture) -> Unit,
+    val failed: (CaptureProblem) -> Unit,
+)
+
 /** Every method and hardware callback runs on cameraQueue. */
 internal class CameraSession(
     private val manager: CameraManager,
@@ -36,20 +47,21 @@ internal class CameraSession(
     private val negatives: Negatives,
     private val status: (CameraStatus) -> Unit,
     private val message: (String) -> Unit,
-    /** Gets each finished DNG, on a background thread and even if the session has closed by then. */
-    private val saved: (File) -> Unit,
 ) : AutoCloseable {
     private val executor = Executor { cameraQueue.post(it) }
     private val preview = Surface(texture.apply {
         setDefaultBufferSize(profile.preview.width, profile.preview.height)
     })
+    private val opening = CameraOpening()
     private var camera: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
+    private var order: Order? = null
     private var pending: Shot<Image, TotalCaptureResult>? = null
     private var writing = false
     private var compensation = 0
     private var closed = false
+    private var onRetired: (() -> Unit)? = null
     private val timeout = Runnable { fail("Camera timed out. Try reopening it.") }
     private val alarm = object : Alarm {
         private var task: Runnable? = null
@@ -70,20 +82,22 @@ internal class CameraSession(
     fun open() = guarded {
         status(CameraStatus.Opening)
         cameraQueue.postDelayed(timeout, 10_000)
+        opening.begin()
         manager.openCamera(profile.id, object : CameraDevice.StateCallback() {
             override fun onOpened(device: CameraDevice) {
                 if (closed) return device.close()
+                if (!opening.settle { closeParts({ device.close() }) }) return
                 camera = device
                 guarded { configure(device) }
             }
 
             override fun onDisconnected(device: CameraDevice) {
-                if (camera !== device) device.close()
+                if (camera !== device) closeParts({ device.close() })
                 fail("Camera disconnected.")
             }
 
             override fun onError(device: CameraDevice, error: Int) {
-                if (camera !== device) device.close()
+                if (camera !== device) closeParts({ device.close() })
                 fail("Camera unavailable (error $error).")
             }
         }, cameraQueue)
@@ -185,18 +199,33 @@ internal class CameraSession(
         }, cameraQueue)
     }
 
-    fun shoot(quadrant: Int) = guarded {
-        if (session == null || reader == null || focus.shooting || writing) return@guarded
-        if (!negatives.hasRoom(requireNotNull(profile.raw))) {
-            message("Not enough space to save a DNG.")
-            return@guarded
-        }
-        val rotation = captureRotation(profile.orientation, quadrant)
+    /**
+     * Takes one photo to be developed with [recipe], unless another is still under way or there is no room for
+     * it, which goes to [message]. [accepted] is called at once if it does take one, before anything can go wrong
+     * with it. Then [saved] gets its finished original, or [failed] the reason why there is none. Either can come
+     * on a background thread, and even after the session has closed.
+     */
+    fun shoot(
+        quadrant: Int,
+        recipe: Recipe,
+        accepted: () -> Unit,
+        saved: (Negatives.Capture) -> Unit,
+        failed: (CaptureProblem) -> Unit,
+    ) = guarded {
+        val taken = acceptsShot(
+            ready = session != null && reader != null && !focus.shooting && !writing,
+            hasRoom = { negatives.hasRoom(requireNotNull(profile.raw)) },
+            refuse = { message(LOW_STORAGE) },
+            accept = accepted,
+        )
+        if (!taken) return@guarded
+        val photo = Order(captureRotation(profile.orientation, quadrant), recipe, saved, failed)
+        order = photo
         status(CameraStatus.Capturing)
-        focus.shoot { capture(rotation) }
+        focus.shoot { capture(photo) }
     }
 
-    private fun capture(rotation: Int) {
+    private fun capture(photo: Order) {
         val stream = checkNotNull(session)
         val target = checkNotNull(reader).surface
         val request = stream.device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
@@ -211,7 +240,7 @@ internal class CameraSession(
             }
         }.build()
         val shot = Shot<Image, TotalCaptureResult>(
-            { frame, result -> write(frame, result, rotation) },
+            { frame, result -> write(frame, result, photo) },
             { fail("The image and exposure timestamps did not match.") },
         )
         pending = shot
@@ -233,7 +262,7 @@ internal class CameraSession(
         }, cameraQueue)
     }
 
-    private fun write(image: Image, result: TotalCaptureResult, rotation: Int) {
+    private fun write(image: Image, result: TotalCaptureResult, photo: Order) {
         cameraQueue.removeCallbacks(timeout)
         pending = null
         if (profile.raw?.width != image.width || profile.raw.height != image.height) {
@@ -241,33 +270,38 @@ internal class CameraSession(
             fail("RAW size changed. Reopen the camera.")
             return
         }
+        order = null
         writing = true
         status(CameraStatus.Writing)
         writer.execute {
             val outcome = runCatching {
-                image.use { negatives.save(profile, result, it, rotation) }.also(saved)
+                image.use { negatives.save(profile, result, it, photo.rotation, photo.recipe) }.also(photo.saved)
+            }.onFailure {
+                Log.w("Clicada", "A photo couldn't be saved.", it)
+                photo.failed(CaptureProblem.NotSaved) // Here, as the session may be closed by now.
             }
             cameraQueue.post {
                 writing = false
                 if (closed) {
-                    reader?.close()
+                    closeParts({ reader?.close() })
                     return@post
                 }
                 val feedback = outcome.fold(
-                    onSuccess = {
+                    onSuccess = { _ ->
                         listOfNotNull(
                             "Saved DNG",
                             result[CaptureResult.SENSOR_SENSITIVITY]?.let { "ISO $it" },
                             result[CaptureResult.SENSOR_EXPOSURE_TIME]?.let { "%.2f ms".format(it / 1e6) },
                         ).joinToString("   ·   ")
                     },
-                    onFailure = { "Not saved. Check available storage and try again." },
+                    onFailure = { "Photo not saved" }, // The problem says more.
                 )
                 message(feedback)
                 status(CameraStatus.Streaming)
             }
         }
         focus.shot()
+        if (onRetired != null) close() // Nothing else needs the camera any more.
     }
 
     private inline fun guarded(action: () -> Unit) {
@@ -281,20 +315,48 @@ internal class CameraSession(
 
     private fun fail(message: String) {
         if (closed) return
+        if (!opening.settle()) return // That has closed it, and nobody looks at its status any more.
         close()
         status(CameraStatus.Error(message))
     }
 
+    /**
+     * Closes this once a camera that is still opening or a photo that is under way has arrived, or else at once,
+     * and then calls [done]. That doesn't take longer than the timeout of either. Nobody sees the preview any
+     * more, so it stops.
+     */
+    fun retire(done: () -> Unit) {
+        if (closed) return done()
+        onRetired = done
+        if (order == null) return opening.abandon(::close)
+        guarded { focus.hurry() }
+        if (!closed) closeParts({ session?.stopRepeating() })
+    }
+
+    /** Gives up a photo that is still under way, and says so. */
     override fun close() {
         if (closed) return
         closed = true
         cameraQueue.removeCallbacks(timeout)
         alarm.cancel()
-        pending?.cancel()
-        pending = null
-        session?.close()
-        camera?.close()
-        if (!writing) reader?.close()
-        preview.release()
+        try {
+            closeParts(
+                { pending?.cancel() },
+                { session?.close() },
+                { camera?.close() },
+                { if (!writing) reader?.close() },
+                { preview.release() },
+                { order?.failed?.invoke(CaptureProblem.Lost) },
+            )
+        } finally {
+            pending = null
+            order = null
+            onRetired.also { onRetired = null }?.invoke()
+        }
+    }
+
+    /** A camera that is already gone can object, which must not keep the rest open. */
+    private fun closeParts(vararg parts: () -> Unit) = closeAll(*parts) {
+        Log.w("Clicada", "Part of the camera did not close cleanly.", it)
     }
 }

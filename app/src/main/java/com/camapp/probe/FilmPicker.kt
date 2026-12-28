@@ -39,10 +39,7 @@ import androidx.compose.ui.window.Dialog
 import com.camapp.probe.render.Look
 import kotlinx.coroutines.flow.first
 
-/**
- * The film that photos start on, then its first companions and the plain scan, and then every other look
- * on [offer][Look.offered].
- */
+/** The first films and the plain scan, and then every other look on [offer][Look.offered]. */
 internal val pickerLooks: List<Look> =
     listOf(Look.Tungsten, Look.NightCity, Look.Daylight, Look.Midnight, Look.Silver, Look.Neutral)
         .let { first -> first + (Look.entries.filter { it.offered } - first) }
@@ -126,12 +123,21 @@ internal fun FilmPicker(chosen: Look, choose: (Look) -> Unit) {
     }
 }
 
-/** Every look on offer with its summary. The title shares a row with Close to leave height for them. */
+/**
+ * Every look on offer with its summary. To leave height for them, the [title] shares a row with Close and
+ * the [hint] scrolls with them.
+ */
 @Composable
-private fun LookList(chosen: Look, dismiss: () -> Unit, choose: (Look) -> Unit) = Dialog(dismiss) {
+internal fun LookList(
+    chosen: Look,
+    dismiss: () -> Unit,
+    title: String = "Looks",
+    hint: String? = null,
+    choose: (Look) -> Unit,
+) = Dialog(dismiss) {
     val colors = MaterialTheme.colorScheme
     Surface(
-        Modifier.padding(vertical = 16.dp).widthIn(max = 480.dp).fillMaxWidth().semantics { paneTitle = "Looks" },
+        Modifier.padding(vertical = 16.dp).widthIn(max = 480.dp).fillMaxWidth().semantics { paneTitle = title },
         shape = MaterialTheme.shapes.large,
         color = colors.surface,
         border = BorderStroke(1.dp, colors.outlineVariant),
@@ -139,7 +145,7 @@ private fun LookList(chosen: Look, dismiss: () -> Unit, choose: (Look) -> Unit) 
         Column(Modifier.padding(horizontal = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Looks",
+                    title,
                     Modifier.weight(1f).padding(start = 12.dp).semantics { heading() },
                     style = MaterialTheme.typography.titleMedium,
                 )
@@ -149,6 +155,14 @@ private fun LookList(chosen: Look, dismiss: () -> Unit, choose: (Look) -> Unit) 
                 Modifier.weight(1f, fill = false).selectableGroup(),
                 contentPadding = PaddingValues(bottom = 8.dp),
             ) {
+                if (hint != null) item {
+                    Text(
+                        hint,
+                        Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 items(pickerLooks) { look ->
                     Option(look == chosen, { choose(look) }, Modifier.fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {

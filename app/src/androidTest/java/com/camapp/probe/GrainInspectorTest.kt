@@ -1,6 +1,8 @@
 package com.camapp.probe
 
 import android.graphics.Bitmap
+import android.os.PowerManager.THERMAL_STATUS_NONE
+import android.os.PowerManager.THERMAL_STATUS_SEVERE
 import android.os.SystemClock
 import android.util.Size
 import androidx.compose.ui.graphics.ImageBitmap
@@ -9,12 +11,14 @@ import androidx.lifecycle.SavedStateHandle
 import com.camapp.probe.Inspection.Outcome
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
+import com.camapp.probe.queue.photo
 import com.camapp.probe.render.ChartDng
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.NeutralRenderer
 import com.camapp.probe.render.Region
 import com.camapp.probe.render.Tag
 import com.camapp.probe.render.longs
+import com.camapp.probe.resources.COOLING_MS
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
@@ -58,7 +62,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
                 put(Tag.DEFAULT_CROP_SIZE, longs(ChartDng.CROP_WIDTH * 51, 12))
             }
             val file = File(originals, "CAM_${orientation}_1.dng").apply { writeBytes(dng) }
-            model.registerCapture(file)
+            model.registerCapture(file, Look.Daylight)
             openPhoto(awaitStage(index + 1L, Stage.Waiting))
             onMain {
                 model.inspect(InspectionMode.Grain)
@@ -73,7 +77,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             )
             assertEquals("Simulated grain", before.label)
             val (grainy, smooth) = listOf(true, false).map {
-                NeutralRenderer.renderRegion(file, Look.Tungsten, grain = it, region = before.region)
+                NeutralRenderer.renderRegion(file, Look.Daylight, grain = it, region = before.region)
             }
             assertTrue(grainy.sameAs(before.image.asAndroidBitmap()))
             assertFalse("There is no grain", smooth.sameAs(grainy))
@@ -128,7 +132,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             assertEquals("Simulated grain", inspector.view?.label)
         }
         val film = awaitField()
-        assertEquals(Recipe(Look.Tungsten, grain = true), film.recipe)
+        assertEquals(Recipe(Look.Daylight, grain = true), film.recipe)
         onMain {
             inspector.compare()
             assertEquals("Neutral render", inspector.view?.label)
@@ -169,7 +173,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             assertEquals(Outcome.Waiting, inspector.view?.outcome)
         }
         val film = awaitField()
-        assertEquals(Recipe(Look.Tungsten, grain = true) to last.region, film.recipe to film.region)
+        assertEquals(Recipe(Look.Daylight, grain = true) to last.region, film.recipe to film.region)
         assertEquals(5, parts.size)
     }
 
@@ -194,7 +198,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             assertSame(scan, model.frame?.scan)
         }
         val field = awaitField()
-        assertEquals(Recipe(Look.Tungsten, grain = true), field.recipe)
+        assertEquals(Recipe(Look.Daylight, grain = true), field.recipe)
         // Nothing was asked of Neutral on the way.
         assertEquals(listOf(Part(field.recipe, field.region)), parts)
     }
@@ -216,8 +220,125 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             assertNull(inspector.view)
         }
         val field = awaitField()
-        assertEquals(Recipe(Look.Tungsten, grain = true), field.recipe)
+        assertEquals(Recipe(Look.Daylight, grain = true), field.recipe)
         assertEquals(listOf(Part(field.recipe, field.region)), parts)
+    }
+
+    /** The render of the whole frame never ends by itself here. */
+    @Test fun aCloserLookStopsTheGrainOfTheWholeFrame() {
+        val smooth = openLargePhoto()
+        stuck = File(originals, "CAM_1_1.dng")
+        val recipes = mapOf(
+            InspectionMode.Grain to Recipe(Look.Daylight, grain = true),
+            InspectionMode.Detail to Recipe(Look.Daylight),
+        )
+        for ((mode, recipe) in recipes) {
+            val before = renders.get()
+            onMain { model.setGrain(true) }
+            await { renders.get().takeIf { it > before } }
+            onMain {
+                model.inspect(mode)
+                assertSame(smooth, model.frame?.scan)
+                assertEquals(smooth.recipe, model.frame?.recipe)
+                assertEquals(Outcome.Waiting, inspector.view?.outcome)
+            }
+            assertEquals(recipe, awaitField().recipe)
+            onMain { model.inspect(InspectionMode.Frame) }
+        }
+        assertSame(smooth, onMain { model.frame?.scan })
+    }
+
+    @Test fun aCloserLookKeepsTheLookWhoseGrainItStops() {
+        openLargePhoto()
+        stuck = File(originals, "CAM_1_1.dng")
+        val silver = Recipe(Look.Silver)
+        onMain {
+            model.choose(Look.Silver)
+            model.setGrain(true)
+        }
+        await { paces.getOrNull(1) }
+        onMain {
+            model.inspect(InspectionMode.Grain)
+            // There is no smooth scan in this look yet, so that comes first.
+            assertEquals(silver to Scan.Developing, model.frame?.run { recipe to scan })
+        }
+        stuck = null
+        assertEquals(silver.copy(grain = true), awaitField().recipe)
+        assertEquals(silver, onMain { (model.frame?.scan as Scan.Ready).recipe })
+    }
+
+    /** Neutral is all there is to look at, as the film was only ever asked for with grain. */
+    @Test fun aCloserLookFromAComparisonDoesNotWaitForGrain() {
+        scanSize = Size(2000, 1500)
+        val begun = CopyOnWriteArrayList<Recipe>()
+        model = darkroom(
+            develop = { _, recipe, checkActive ->
+                begun += recipe
+                while (recipe.grain || recipe.film && held) {
+                    checkActive()
+                    SystemClock.sleep(10)
+                }
+                photo(scanSize.width, scanSize.height)
+            },
+            developPart = { file, recipe, region, _ -> renderPart(file, recipe, region) {} },
+        )
+        capture("CAM_1_1.dng")
+        val entry = awaitStage(1, Stage.Waiting)
+        held = true
+        onMain { model.open(entry) }
+        await { model.frame }
+        onMain {
+            model.setGrain(true)
+            model.compare()
+        }
+        await { (model.frame?.scan as? Scan.Ready)?.takeIf { it.recipe == Recipe(Look.Neutral) } }
+        onMain {
+            model.inspect(InspectionMode.Grain)
+            assertFalse(model.comparing)
+            assertEquals(Recipe() to Scan.Developing, model.frame?.run { recipe to scan })
+            assertNull(model.frame?.finished)
+        }
+        held = false
+        assertEquals(Recipe(grain = true), awaitField().recipe)
+        assertEquals(Recipe(), begun.last())
+    }
+
+    @Test fun leavingTheAppStopsAPartUntilItIsBack() {
+        openLargePhoto()
+        held = true
+        onMain { model.inspect(InspectionMode.Grain) }
+        await { parts.firstOrNull() }
+        onMain { model.setVisible(false) }
+        held = false
+        onMain { inspector.step(Direction.Right) } // Nor does anything else begin.
+        SystemClock.sleep(300) // Long enough to be done, if it was going to.
+        assertEquals(Outcome.Waiting, onMain { inspector.view?.outcome })
+        assertEquals(1, parts.size)
+
+        show()
+        assertEquals(onMain { inspector.view!!.loupe.region }, awaitField().region)
+        assertEquals(2, parts.size)
+    }
+
+    @Test fun aWarmPhoneIsToldApartFromABrokenFile() {
+        openLargePhoto()
+        show()
+        onMain {
+            phone.thermalStatus = THERMAL_STATUS_SEVERE // The gate only knows once it looks.
+            model.inspect(InspectionMode.Grain)
+        }
+        val failure = awaitFailure()
+        assertTrue(failure.reason, failure.canRetry && "too warm" in failure.reason)
+        assertTrue(parts.isEmpty())
+
+        onMain {
+            phone.thermalStatus = THERMAL_STATUS_NONE
+            model.onMemoryPressure()
+            phone.uptime += COOLING_MS
+            inspector.retry()
+        }
+        awaitField()
+        assertEquals(listOf(EDITOR_THREADS), partPaces.map { it.threads })
     }
 
     @Test fun aPhotoThatFailsLeavesTheMicroscopeUntilItIsDeveloped() {
@@ -242,10 +363,10 @@ internal class GrainInspectorTest : QueuedDarkroom() {
     @Test fun anotherRecipeShowsTheSamePlace() {
         openLargePhoto()
         onMain { model.inspect(InspectionMode.Grain, .2f, .8f) }
-        val tungsten = awaitField()
+        val daylight = awaitField()
         onMain { model.choose(Look.Silver) }
         val silver = awaitField()
-        assertEquals(Recipe(Look.Silver, grain = true) to tungsten.region, silver.recipe to silver.region)
+        assertEquals(Recipe(Look.Silver, grain = true) to daylight.region, silver.recipe to silver.region)
         // The photo itself still has none.
         assertEquals(Recipe(Look.Silver), onMain { model.frame?.recipe })
 

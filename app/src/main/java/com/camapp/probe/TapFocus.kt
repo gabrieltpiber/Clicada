@@ -49,6 +49,11 @@ internal class TapFocus(private val alarm: Alarm, private val aim: () -> Unit) {
         if (settling) waitingPhoto = photo else expose(photo)
     }
 
+    /** Has a photo that still waits for the camera to settle taken right away. */
+    fun hurry() {
+        if (waitingPhoto != null) settle()
+    }
+
     /** The camera delivered the photo. */
     fun shot() {
         exposing = false

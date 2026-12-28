@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
+import com.camapp.probe.render.Look
 import kotlinx.coroutines.*
 
 private val amber = Color(0xFFFFB76A)
@@ -42,6 +43,7 @@ private val colors = darkColorScheme(
     outline = Color(0xFF8A8783), outlineVariant = Color(0xFF626468),
 )
 
+private const val NEW_PHOTOS_HINT = "Preview is approximate. You can change the look in the darkroom."
 private const val IMPORT_HINT = "You can still import a DNG from this phone. The darkroom doesn't need the camera."
 
 /** What a tap on the preview does, or null if this camera ignores taps. */
@@ -122,9 +124,11 @@ class MainActivity : ComponentActivity() {
         }
         var inDarkroom by rememberSaveable { mutableStateOf(false) }
         var info by rememberSaveable { mutableStateOf(false) }
+        var choosingLook by rememberSaveable { mutableStateOf(false) }
         var attempt by remember { mutableIntStateOf(0) }
         val phone by darkroom.resources.collectAsState()
         val frames by darkroom.queueFrames.collectAsState()
+        val captureProblems by darkroom.captureProblems.collectAsState()
         var hold by rememberSaveable { mutableStateOf(CameraHold.Open.next(phone, shooting = false)) }
         val active = resumed && allowed && !inDarkroom && hold == CameraHold.Open
         var status by remember(active, attempt) { mutableStateOf<CameraStatus>(CameraStatus.Opening) }
@@ -152,6 +156,10 @@ class MainActivity : ComponentActivity() {
             Darkroom(darkroom) { inDarkroom = false }
             return
         }
+        val inUse = allowed && hold == CameraHold.Open
+        val raw = profile?.raw
+        val newLook = darkroom.newPhotoLook
+        val ready = active && raw != null && newLook != null && status == CameraStatus.Streaming && phone.canUseCamera
         CameraLayout(header = {
             ScreenHeader("clicada.") {
                 TextButton({ info = true }, enabled = allowed && profile != null) { Text("Sensor") }
@@ -179,8 +187,7 @@ class MainActivity : ComponentActivity() {
                         AndroidView(factory = { context ->
                             Viewfinder(context, camera, { texture ->
                                 connection.attach(context, camera, texture, darkroom.negatives,
-                                    onStatus = { status = it }, onMessage = { last = it },
-                                    onSaved = darkroom::registerCapture)
+                                    onStatus = { status = it }, onMessage = { last = it })
                             }, connection::detach, connection::meter).apply {
                                 // Some cameras can do only one of the two at a point.
                                 camera.tapAction?.let {
@@ -200,8 +207,13 @@ class MainActivity : ComponentActivity() {
                 darkroom.open(it)
                 inDarkroom = true
             }
-            if (allowed && hold == CameraHold.Open) {
-                val raw = profile?.raw
+            // Imports start with this look too, and they don't need the camera.
+            NewPhotosButton(newLook, enabled = !shooting) { choosingLook = true }
+            darkroom.newPhotoLookProblem?.let {
+                StatusText(it.text, it.failed, MaterialTheme.typography.bodySmall)
+            }
+            captureProblems.forEach { StatusText(it.text, failed = true, MaterialTheme.typography.bodySmall) }
+            if (inUse) {
                 val message = if (unreadable != null) "Camera unavailable" else when (status) {
                     CameraStatus.Opening -> "Opening camera…"
                     CameraStatus.Capturing -> "Capturing…"
@@ -217,57 +229,85 @@ class MainActivity : ComponentActivity() {
                         textAlign = TextAlign.Center)
                     OutlinedButton({ inDarkroom = true }) { Text("Open darkroom") }
                 }
-                val enabled = active && raw != null && status == CameraStatus.Streaming && phone.canUseCamera
                 if (current != null && current.exposureStep > 0 && current.exposureRange != 0..0) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton({ ev-- }, enabled = enabled && ev > current.exposureRange.first,
+                        TextButton({ ev-- }, enabled = ready && ev > current.exposureRange.first,
                             modifier = Modifier.semantics { contentDescription = "Decrease exposure" }) { Text("−") }
                         val value = "EV %+.1f".format(ev * current.exposureStep)
-                        TextButton({ ev = 0 }, enabled = enabled, modifier = Modifier.semantics {
+                        TextButton({ ev = 0 }, enabled = ready, modifier = Modifier.semantics {
                             contentDescription = "Reset exposure"
                             stateDescription = value
                         }) { Text(value) }
-                        TextButton({ ev++ }, enabled = enabled && ev < current.exposureRange.last,
+                        TextButton({ ev++ }, enabled = ready && ev < current.exposureRange.last,
                             modifier = Modifier.semantics { contentDescription = "Increase exposure" }) { Text("+") }
                     }
                 }
                 LaunchedEffect(ev, connection, status) {
-                    if (enabled) connection.exposure(ev)
+                    if (ready) connection.exposure(ev)
                 }
+            }
+        }, shutter = {
+            if (inUse) {
                 Box(Modifier.padding(bottom = 12.dp).size(76.dp).clip(CircleShape)
-                    .border(2.dp, if (enabled) amber else Color.Gray, CircleShape)
-                    .clickable(enabled = enabled, role = Role.Button) { connection.shoot(quadrant) }
+                    .border(2.dp, if (ready) amber else Color.Gray, CircleShape)
+                    .clickable(enabled = ready, role = Role.Button) {
+                        // Another may be chosen before the photo is saved.
+                        val look = darkroom.newPhotoLook ?: return@clickable
+                        connection.shoot(quadrant, Recipe(look),
+                            onAccepted = darkroom::dismissCaptureProblems, // They were on this screen until now.
+                            onSaved = { darkroom.registerCapture(it.file, look, it.noted) },
+                            onProblem = darkroom::reportCaptureProblem)
+                    }
                     .semantics { contentDescription = "Capture RAW photo" }
-                    .padding(6.dp).background(if (enabled) Color.White else Color.DarkGray, CircleShape))
+                    .padding(6.dp).background(if (ready) Color.White else Color.DarkGray, CircleShape))
             }
         })
         if (info) SensorDialog(profile) { info = false }
+        if (choosingLook && newLook != null) {
+            val close = { choosingLook = false }
+            LookList(newLook, close, "New photos start as", NEW_PHOTOS_HINT) {
+                close()
+                darkroom.chooseNewPhotoLook(it)
+            }
+        }
     }
 }
 
+/** Says what new photos start with, once that is known, and leads to the other looks. */
+@Composable
+private fun NewPhotosButton(look: Look?, enabled: Boolean, open: () -> Unit) = TextButton(
+    open,
+    Modifier.heightIn(min = 48.dp).semantics { onClick("Choose another look", action = null) },
+    enabled && look != null,
+) { Text("New photos: ${look?.label ?: "…"}") }
+
 /**
- * The picture above its controls, or beside them where there is little height to share. Large text
- * makes the controls scroll instead of squeezing out the picture.
+ * The picture above its controls, or beside them where there is little height to share. If that isn't
+ * enough, as with large text, the controls scroll instead of squeezing out the picture or the shutter.
  */
 @Composable
 private fun CameraLayout(
     header: @Composable () -> Unit,
     viewfinder: @Composable (Modifier) -> Unit,
     controls: @Composable ColumnScope.() -> Unit,
+    shutter: @Composable () -> Unit,
 ) = Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+    val panel: @Composable ColumnScope.() -> Unit = {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally, content = controls)
+        shutter()
+    }
     header()
     if (LocalConfiguration.current.orientation == ORIENTATION_LANDSCAPE) {
         Row(Modifier.weight(1f)) {
             viewfinder(Modifier.weight(1f).fillMaxHeight())
-            Column(Modifier.width(280.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
-                Arrangement.Center, Alignment.CenterHorizontally, controls)
+            Column(Modifier.width(280.dp).fillMaxHeight(), Arrangement.Center, Alignment.CenterHorizontally, panel)
         }
     } else {
         viewfinder(Modifier.weight(1f).fillMaxWidth())
         val tallest = LocalConfiguration.current.screenHeightDp.dp * .5f
-        Column(Modifier.fillMaxWidth().heightIn(max = tallest).verticalScroll(rememberScrollState())
-            .padding(top = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, content = controls)
+        Column(Modifier.fillMaxWidth().heightIn(max = tallest).padding(top = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, content = panel)
     }
 }
 

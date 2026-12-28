@@ -42,6 +42,7 @@ import com.camapp.probe.queue.Stage
 internal fun Roll(model: DarkroomModel, scroll: LazyGridState, close: () -> Unit) {
     val frames by model.queueFrames.collectAsState()
     val waiting by model.waitingToJoin.collectAsState()
+    val captureProblems by model.captureProblems.collectAsState()
     var doomed by rememberSaveable { mutableStateOf<Long?>(null) }
     val picker = rememberLauncherForActivityResult(OpenLocalDocument) { uri ->
         if (uri != null) model.importDng(uri)
@@ -77,6 +78,8 @@ internal fun Roll(model: DarkroomModel, scroll: LazyGridState, close: () -> Unit
         controls = {
             QueueControls(model, frames.orEmpty())
             joiningNote(waiting.size)?.let { StatusText(it, failed = true, MaterialTheme.typography.bodyMedium) }
+            captureProblems.forEach { StatusText(it.text, failed = true, MaterialTheme.typography.bodyMedium) }
+            model.trouble?.let { StatusText(it.text, it.failed, MaterialTheme.typography.bodyMedium) }
             StatusLine(
                 model.status,
                 hint = "Originals live only in clicada and are deleted if you uninstall it. Export the ones you want to keep.",

@@ -72,10 +72,13 @@ fn film_region(
 
 fn neutral_region(neutral: &mut Neutral<&[u8]>, region: Area) -> Result<Scan> {
     let mut scan = Scan::empty((region.width, region.height));
+    let mut bands = 0;
     neutral.develop_region(region, |band| {
+        bands += 1;
         scan.place(&band);
         Ok::<_, Error>(())
     })?;
+    assert_eq!(bands, neutral.bands(region)?, "{region:?}");
     assert!(scan.pixels.iter().all(|pixel| pixel[3] == 255), "bands leave a gap");
     Ok(scan)
 }
@@ -205,7 +208,11 @@ fn refuses_regions_outside_the_scan() {
             let refused = neutral.develop_region(region, |_| -> Result<()> {
                 panic!("a band of {region:?} was developed")
             });
-            for refusal in [refused.unwrap_err(), film.sensor_area(region).unwrap_err()] {
+            for refusal in [
+                refused.unwrap_err(),
+                neutral.bands(region).unwrap_err(),
+                film.sensor_area(region).unwrap_err(),
+            ] {
                 assert!(matches!(&refusal, Error::Refused(_)), "{refusal:?}");
                 assert!(refusal.to_string().contains(reason), "{refusal} for {region:?}");
             }

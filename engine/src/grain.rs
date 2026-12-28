@@ -186,9 +186,10 @@ impl<'a> Developer<'a> {
     /// Develops `region` of one layer and writes each pixel's transmittance, summed over its
     /// samples, into `sums` row by row. [`CLEAR`] is the most a pixel can reach.
     ///
-    /// The calling thread works too, and runs `check_active` before each block it develops. If that
-    /// fails, every thread stops after its block, `sums` is left unfinished and the error comes
-    /// back. The developer stays ready for use. Nothing starts if the first check fails.
+    /// The calling thread works too. It runs `check_active` before the first block and after each
+    /// one that it develops. If that fails, every thread stops after its block, `sums` is left
+    /// unfinished and the error comes back. The developer stays ready for use. Nothing starts if the
+    /// first check fails.
     ///
     /// # Panics
     ///
@@ -200,28 +201,67 @@ impl<'a> Developer<'a> {
         latent: &Latent,
         region: Region,
         sums: &mut [u32],
+        check_active: impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        self.develop_pooled([(layer, *latent, sums)], region, check_active)
+    }
+
+    /// [Develops](Self::develop) `region` of the red, green and blue layer, in that order. The sums
+    /// are the same as from one layer at a time, but no thread waits for the others in between.
+    ///
+    /// A failing `check_active` can leave the sums of every layer unfinished.
+    ///
+    /// # Panics
+    ///
+    /// Before any work starts, if any layer would make [`develop`](Self::develop) panic.
+    pub fn develop_layers<E>(
+        &mut self,
+        latents: [Latent; 3],
+        region: Region,
+        sums: [&mut [u32]; 3],
+        check_active: impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let [red, green, blue] = latents;
+        let [red_sums, green_sums, blue_sums] = sums;
+        let layers = [
+            (Layer::Red, red, red_sums),
+            (Layer::Green, green, green_sums),
+            (Layer::Blue, blue, blue_sums),
+        ];
+        self.develop_pooled(layers, region, check_active)
+    }
+
+    /// Shares the blocks of all `layers` between the threads, one layer after the other.
+    fn develop_pooled<const N: usize, E>(
+        &mut self,
+        layers: [(Layer, Latent, &mut [u32]); N],
+        region: Region,
         mut check_active: impl FnMut() -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
-        let window = self.grain.window(layer, region);
-        assert!(latent.region.contains(&window), "the latent does not cover {window:?}");
-        assert_eq!(sums.len(), region.pixels(), "one sum for each pixel");
+        for (layer, latent, sums) in &layers {
+            let window = self.grain.window(*layer, region);
+            assert!(latent.region.contains(&window), "the latent does not cover {window:?}");
+            assert_eq!(sums.len(), region.pixels(), "one sum for each pixel");
+        }
 
         check_active()?;
-        let count: usize = [region.width, region.height]
+        let blocks: usize = [region.width, region.height]
             .map(|side| side.div_ceil(Block::SIDE) as usize)
             .iter()
             .product();
-        let cores = Mutex::new(blocks_of(region));
-        let sums = Mutex::new(sums);
+        let count = N * blocks;
+        let layers = layers.map(|(layer, latent, sums)| (layer, latent, Mutex::new(sums)));
+        let jobs = layers.iter().flat_map(|layer| blocks_of(region).map(move |core| (layer, core)));
+        let jobs = Mutex::new(jobs);
         let stopped = AtomicBool::new(false);
         // Develops the next block and tells if there was one left to do.
         let develop_next = |block: &mut Block| {
             if stopped.load(Ordering::Relaxed) {
                 return false;
             }
-            let next = cores.lock().unwrap().next();
-            let Some(core) = next else { return false };
-            block.develop(layer, latent, core);
+            let next = jobs.lock().unwrap().next();
+            let Some(((layer, latent, sums), core)) = next else { return false };
+            block.develop(*layer, latent, core);
             let width = region.width as usize;
             let first = (core.y - region.y) as usize * width + (core.x - region.x) as usize;
             let mut sums = sums.lock().unwrap();
@@ -234,8 +274,18 @@ impl<'a> Developer<'a> {
         };
 
         let (own, helpers) = self.blocks.split_first_mut().expect("at least one thread");
+        let helpers = helpers.iter_mut().take(count - 1);
+        let mut develop_own = || -> std::result::Result<(), E> {
+            while develop_next(own) {
+                check_active()?;
+            }
+            Ok(())
+        };
+        if helpers.len() == 0 {
+            return develop_own();
+        }
         thread::scope(|scope| {
-            for block in helpers.iter_mut().take(count - 1) {
+            for block in helpers {
                 let help = || {
                     let _stop = StopOthers(&stopped);
                     while develop_next(block) {}
@@ -244,10 +294,7 @@ impl<'a> Developer<'a> {
                 let _ = thread::Builder::new().spawn_scoped(scope, help);
             }
             let _stop = StopOthers(&stopped);
-            while develop_next(own) {
-                check_active()?;
-            }
-            Ok(())
+            develop_own()
         })
     }
 }
@@ -305,6 +352,32 @@ mod tests {
             let expected = reference::develop(&grain, stock, layer, uneven, region);
             assert!(sums == expected, "{layer:?} {region:?} of {width} x {height}");
         }
+    }
+
+    /// The memory of a helper stays blank if it never gets a block.
+    #[test]
+    fn develops_a_single_block_without_helpers() {
+        let region = Region { x: 1957, y: 811, width: 64, height: 64 };
+        let grain = Grain::new(&N500T, 3, 4000, 3000).unwrap();
+        let window = grain.window(Layer::Green, region);
+        let codes = vec![16 * 2048; window.pixels()];
+        let latent = Latent::new(window, &codes, window.width as usize);
+        let [alone, several] = [1, 4].map(|threads| {
+            let mut developer = Developer::new(&grain, threads).unwrap();
+            let mut sums = vec![u32::MAX; region.pixels()];
+            let mut checks = 0;
+            let check_active = || {
+                checks += 1;
+                Ok::<(), ()>(())
+            };
+            developer.develop(Layer::Green, &latent, region, &mut sums, check_active).unwrap();
+            assert_eq!(checks, 2, "once before the block and once after it");
+            let blank = |block: &Block| block.rows().as_flattened().iter().all(|&sum| sum == 0);
+            assert!(!blank(&developer.blocks[0]), "the calling thread did nothing");
+            assert!(developer.blocks[1..].iter().all(blank), "a helper got the block");
+            sums
+        });
+        assert!(alone == several);
     }
 
     #[test]
