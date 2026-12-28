@@ -1,0 +1,24 @@
+name: Feature request
+description: Propose a new film look, camera/darkroom improvement, or engine capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or idea does this address?
+      description: Describe the use case or photographic/workflow motivation.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should it work in the camera, darkroom, or Rust engine?
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Offline, privacy, and performance notes
+      description: Does this preserve offline-only operation, deterministic CPU/GPU parity, and format/crop orthogonality?

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 description = "Calls clicada's photographic engine from Kotlin"
+license = "MIT"
 publish = false
 
 [lib]
