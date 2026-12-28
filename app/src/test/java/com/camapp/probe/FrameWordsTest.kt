@@ -117,7 +117,7 @@ class FrameWordsTest {
         assertEquals("Original unavailable. You can still save the JPEG.", missingNote(savable = true))
         assertEquals("Original unavailable.", missingNote(savable = false))
         assertTrue("export the original" in patienceNote(missing = false, grain = false))
-        assertTrue("minutes" in patienceNote(missing = false, grain = true))
+        assertTrue("turn grain off" in patienceNote(missing = false, grain = true))
         for (grain in listOf(true, false)) assertFalse("export" in patienceNote(missing = true, grain))
     }
 
