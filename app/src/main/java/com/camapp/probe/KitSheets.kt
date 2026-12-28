@@ -271,8 +271,8 @@ private fun FilmBodies(
     val lowest = (if (wide) 176.dp else 116.dp) * LocalDensity.current.fontScale.coerceAtLeast(1f)
     Options(FilmBody.entries, columns = if (wide) 4 else 1, height, lowest) { body, place ->
         val option = place.kitOption(body == selected) { choose(body) }
-        val text: @Composable () -> Unit = {
-            Column {
+        val text: @Composable (Modifier) -> Unit = {
+            Column(it) {
                 OptionName(body.label, body == selected)
                 OptionDetail(body.gauge)
                 OptionDetail(body.texture)
@@ -281,17 +281,13 @@ private fun FilmBodies(
         if (wide) {
             Column(option.padding(top = 8.dp, bottom = 10.dp)) {
                 FilmStripArt(body, aspect, landscape, sensorAspect, Modifier.fillMaxWidth().weight(1f))
-                Row(Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { text() }
-                    FilmSizes(body, landscape, Modifier.size(36.dp))
-                }
+                text(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp))
             }
         } else {
-            Row(option.padding(end = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                val art = Modifier.weight(.6f).fillMaxHeight().padding(top = 10.dp, end = 8.dp, bottom = 10.dp)
+            Row(option.padding(end = 12.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                val art = Modifier.weight(.7f).fillMaxHeight().padding(vertical = 10.dp)
                 FilmStripArt(body, aspect, landscape, sensorAspect, art)
-                Box(Modifier.weight(1f).padding(vertical = 8.dp)) { text() }
-                FilmSizes(body, landscape, Modifier.size(34.dp))
+                text(Modifier.weight(1f).padding(vertical = 8.dp))
             }
         }
     }

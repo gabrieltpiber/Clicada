@@ -293,9 +293,12 @@ internal fun EquipmentRail(
                 },
         ) {
             val slot = Modifier.weight(1f)
-            // With large lettering "Medium Format · 16:9" takes three lines, and the aspect mustn't be what gets lost.
-            RailSlot(name(KitSheet.Body), body.labelWith(aspect), tint, wide, enabled, openSheet == KitSheet.Body,
-                { onSelectSheet(KitSheet.Body) }, slot, lines = 3) { BodyIcon(aspect, landscape, sensorAspect, tint, it) }
+            RailSlot(name(KitSheet.Body), body.label, tint, wide, enabled, openSheet == KitSheet.Body,
+                { onSelectSheet(KitSheet.Body) }, slot,
+                lines = 2, // "Medium Format" needs them with large lettering.
+                cue = aspect.label.takeIf { aspect != Aspect.Full },
+                spoken = body.labelWith(aspect),
+            ) { BodyIcon(aspect, landscape, sensorAspect, tint, it) }
             RailSlot(name(KitSheet.Lens), optic.label, tint, wide, enabled, openSheet == KitSheet.Lens,
                 { onSelectSheet(KitSheet.Lens) },
                 slot.holdToCompare(comparable && enabled, peeking, onPeekChange),
@@ -352,8 +355,8 @@ private fun Modifier.holdToCompare(enabled: Boolean, held: Boolean, onChange: (B
 }
 
 /**
- * One part of the kit. Its [value] can take up so many [lines]. The [cue] says what holding it does, and is lit while
- * it is [held].
+ * One part of the kit. Its [value] can take up so many [lines]. The [cue] is a smaller word on it, such as what holding
+ * it does, and is lit while it is [held]. A screen reader says [spoken] for the value and the cue.
  */
 @Composable
 private fun RailSlot(
@@ -367,13 +370,14 @@ private fun RailSlot(
     modifier: Modifier,
     lines: Int = 1,
     cue: String? = null,
+    spoken: String = value,
     held: Boolean = false,
     icon: @Composable (Modifier) -> Unit,
 ) {
     val touches = remember { MutableInteractionSource() }
     val touched by touches.collectIsPressedAsState()
-    val name: @Composable () -> Unit = {
-        Text(label, color = tint, fontFamily = engraved, fontSize = 14.sp, lineHeight = 17.sp, maxLines = 1)
+    val name: @Composable (Modifier) -> Unit = {
+        Text(label, it, color = tint, fontFamily = engraved, fontSize = 14.sp, lineHeight = 17.sp, maxLines = 1)
     }
     val hint: @Composable (Modifier) -> Unit = {
         val ink = if (held) TactilePalette.orangeGlow else Color(0xFFC3BFB8)
@@ -392,7 +396,7 @@ private fun RailSlot(
             }
             .clickable(touches, indication = null, enabled, role = Role.Button, onClick = onClick)
             .semantics {
-                contentDescription = "$label: $value"
+                contentDescription = "$label: $spoken"
                 if (open) stateDescription = "Open"
             },
         Alignment.CenterStart,
@@ -403,8 +407,8 @@ private fun RailSlot(
                 icon(Modifier.size(32.dp))
                 Column(Modifier.weight(1f)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        name()
-                        hint(Modifier.weight(1f, fill = false))
+                        name(Modifier.alignByBaseline())
+                        hint(Modifier.weight(1f, fill = false).alignByBaseline())
                     }
                     chosen()
                 }
@@ -413,7 +417,7 @@ private fun RailSlot(
         } else {
             Column(Modifier.align(Alignment.TopStart).padding(start = 10.dp, end = 8.dp, top = 9.dp, bottom = 3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    name()
+                    name(Modifier)
                     Spacer(Modifier.weight(1f))
                     icon(Modifier.size(22.dp))
                 }

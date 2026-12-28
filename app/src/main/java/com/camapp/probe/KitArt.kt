@@ -67,17 +67,6 @@ private fun DrawScope.drawLines(art: LineArt, color: Color) {
 }
 
 /**
- * The picture area on the film in millimetres, as cameras for it had it. That is only to compare the films, and not what a
- * photo is cut to. [landscape] is as in [Aspect.ratio].
- */
-internal fun FilmBody.millimetres(landscape: Boolean): Size = when (this) {
-    FilmBody.Super16 -> Size(12.5f, 7.4f)
-    FilmBody.HalfFrame -> Size(18f, 24f)
-    FilmBody.FullFrame -> if (landscape) Size(36f, 24f) else Size(24f, 36f)
-    FilmBody.MediumFormat -> Size(56f, 56f)
-}
-
-/**
  * The shape that pictures are cut to between the corner marks of a finder. Here and below, [landscape] and
  * [sensorAspect] are as in [Aspect.ratio].
  */
@@ -111,19 +100,6 @@ private fun DrawScope.drawFrame(ratio: Float, color: Color, side: Float) {
 
 @Composable
 internal fun LensIcon(color: Color, modifier: Modifier = Modifier) = LineIcon(lensArt, color, modifier)
-
-/** The four sizes of film over one another, with that of [body] filled in. */
-@Composable
-internal fun FilmSizes(body: FilmBody, landscape: Boolean, modifier: Modifier = Modifier) = Canvas(modifier) {
-    val zoom = size.minDimension / 58
-    for (other in FilmBody.entries.sortedByDescending { it.millimetres(landscape).maxDimension }) {
-        val film = other.millimetres(landscape) * zoom
-        val corner = center - film.center
-        if (other == body) drawRect(TactilePalette.orange, corner, film, alpha = .5f)
-        val line = if (other == body) TactilePalette.orangeGlow else Color(0xFF77736C)
-        drawRect(line, corner, film, style = Stroke((if (other == body) 1.5 else 1.0).dp.toPx()))
-    }
-}
 
 /** Fine noise that repeats. Half of it darkens and half of it lightens what is under it. */
 private val noise by lazy {
