@@ -1,5 +1,6 @@
 package com.camapp.probe
 
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Optic
@@ -15,7 +16,7 @@ class NewPhotoKitTest {
 
     private val file by lazy { File(folder.root, "camera-kit.txt") }
     private val saved by lazy { NewPhotoKit(file) {} }
-    private val soft = CameraKit(FilmBody.MediumFormat, Optic.SoftFocus, 70)
+    private val soft = CameraKit(FilmBody.MediumFormat, Optic.SoftFocus, 70, Aspect.Square)
 
     @Test fun startsAsTheUsualOne() {
         assertEquals(CameraKit(), saved.read())
@@ -31,12 +32,20 @@ class NewPhotoKitTest {
     }
 
     @Test fun startsOverIfTheFileMakesNoSense() {
-        for (text in listOf("", "body=Disc", "focal=wide", "\u0000\u0000")) {
+        for (text in listOf("", "body=Disc", "focal=wide", "aspect=Round", "\u0000\u0000")) {
             file.writeText(text)
             assertEquals(text, CameraKit(), saved.read())
         }
         assertTrue(file.delete() && file.mkdir())
         assertEquals(CameraKit(), saved.read())
+    }
+
+    @Test fun readsAChoiceFromBeforeThereWereAspects() {
+        file.writeText("body=MediumFormat\noptic=SoftFocus\nfocal=70")
+        val kit = soft.copy(aspect = Aspect.Full)
+        assertEquals(kit, saved.read())
+        saved.write(kit)
+        assertEquals("body=MediumFormat\noptic=SoftFocus\nfocal=70\naspect=Full", file.readText())
     }
 
     @Test fun aFailedWriteKeepsWhatWasThere() {

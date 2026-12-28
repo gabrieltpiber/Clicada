@@ -1,10 +1,10 @@
-//! Photos as other cameras would have taken them: cropped to a format, drawn by a lens, and with the
-//! grain of that format.
+//! Photos as other cameras would have taken them: cut to an aspect, drawn by a lens, and with the grain of a
+//! format.
 
 use clicada_engine::dng::Area;
 use clicada_engine::film::{Average, Film, Look, Print};
 use clicada_engine::grain::Developer;
-use clicada_engine::kit::{Body, Kit, Optic};
+use clicada_engine::kit::{Aspect, Body, Kit, Optic};
 use clicada_engine::neutral::Neutral;
 use clicada_engine::stock::N500T;
 
@@ -12,8 +12,8 @@ use crate::film::*;
 use crate::regions::*;
 use crate::{Scan, develop};
 
-fn kit(body: Body, optic: Optic, focal_mm: u32) -> Option<Kit> {
-    Some(Kit::new(body, optic, focal_mm).unwrap())
+fn kit(body: Body, optic: Optic, focal_mm: u32, aspect: Aspect) -> Option<Kit> {
+    Some(Kit::new(body, optic, focal_mm, aspect).unwrap())
 }
 
 fn film(file: &[u8], look: Look, kit: Option<Kit>) -> Film<&[u8]> {
@@ -24,7 +24,7 @@ fn neutral(file: &[u8], kit: Option<Kit>) -> Scan {
     develop(&mut Neutral::open_with_kit(file, kit).unwrap()).unwrap()
 }
 
-/// A standard lens changes no pixel of what a format sees.
+/// A standard lens changes no pixel of what a kit sees, and neither does its body.
 #[test]
 fn crops_the_neutral_scan_around_the_middle() {
     for orientation in 1..=8 {
@@ -32,22 +32,26 @@ fn crops_the_neutral_scan_around_the_middle() {
         let whole = develop(&mut Neutral::open(&file[..]).unwrap()).unwrap();
         // The crop of the file is 195 x 142.
         let (lying, standing) = (
-            [(195, 117), (106, 142), (195, 130), (142, 142)],
-            [(142, 85), (142, 189), (130, 195), (142, 142)],
+            [(195, 142), (195, 130), (177, 142), (142, 142), (195, 109)],
+            [(142, 195), (130, 195), (142, 177), (142, 142), (109, 195)],
         );
         let sizes = if orientation < 5 { lying } else { standing };
-        for (body, full) in Body::ALL.into_iter().zip(sizes) {
+        for (at, (aspect, full)) in Aspect::ALL.into_iter().zip(sizes).enumerate() {
+            let body = Body::ALL[(at + usize::from(orientation)) % 4];
             for focal_mm in [35, 50, 70] {
-                let scan = neutral(&file, kit(body, Optic::Standard, focal_mm));
+                let scan = neutral(&file, kit(body, Optic::Standard, focal_mm, aspect));
                 let size = [full.0, full.1].map(|side| side * 35 / focal_mm as usize);
-                assert_eq!([scan.width, scan.height], size, "{body:?} at {focal_mm} mm");
+                assert_eq!([scan.width, scan.height], size, "{aspect:?} at {focal_mm} mm");
                 let seen = Area {
                     left: (whole.width - scan.width) / 2,
                     top: (whole.height - scan.height) / 2,
                     width: scan.width,
                     height: scan.height,
                 };
-                assert!(scan.pixels == cropped(&whole, seen), "{body:?} in {orientation}");
+                assert!(
+                    scan.pixels == cropped(&whole, seen),
+                    "{aspect:?} on {body:?} in {orientation}"
+                );
             }
         }
     }
@@ -59,9 +63,12 @@ fn develops_the_neutral_regions_of_every_lens_like_the_whole_scan() {
         let file = turned_negative((603, 451), orientation);
         for (at, optic) in Optic::ALL.into_iter().enumerate() {
             let body = Body::ALL[(at + usize::from(orientation)) % 4];
-            let mut neutral = Neutral::open_with_kit(&file[..], kit(body, optic, 50)).unwrap();
+            let aspect = Aspect::ALL[(at + usize::from(orientation)) % 5];
+            let mut neutral =
+                Neutral::open_with_kit(&file[..], kit(body, optic, 50, aspect)).unwrap();
             let whole = develop(&mut neutral).unwrap();
-            let what = format!("{body:?} with {optic:?} in orientation {orientation}");
+            let what =
+                format!("{aspect:?} on {body:?} with {optic:?} in orientation {orientation}");
             assert_regions_match(&what, &whole, |region| {
                 neutral_region(&mut neutral, region).unwrap()
             });
@@ -77,12 +84,14 @@ fn develops_the_film_regions_of_every_lens_like_the_whole_scan() {
         let file = turned_negative((1003, 451), orientation);
         for (at, optic) in Optic::ALL.into_iter().enumerate() {
             let body = Body::ALL[(at + usize::from(orientation)) % 4];
+            let aspect = Aspect::ALL[(at + usize::from(orientation)) % 5];
             // One glow of its own, and two.
             for look in [Look::Daylight, Look::NightCity] {
-                let mut film = film(&file, look, kit(body, optic, 35));
+                let mut film = film(&file, look, kit(body, optic, 35, aspect));
                 let cut = whole(&film);
                 let (whole, _) = scan(&mut film, &cut, &mut average, &print).unwrap();
-                let what = format!("{look:?} on {body:?} with {optic:?} in {orientation}");
+                let what =
+                    format!("{look:?}, {aspect:?} on {body:?} with {optic:?} in {orientation}");
                 assert_regions_match(&what, &whole, |region| {
                     film_region(&mut film, region, &mut average, &print)
                 });
@@ -94,13 +103,13 @@ fn develops_the_film_regions_of_every_lens_like_the_whole_scan() {
 #[test]
 fn develops_the_grain_of_every_format_like_the_whole_scan() {
     let print = Print::new(&N500T).unwrap();
-    for (orientation, body, size) in [
-        (6, Body::Super16, (640, 1050)),
-        (1, Body::MediumFormat, (1040, 1020)),
-        (3, Body::HalfFrame, (780, 1040)),
+    for (orientation, body, aspect, size) in [
+        (6, Body::Super16, Aspect::Wide, (640, 1050)),
+        (1, Body::MediumFormat, Aspect::Square, (1040, 1020)),
+        (3, Body::HalfFrame, Aspect::Full, (780, 1040)),
     ] {
         let file = turned_negative(size, orientation);
-        let kit = kit(body, Optic::PlasticGlass, 35);
+        let kit = kit(body, Optic::PlasticGlass, 35, aspect);
         let mut film = film(&file, Look::Daylight, kit);
         let grain = film.grain(&N500T, 2026).unwrap();
         let mut developer = Developer::new(&grain, 3).unwrap();
@@ -132,7 +141,7 @@ fn graininess(look: Look, kit: Option<Kit>) -> f64 {
 
 #[test]
 fn has_the_grain_of_its_format() {
-    let on = |look, body| graininess(look, kit(body, Optic::Standard, 35));
+    let on = |look, body| graininess(look, kit(body, Optic::Standard, 35, Aspect::Full));
     let [super16, half, full, medium] = Body::ALL.map(|body| on(Look::Daylight, body));
     let found = format!("{super16} {half} {full} {medium}");
     assert!(super16 > half * 1.4 && half > full * 1.2 && full > medium * 1.1, "{found}");
@@ -151,8 +160,7 @@ fn card(look: Option<Look>, optic: Optic) -> Scan {
     let lamp = |x: usize, y: usize| x.abs_diff(500) < 10 && y.abs_diff(300) < 10;
     let light = grey(DAYLIGHT_5500, |x, y| if lamp(x, y) { 9.0 } else { 0.05 });
     let file = negative((1000, 600), DAYLIGHT_5500).encode(light);
-    // The format of the file, so that nothing is cropped away but its sides.
-    let kit = kit(Body::Super16, optic, 35);
+    let kit = kit(Body::Super16, optic, 35, Aspect::Full);
     match look {
         None => neutral(&file, kit),
         Some(look) => print(film(&file, look, kit)),
@@ -195,12 +203,15 @@ fn draws_with_its_lens_on_film_and_without() {
 /// Without a kit, and with one that sees everything through a perfect lens, a photo is what it always was.
 #[test]
 fn changes_nothing_that_nobody_asked_for() {
-    let file = turned_negative((608, 409), 1); // Its crop is 600 x 400, the format of 35 mm film.
+    let file = turned_negative((608, 459), 1); // Its crop is 600 x 450, the format of a phone.
     let same = |look, kit| print(film(&file, look, kit)).pixels;
     for look in Look::ALL {
         let usual = print(Film::open_with_look(&file[..], 0.0, look).unwrap()).pixels;
         assert!(same(look, None) == usual, "{look:?} without a kit");
-        assert!(same(look, kit(Body::FullFrame, Optic::Standard, 35)) == usual, "{look:?}");
+        assert!(
+            same(look, kit(Body::FullFrame, Optic::Standard, 35, Aspect::Full)) == usual,
+            "{look:?}"
+        );
     }
 }
 
@@ -208,7 +219,7 @@ fn changes_nothing_that_nobody_asked_for() {
 fn refuses_grain_on_what_little_a_long_lens_sees() {
     let file = turned_negative((1508, 1009), 1);
     let refused = |focal_mm| {
-        let kit = kit(Body::FullFrame, Optic::Standard, focal_mm);
+        let kit = kit(Body::FullFrame, Optic::Standard, focal_mm, Aspect::Full);
         film(&file, Look::Daylight, kit).check_grain().is_err()
     };
     assert_eq!([35, 50, 70].map(refused), [false, false, true]);

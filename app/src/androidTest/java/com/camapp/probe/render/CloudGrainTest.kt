@@ -43,9 +43,10 @@ class CloudGrainTest {
     @Test fun developsTheSamePixelsInEveryFormatAndAtTheEdges() {
         // High enough for the square format, and still within what the engine takes. Down has to be odd.
         val file = photo(down = 41)
-        for (body in FilmBody.entries) {
+        val aspects = listOf(Aspect.Wide, Aspect.FourFive, Aspect.Full, Aspect.Square)
+        for ((body, aspect) in FilmBody.entries zip aspects) {
             // Its corners are darker, so light that is mirrored wrongly past an edge shows.
-            val kit = CameraKit(body, Optic.PlasticGlass)
+            val kit = CameraKit(body, Optic.PlasticGlass, aspect = aspect)
             val smooth = NeutralRenderer.render(file, Look.Daylight, kit = kit)
             val (width, height) = smooth.width to smooth.height
             smooth.recycle()

@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.Optic
@@ -255,17 +256,19 @@ private val wideRail = 680.dp
 /**
  * The kit in use, and the way to change it. A tap on a part asks for its [KitSheet]. The lens can also be held to
  * see the picture without it, unless this is about a print ([printMode]) or a sheet is open. That calls
- * [onPeekChange] with true, and with false once the hold ends, whatever ends it. [landscape] is whether the photo
- * is at least as wide as high.
+ * [onPeekChange] with true, and with false once the hold ends, whatever ends it. [landscape] and [sensorAspect]
+ * are as in [Aspect.ratio].
  */
 @Composable
 internal fun EquipmentRail(
     body: FilmBody,
+    aspect: Aspect,
     optic: Optic,
     look: Look,
     openSheet: KitSheet?,
     printMode: Boolean,
     landscape: Boolean,
+    sensorAspect: Float,
     enabled: Boolean = true,
     onSelectSheet: (KitSheet) -> Unit,
     peeking: Boolean = false,
@@ -291,7 +294,11 @@ internal fun EquipmentRail(
         ) {
             val slot = Modifier.weight(1f)
             RailSlot(name(KitSheet.Body), body.label, tint, wide, enabled, openSheet == KitSheet.Body,
-                { onSelectSheet(KitSheet.Body) }, slot) { BodyIcon(body, landscape, tint, it) }
+                { onSelectSheet(KitSheet.Body) }, slot,
+                lines = 2, // "Medium Format" needs them with large lettering.
+                cue = aspect.label.takeIf { aspect != Aspect.Full },
+                spoken = body.labelWith(aspect),
+            ) { BodyIcon(aspect, landscape, sensorAspect, tint, it) }
             RailSlot(name(KitSheet.Lens), optic.label, tint, wide, enabled, openSheet == KitSheet.Lens,
                 { onSelectSheet(KitSheet.Lens) },
                 slot.holdToCompare(comparable && enabled, peeking, onPeekChange),
@@ -347,7 +354,10 @@ private fun Modifier.holdToCompare(enabled: Boolean, held: Boolean, onChange: (B
     }
 }
 
-/** One part of the kit. The [cue] says what holding it does, and is lit while it is [held]. */
+/**
+ * One part of the kit. Its [value] can take up so many [lines]. The [cue] is a smaller word on it, such as what holding
+ * it does, and is lit while it is [held]. A screen reader says [spoken] for the value and the cue.
+ */
 @Composable
 private fun RailSlot(
     label: String,
@@ -358,14 +368,16 @@ private fun RailSlot(
     open: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
+    lines: Int = 1,
     cue: String? = null,
+    spoken: String = value,
     held: Boolean = false,
     icon: @Composable (Modifier) -> Unit,
 ) {
     val touches = remember { MutableInteractionSource() }
     val touched by touches.collectIsPressedAsState()
-    val name: @Composable () -> Unit = {
-        Text(label, color = tint, fontFamily = engraved, fontSize = 14.sp, lineHeight = 17.sp, maxLines = 1)
+    val name: @Composable (Modifier) -> Unit = {
+        Text(label, it, color = tint, fontFamily = engraved, fontSize = 14.sp, lineHeight = 17.sp, maxLines = 1)
     }
     val hint: @Composable (Modifier) -> Unit = {
         val ink = if (held) TactilePalette.orangeGlow else Color(0xFFC3BFB8)
@@ -374,7 +386,7 @@ private fun RailSlot(
     }
     val chosen: @Composable () -> Unit = {
         Text(value, color = TactilePalette.paper, fontSize = if (wide) 17.sp else 14.sp, lineHeight = 20.sp,
-            fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            fontWeight = FontWeight.Medium, maxLines = lines, overflow = TextOverflow.Ellipsis)
     }
     Box(
         modifier
@@ -384,7 +396,7 @@ private fun RailSlot(
             }
             .clickable(touches, indication = null, enabled, role = Role.Button, onClick = onClick)
             .semantics {
-                contentDescription = "$label: $value"
+                contentDescription = "$label: $spoken"
                 if (open) stateDescription = "Open"
             },
         Alignment.CenterStart,
@@ -395,8 +407,8 @@ private fun RailSlot(
                 icon(Modifier.size(32.dp))
                 Column(Modifier.weight(1f)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        name()
-                        hint(Modifier.weight(1f, fill = false))
+                        name(Modifier.alignByBaseline())
+                        hint(Modifier.weight(1f, fill = false).alignByBaseline())
                     }
                     chosen()
                 }
@@ -405,7 +417,7 @@ private fun RailSlot(
         } else {
             Column(Modifier.align(Alignment.TopStart).padding(start = 10.dp, end = 8.dp, top = 9.dp, bottom = 3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    name()
+                    name(Modifier)
                     Spacer(Modifier.weight(1f))
                     icon(Modifier.size(22.dp))
                 }

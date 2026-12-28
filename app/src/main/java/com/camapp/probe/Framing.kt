@@ -3,6 +3,7 @@ package com.camapp.probe
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.CameraKit
 import kotlin.math.abs
 import kotlin.math.ln
@@ -14,9 +15,10 @@ internal data class Framing(val aspect: Float, val zoom: Float) {
         /**
          * [landscape] is whether the photo will be at least as wide as high once it is upright. It is [turned] if it
          * lies on its side on the screen, as with a phone held sideways while the screen doesn't rotate.
+         * [sensorAspect] is as in [Aspect.ratio].
          */
-        fun of(kit: CameraKit, landscape: Boolean, turned: Boolean): Framing {
-            val upright = kit.frameAspect(landscape)
+        fun of(kit: CameraKit, landscape: Boolean, turned: Boolean, sensorAspect: Float): Framing {
+            val upright = kit.frameAspect(landscape, sensorAspect)
             return Framing(if (turned) 1 / upright else upright, kit.focalMm.toFloat() / CameraKit.WIDEST)
         }
     }

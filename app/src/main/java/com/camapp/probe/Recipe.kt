@@ -1,6 +1,7 @@
 package com.camapp.probe
 
 import com.camapp.probe.render.Adjustments
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.GrainTexture
@@ -79,7 +80,7 @@ internal data class Recipe(
     /**
      * One field per line, for [parse]. Looks go by their name, so renaming one forgets it. Without a [kit] there is
      * nothing about it, and nothing about a texture of crystals: the text is what earlier versions wrote then, and
-     * scans are found by it.
+     * scans are found by it. With a kit it never is, see [CameraKit.format].
      */
     fun format() = """
         look=${look.name}
@@ -132,10 +133,17 @@ internal data class Recipe(
     }
 }
 
-/** One field per line, for [parseKit], and the last lines of a [Recipe] that has one. */
-internal fun CameraKit.format() = "body=${body.name}\noptic=${optic.name}\nfocal=$focalMm"
+/**
+ * One field per line, for [parseKit], and part of a [Recipe] that has one. The aspect is always there, even if it cuts
+ * nothing off. Earlier versions wrote none, as each body had a shape of its own then, so a scan that they made with a
+ * kit can be cut in another way than its text says by now. This way no recipe has the same text as such a scan.
+ */
+internal fun CameraKit.format() = "body=${body.name}\noptic=${optic.name}\nfocal=$focalMm\naspect=${aspect.name}"
 
-/** Reads what [format] wrote, or returns null if it makes no sense. A missing field has its default. */
+/**
+ * Reads what [format] wrote, or returns null if it makes no sense. A missing field has its default. So what earlier
+ * versions wrote cuts nothing off.
+ */
 internal fun parseKit(text: String): CameraKit? = try {
     kitIn(fieldsOf(text))
 } catch (_: IllegalArgumentException) {
@@ -147,11 +155,12 @@ private fun fieldsOf(text: String): Map<String, String> =
 
 /** Null if none of the [fields] is about a kit. Throws an IllegalArgumentException if one makes no sense. */
 private fun kitIn(fields: Map<String, String>): CameraKit? {
-    if (listOf("body", "optic", "focal").none { it in fields }) return null
+    if (listOf("body", "optic", "focal", "aspect").none { it in fields }) return null
     val usual = CameraKit()
     return CameraKit(
         body = fields["body"]?.let { FilmBody.valueOf(it) } ?: usual.body,
         optic = fields["optic"]?.let { Optic.valueOf(it) } ?: usual.optic,
         focalMm = fields["focal"]?.toInt() ?: usual.focalMm,
+        aspect = fields["aspect"]?.let { Aspect.valueOf(it) } ?: usual.aspect,
     )
 }

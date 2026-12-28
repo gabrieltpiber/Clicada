@@ -12,9 +12,9 @@ import com.camapp.probe.Inspection.Outcome
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.queue.photo
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.ChartDng
-import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.GrainTexture
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.NeutralRenderer
@@ -156,8 +156,8 @@ internal class GrainInspectorTest : QueuedDarkroom() {
     /** Or the place would be another one than on the whole scan, which the kit crops. */
     @Test fun looksCloserAtThePhotoAsItsKitCropsIt() {
         openLargePhoto()
-        val kit = CameraKit(body = FilmBody.HalfFrame)
-        onMain { model.chooseBody(FilmBody.HalfFrame) }
+        val kit = CameraKit(aspect = Aspect.FourFive)
+        onMain { model.chooseAspect(Aspect.FourFive) }
         await { (model.frame?.scan as? Scan.Ready)?.takeIf { it.recipe.kit == kit } }
         onMain { model.inspect(InspectionMode.Grain) }
         val film = awaitField()
@@ -247,8 +247,8 @@ internal class GrainInspectorTest : QueuedDarkroom() {
         val original = openLargePhoto()
         await { model.originalRecipe }
         scanSize = Size(1000, 1500)
-        val kit = CameraKit(body = FilmBody.HalfFrame)
-        onMain { model.chooseBody(FilmBody.HalfFrame) }
+        val kit = CameraKit(aspect = Aspect.FourFive)
+        onMain { model.chooseAspect(Aspect.FourFive) }
         await { (model.frame?.scan as? Scan.Ready)?.takeIf { it.recipe.kit == kit } }
         scanSize = Size(original.width, original.height)
         onMain { model.compareOriginal() }

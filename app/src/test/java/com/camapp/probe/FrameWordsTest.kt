@@ -4,6 +4,7 @@ import androidx.compose.ui.unit.dp
 import com.camapp.probe.queue.CachedScan
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Look
@@ -47,6 +48,8 @@ class FrameWordsTest {
         val taken = Recipe(Look.BleachBypass, kit = kit)
         val ready = frame(Stage.Ready).copy(recipe = taken.format(), firstRecipe = taken.format())
         assertEquals("Bleach Bypass" to "Half Frame, Soft Focus", ready.summary to ready.particulars)
+        val cut = Recipe(Look.BleachBypass, kit = kit.copy(aspect = Aspect.ThreeTwo))
+        assertEquals("Half Frame · 3:2, Soft Focus", ready.copy(recipe = cut.format()).particulars)
         assertEquals("Waiting", ready.copy(stage = Stage.Waiting).summary)
         assertEquals("Missing", ready.copy(originalMissing = true).summary)
         assertTrue(ready.copy(stage = Stage.Failed).particulars.startsWith("Original safe."))
@@ -55,6 +58,12 @@ class FrameWordsTest {
         val plain = ready.copy(recipe = Recipe(Look.Silver).format())
         assertEquals("Silver" to plain.detail, plain.summary to plain.particulars)
         assertEquals("Ready" to frame(Stage.Ready).detail, frame(Stage.Ready).let { it.summary to it.particulars })
+    }
+
+    @Test fun namesAFilmWithWhatItsPicturesAreCutTo() {
+        for (body in FilmBody.entries) assertEquals(body.label, body.labelWith(Aspect.Full))
+        assertEquals("35 mm · 16:9", FilmBody.FullFrame.labelWith(Aspect.Wide))
+        assertEquals("Medium Format · 1:1", FilmBody.MediumFormat.labelWith(Aspect.Square))
     }
 
     @Test fun marksOnlyFramesThatAreNoLongerWhatTheyWere() {

@@ -3,6 +3,8 @@ package com.camapp.probe
 import com.camapp.probe.Negatives.Negative
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
+import com.camapp.probe.render.Aspect
+import com.camapp.probe.render.FilmBody
 import com.camapp.probe.resources.Heat
 import com.camapp.probe.resources.ResourceState
 import java.io.File
@@ -37,9 +39,13 @@ internal val QueueFrame.print: Recipe?
 internal val QueueFrame.summary: String
     get() = print?.look?.label?.takeIf { stage == Stage.Ready && !originalMissing } ?: state
 
+/** What to call this film, and what its pictures are cut to if that is anything less than the [full][Aspect.Full] sensor. */
+internal fun FilmBody.labelWith(aspect: Aspect): String =
+    if (aspect == Aspect.Full) label else "$label · ${aspect.label}"
+
 /** The camera that a frame looks taken with, or else its [detail]. Whatever went wrong matters more. */
 internal val QueueFrame.particulars: String
-    get() = print?.kit?.takeUnless { troubled }?.let { "${it.body.label}, ${it.optic.label}" } ?: detail
+    get() = print?.kit?.takeUnless { troubled }?.let { "${it.body.labelWith(it.aspect)}, ${it.optic.label}" } ?: detail
 
 /** Whether a frame is no longer what it joined the roll as. */
 internal val QueueFrame.edited: Boolean

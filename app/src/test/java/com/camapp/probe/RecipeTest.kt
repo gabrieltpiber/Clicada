@@ -1,7 +1,9 @@
 package com.camapp.probe
 
 import com.camapp.probe.Negatives.Negative
+import com.camapp.probe.queue.CachedScan
 import com.camapp.probe.render.Adjustments
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.GrainTexture
@@ -57,6 +59,49 @@ class RecipeTest {
             }
             assertEquals(kit, parseKit(kit.format()))
         }
+        for (aspect in Aspect.entries) {
+            val recipe = Recipe(Look.Silver, grain = true, tuned, CameraKit(aspect = aspect), GrainTexture.Clouds)
+            assertEquals(recipe, Recipe.parse(recipe.format()))
+            assertEquals(recipe.kit, parseKit(recipe.kit!!.format()))
+        }
+    }
+
+    /** What earlier versions wrote names no aspect. It has to stay readable, but nothing may be written like it. */
+    @Test fun alwaysWritesTheAspectButReadsAKitWithoutOne() {
+        val kit = CameraKit(FilmBody.HalfFrame, Optic.SoftFocus, 50)
+        val earlier = "body=HalfFrame\noptic=SoftFocus\nfocal=50"
+        assertEquals(kit, parseKit(earlier))
+        for (aspect in Aspect.entries) {
+            val cut = kit.copy(aspect = aspect)
+            assertEquals("$earlier\naspect=${aspect.name}", cut.format())
+            assertEquals(cut, parseKit(cut.format()))
+        }
+        assertEquals(CameraKit(aspect = Aspect.Wide), Recipe.parse("look=Silver\naspect=Wide")?.kit)
+    }
+
+    /**
+     * Each body had a shape of its own before there were aspects, so such a scan can be cut in another way than its
+     * recipe says by now. It only counts if nobody can make another one.
+     */
+    @Test fun aScanFromBeforeThereWereAspectsOnlyCountsWithoutItsOriginal() {
+        val plain = "look=Silver\ngrain=true\nstops=0.0\nkelvin=0\nglow=1.0\nlift=0.0"
+        val earlier = "$plain\nbody=HalfFrame\noptic=SoftFocus\nfocal=50\ntexture=Clouds"
+        val kit = CameraKit(FilmBody.HalfFrame, Optic.SoftFocus, 50, Aspect.Full)
+        val recipe = Recipe(Look.Silver, grain = true, kit = kit, texture = GrainTexture.Clouds)
+        assertEquals(recipe, Recipe.parse(earlier))
+        assertNotEquals(earlier, recipe.format())
+
+        val scan = CachedScan(earlier, 3, 4, File("scan.jpg"), File("thumbnail.jpg"))
+        assertFalse(scan.isOf(recipe, originalGone = false))
+        assertTrue(scan.isOf(recipe, originalGone = true))
+        for (other in listOf(recipe.smooth, recipe.copy(kit = null), recipe.copy(kit = kit.copy(aspect = Aspect.Square)))) {
+            assertFalse("$other", scan.isOf(other, originalGone = true))
+        }
+
+        val today = scan.copy(recipe = recipe.format())
+        for (gone in listOf(false, true)) assertTrue(today.isOf(recipe, gone))
+        // Without a kit nothing has changed, so those scans are still found.
+        assertTrue(scan.copy(recipe = plain).isOf(Recipe(Look.Silver, grain = true), originalGone = false))
     }
 
     /** Scans are found by this text, so a photo without a kit mustn't get another one. */
@@ -65,12 +110,12 @@ class RecipeTest {
         assertEquals(plain, Recipe(Look.Silver).format())
         assertNull(Recipe.parse(plain)?.kit)
         val kit = CameraKit(FilmBody.HalfFrame, Optic.SoftFocus, 50)
-        assertEquals("$plain\nbody=HalfFrame\noptic=SoftFocus\nfocal=50", Recipe(Look.Silver, kit = kit).format())
+        assertEquals("$plain\nbody=HalfFrame\noptic=SoftFocus\nfocal=50\naspect=Full", Recipe(Look.Silver, kit = kit).format())
         assertNotEquals(Recipe(Look.Silver), Recipe(Look.Silver, kit = CameraKit()))
     }
 
     @Test fun aKitThatMakesNoSenseIsNotDropped() {
-        for (field in listOf("body=Disc", "optic=", "focal=wide")) {
+        for (field in listOf("body=Disc", "optic=", "focal=wide", "aspect=3:2")) {
             assertNull(field, Recipe.parse("look=Silver\n$field"))
             assertNull(field, parseKit(field))
         }
@@ -79,7 +124,7 @@ class RecipeTest {
     }
 
     @Test fun theKitStaysWhateverElseChanges() {
-        val kit = CameraKit(FilmBody.Super16, Optic.PlasticGlass, 70)
+        val kit = CameraKit(FilmBody.Super16, Optic.PlasticGlass, 70, Aspect.FourFive)
         val recipe = Recipe(Look.Silver, grain = true, tuned, kit)
         assertEquals(Recipe(Look.Ochre, grain = true, tuned, kit), recipe.revised(look = Look.Ochre))
         assertEquals(Recipe(Look.Silver, grain = false, tuned, kit), recipe.simpler)

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -58,12 +59,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.Optic
 
-// Whoever shows one of these sheets closes it too, also after a choice. They are laid out by the room that they
-// get, so landscape is only about the shape of the photos.
+// Whoever shows one of these sheets closes it too, also after a choice, unless that leaves more to choose. They are laid
+// out by the room that they get, so landscape is only about the shape of the photos.
 
 /** Covers what is behind it, also for touches. The [content] gets whether it is wider than high, and its height. */
 @Composable
@@ -102,7 +104,7 @@ private fun KitSheetFrame(
 private val optionUp = Brush.verticalGradient(listOf(Color(0xFF1C1D1D), Color(0xFF121212)))
 private val optionChosen = Brush.verticalGradient(listOf(Color(0xFF2C2C2C), Color(0xFF1B1B1B)))
 
-/** The place of one body or lens in its sheet. The chosen one has a line under it. */
+/** The place of one body, aspect or lens in its sheet. The chosen one has a line under it. */
 @Composable
 private fun Modifier.kitOption(chosen: Boolean, choose: () -> Unit): Modifier {
     val view = LocalView.current
@@ -118,18 +120,28 @@ private fun Modifier.kitOption(chosen: Boolean, choose: () -> Unit): Modifier {
         }
 }
 
+/** With [oneLine], here and in [OptionDetail], it never breaks, for places too narrow to do so between words. */
 @Composable
-private fun OptionName(name: String, chosen: Boolean) = Text(
+private fun OptionName(name: String, chosen: Boolean, oneLine: Boolean = false) = Text(
     name,
     color = if (chosen) TactilePalette.orangeGlow else TactilePalette.paper,
     fontSize = 17.sp,
     lineHeight = 22.sp,
     fontWeight = FontWeight.Medium,
+    softWrap = !oneLine,
+    maxLines = if (oneLine) 1 else Int.MAX_VALUE,
 )
 
 @Composable
-private fun OptionDetail(text: String, align: TextAlign = TextAlign.Start) =
-    Text(text, color = Color(0xFFC3BFB8), fontSize = 13.5.sp, lineHeight = 18.sp, textAlign = align)
+private fun OptionDetail(text: String, align: TextAlign = TextAlign.Start, oneLine: Boolean = false) = Text(
+    text,
+    color = Color(0xFFC3BFB8),
+    fontSize = if (oneLine) 12.sp else 13.5.sp,
+    lineHeight = 18.sp,
+    textAlign = align,
+    softWrap = !oneLine,
+    maxLines = if (oneLine) 1 else Int.MAX_VALUE,
+)
 
 /** Shares out [height] to rows of so many [columns]. If that leaves less than [lowest] for each, they scroll. */
 @Composable
@@ -151,12 +163,21 @@ private fun <T> Options(
     }
 }
 
-private val FilmBody.shape: String
+private val Aspect.cue: String
     get() = when (this) {
-        FilmBody.Super16 -> "5:3 wide"
-        FilmBody.HalfFrame -> "3:4 upright"
-        FilmBody.FullFrame -> "3:2 classic"
-        FilmBody.MediumFormat -> "6 × 6 square"
+        Aspect.Full -> "No cut"
+        Aspect.ThreeTwo -> "Classic"
+        Aspect.FourFive -> "Print"
+        Aspect.Square -> "Square"
+        Aspect.Wide -> "Wide"
+    }
+
+private val FilmBody.gauge: String
+    get() = when (this) {
+        FilmBody.Super16 -> "16 mm cinema"
+        FilmBody.HalfFrame -> "Half-frame 35 mm"
+        FilmBody.FullFrame -> "Full-frame 35 mm"
+        FilmBody.MediumFormat -> "120 medium format"
     }
 
 private val FilmBody.texture: String
@@ -175,47 +196,104 @@ private val Optic.rendering: String
         Optic.PlasticGlass -> "Clear centre, smeared edges"
     }
 
-/** Calls [onChoose] with the body that is tapped, even if it is the [selected] one. */
+/** What a picture can be cut to, side by side. [landscape] and [sensorAspect] are as in [Aspect.ratio]. */
 @Composable
-internal fun BodyChooserSheet(
-    selected: FilmBody,
-    subtitle: String,
+private fun AspectRow(
+    selected: Aspect,
     landscape: Boolean,
-    onChoose: (FilmBody) -> Unit,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-) = KitSheetFrame("Body", subtitle, onClose, modifier) { wide, height ->
-    val lowest = if (wide) 176.dp else 116.dp
-    Options(FilmBody.entries, columns = if (wide) 4 else 1, height, lowest) { body, place ->
-        val option = place.kitOption(body == selected) { onChoose(body) }
-        val text: @Composable () -> Unit = {
-            Column {
-                OptionName(body.label, body == selected)
-                OptionDetail(body.shape)
-                OptionDetail(body.texture)
-            }
-        }
+    sensorAspect: Float,
+    wide: Boolean,
+    choose: (Aspect) -> Unit,
+) = Row(
+    Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(bottom = 3.dp).selectableGroup(),
+    Arrangement.spacedBy(1.dp),
+) {
+    for (aspect in Aspect.entries) {
+        val chosen = aspect == selected
+        val ink = if (chosen) TactilePalette.orangeGlow else TactilePalette.dim
+        val option = Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp).kitOption(chosen) { choose(aspect) }
+            .padding(horizontal = 2.dp, vertical = 5.dp)
         if (wide) {
-            Column(option.padding(top = 8.dp, bottom = 10.dp)) {
-                FilmStripArt(body, landscape, Modifier.fillMaxWidth().weight(1f))
-                Row(Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { text() }
-                    FilmSizes(body, landscape, Modifier.size(36.dp))
+            Row(option, Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+                AspectIcon(aspect, landscape, sensorAspect, ink, Modifier.size(24.dp))
+                Column {
+                    OptionName(aspect.label, chosen, oneLine = true)
+                    OptionDetail(aspect.cue, oneLine = true)
                 }
             }
         } else {
-            Row(option, Arrangement.spacedBy(16.dp)) {
-                FilmStripArt(body, landscape, Modifier.weight(1.1f).fillMaxHeight().padding(vertical = 10.dp))
-                Box(Modifier.weight(1f).fillMaxHeight().padding(top = 12.dp, end = 12.dp, bottom = 12.dp)) {
-                    text()
-                    FilmSizes(body, landscape, Modifier.align(Alignment.BottomEnd).size(34.dp))
-                }
+            Column(option, Arrangement.Center, Alignment.CenterHorizontally) {
+                AspectIcon(aspect, landscape, sensorAspect, ink, Modifier.padding(vertical = 3.dp).size(24.dp))
+                OptionName(aspect.label, chosen, oneLine = true)
+                OptionDetail(aspect.cue, oneLine = true)
             }
         }
     }
 }
 
-/** Works like [BodyChooserSheet]. */
+/**
+ * The film, and above it the [aspect] that pictures are cut to, which goes with any film. Calls [onChooseBody] with the
+ * body that is tapped, even if it is the [selected] one, and [onChooseAspect] in the same way. The sheet is meant to
+ * stay open after an aspect, so that both can be chosen in one go. [landscape] and [sensorAspect] are as in
+ * [Aspect.ratio].
+ */
+@Composable
+internal fun BodyChooserSheet(
+    selected: FilmBody,
+    aspect: Aspect,
+    subtitle: String,
+    landscape: Boolean,
+    sensorAspect: Float,
+    onChooseBody: (FilmBody) -> Unit,
+    onChooseAspect: (Aspect) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) = KitSheetFrame("Body", subtitle, onClose, modifier) { wide, _ ->
+    Column {
+        AspectRow(aspect, landscape, sensorAspect, wide, onChooseAspect)
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            FilmBodies(selected, aspect, landscape, sensorAspect, wide, maxHeight, onChooseBody)
+        }
+    }
+}
+
+@Composable
+private fun FilmBodies(
+    selected: FilmBody,
+    aspect: Aspect,
+    landscape: Boolean,
+    sensorAspect: Float,
+    wide: Boolean,
+    height: Dp,
+    choose: (FilmBody) -> Unit,
+) {
+    // Room for the lettering, even if two lines of it have to wrap.
+    val lowest = (if (wide) 176.dp else 116.dp) * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    Options(FilmBody.entries, columns = if (wide) 4 else 1, height, lowest) { body, place ->
+        val option = place.kitOption(body == selected) { choose(body) }
+        val text: @Composable (Modifier) -> Unit = {
+            Column(it) {
+                OptionName(body.label, body == selected)
+                OptionDetail(body.gauge)
+                OptionDetail(body.texture)
+            }
+        }
+        if (wide) {
+            Column(option.padding(top = 8.dp, bottom = 10.dp)) {
+                FilmStripArt(body, aspect, landscape, sensorAspect, Modifier.fillMaxWidth().weight(1f))
+                text(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp))
+            }
+        } else {
+            Row(option.padding(end = 12.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+                val art = Modifier.weight(.7f).fillMaxHeight().padding(vertical = 10.dp)
+                FilmStripArt(body, aspect, landscape, sensorAspect, art)
+                text(Modifier.weight(1f).padding(vertical = 8.dp))
+            }
+        }
+    }
+}
+
+/** Calls [onChoose] with the lens that is tapped, even if it is the [selected] one. */
 @Composable
 internal fun LensChooserSheet(
     selected: Optic,
@@ -249,7 +327,7 @@ internal fun LensChooserSheet(
 }
 
 /**
- * Works like [BodyChooserSheet], for the looks on offer. With [requireReferenceConfirm], a tap first shows what the
+ * Works like [LensChooserSheet], for the looks on offer. With [requireReferenceConfirm], a tap first shows what the
  * film is like, and only loading it from there calls [onChoose].
  */
 @Composable

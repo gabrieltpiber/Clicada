@@ -17,8 +17,9 @@
 //!   camera recorded. That of the look if skipped.
 //! - `glow` around lamps, from 0 for none to 2 for twice that of the look. 1 if skipped.
 //! - `lift` of the scan in stops, from -2 to 2. 0 if skipped.
-//! - `kit` that the photo is taken with, for the neutral scan too: a [`Body`], an [`Optic`] and a focal
-//!   length, such as HalfFrame,SoftFocus,50. None if skipped.
+//! - `kit` that the photo is taken with, for the neutral scan too: a [`Body`], an [`Optic`], a focal
+//!   length and an [`Aspect`], such as HalfFrame,SoftFocus,50,ThreeTwo. Without an aspect, nothing is cut
+//!   off. None if skipped.
 //!
 //! To compare the looks without grain, and then Night City with a stronger glow and more light in the
 //! shadows:
@@ -42,7 +43,7 @@ use std::time::Instant;
 
 use clicada_engine::film::{Average, Cut, Develop, Film, Look, Print};
 use clicada_engine::grain::Developer;
-use clicada_engine::kit::{Body, Kit, Optic};
+use clicada_engine::kit::{Aspect, Body, Kit, Optic};
 use clicada_engine::neutral::{Band, Neutral, Pixel};
 use clicada_engine::stock::N500T;
 
@@ -111,15 +112,22 @@ fn looks(asked_for: &str) -> Result<Vec<(Look, String)>, String> {
 }
 
 fn kit(asked_for: &str) -> Result<Kit, Box<dyn Error>> {
-    let [body, optic, focal_mm] = asked_for.split(',').collect::<Vec<_>>()[..] else {
-        return Err("A kit is a body, a lens and a focal length, with commas in between.".into());
+    let (body, optic, focal_mm, aspect) = match asked_for.split(',').collect::<Vec<_>>()[..] {
+        [body, optic, focal_mm] => (body, optic, focal_mm, "Full"),
+        [body, optic, focal_mm, aspect] => (body, optic, focal_mm, aspect),
+        _ => return Err(
+            "A kit is a body, a lens, a focal length and maybe an aspect, with commas in between."
+                .into(),
+        ),
     };
     let is = |name: String, asked_for| name.eq_ignore_ascii_case(asked_for);
     let body = Body::ALL.into_iter().find(|it| is(format!("{it:?}"), body));
     let optic = Optic::ALL.into_iter().find(|it| is(format!("{it:?}"), optic));
+    let aspect = Aspect::ALL.into_iter().find(|it| is(format!("{it:?}"), aspect));
     let body = body.ok_or_else(|| format!("The bodies are {:?}.", Body::ALL))?;
     let optic = optic.ok_or_else(|| format!("The lenses are {:?}.", Optic::ALL))?;
-    Ok(Kit::new(body, optic, focal_mm.parse()?)?)
+    let aspect = aspect.ok_or_else(|| format!("The aspects are {:?}.", Aspect::ALL))?;
+    Ok(Kit::new(body, optic, focal_mm.parse()?, aspect)?)
 }
 
 fn develop(

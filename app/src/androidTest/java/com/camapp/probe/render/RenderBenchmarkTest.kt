@@ -46,7 +46,7 @@ private typealias Measure = (File, Recipe, RenderBenchmarkTest.Plan, run: Int) -
  * them. The mode is smooth, grain for crystals, or clouds. Without benchTextures, there are only crystals.
  *
  * With benchBody, all of them are taken with that [FilmBody] and the usual lens, and each line also has the body. It
- * decides the frame and the grain, whatever the look.
+ * decides the grain, whatever the look, and the frame stays that of the whole photo.
  *
  * Without benchBackends, grain develops on what the app would choose, which the backend of a line then tells. For the
  * first photo with clouds that takes in the trial of each backend. Every backend that is named has a render of its own,
@@ -117,14 +117,13 @@ class RenderBenchmarkTest {
     @Test fun rendersWithTheBodyThatIsAskedFor() {
         folder.newFile("chart.dng").writeBytes(ChartDng.encode(orientation = 1))
         assertEquals(null, Plan.of(smooth(), folder.root).kit)
-        val side = minOf(ChartDng.CROP_WIDTH, ChartDng.CROP_HEIGHT)
         for (measuring in listOf<Measure>(::measure, ::measureStages)) {
             val lines = mutableListOf<String>()
             benchmark(Plan.of(smooth("benchBody" to "MediumFormat"), folder.root), measuring) { lines += it }
             val run = lines.map(::fields).single()
             assertEquals(listOf("device", "api", "file", "look", "body", "mode"), run.keys.take(6))
             assertEquals("MediumFormat", run["body"])
-            assertEquals("${side}x$side", run["size"])
+            assertEquals("${ChartDng.CROP_WIDTH}x${ChartDng.CROP_HEIGHT}", run["size"])
         }
         for (body in FilmBody.entries) {
             assertEquals(CameraKit(body), Plan.of(smooth("benchBody" to body.name), folder.root).kit)

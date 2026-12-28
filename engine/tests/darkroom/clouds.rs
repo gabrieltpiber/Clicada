@@ -5,7 +5,7 @@ use clicada_engine::dng::Area;
 use clicada_engine::film::{Average, Cut, Develop, Film, Look, Print};
 use clicada_engine::grain::Developer;
 use clicada_engine::grain::clouds::CloudDeveloper;
-use clicada_engine::kit::{Body, Kit, Optic};
+use clicada_engine::kit::{Aspect, Body, Kit, Optic};
 use clicada_engine::stock::N500T;
 
 use crate::Scan;
@@ -60,7 +60,7 @@ fn develops_the_same_clouds_in_every_look_however_the_frame_is_cut() {
 fn keeps_the_brightness_of_a_grey_card() {
     let file = negative((4000, 3000), DAYLIGHT_5500).encode(grey(DAYLIGHT_5500, |_, _| 0.18));
     let print = Print::new(&N500T).unwrap();
-    let kit = |body| Some(Kit::new(body, Optic::Standard, 35).unwrap());
+    let kit = |body| Some(Kit::new(body, Optic::Standard, 35, Aspect::Full).unwrap());
     for (look, kit) in [
         (Look::Daylight, None),
         (Look::Super16, None),
@@ -92,13 +92,13 @@ fn keeps_the_brightness_of_a_grey_card() {
 #[test]
 fn develops_every_format_like_the_whole_scan() {
     let print = Print::new(&N500T).unwrap();
-    for (orientation, body, size) in [
-        (6, Body::Super16, (640, 1050)),
-        (1, Body::MediumFormat, (1040, 1020)),
-        (3, Body::HalfFrame, (780, 1040)),
+    for (orientation, body, aspect, size) in [
+        (6, Body::Super16, Aspect::Wide, (640, 1050)),
+        (1, Body::MediumFormat, Aspect::Square, (1040, 1020)),
+        (3, Body::HalfFrame, Aspect::Full, (780, 1040)),
     ] {
         let file = turned_negative(size, orientation);
-        let kit = Some(Kit::new(body, Optic::PlasticGlass, 35).unwrap());
+        let kit = Some(Kit::new(body, Optic::PlasticGlass, 35, aspect).unwrap());
         let mut film =
             Film::open_with_kit(&file[..], 0.0, Look::Daylight, 0, 1.0, 0.0, kit).unwrap();
         let (width, height) = film.size(film.frame());
