@@ -1,6 +1,6 @@
 //! Adjusts looks: exposure, white point, glow and the lift of the scan.
 
-use camapp_engine::film::{Film, Look};
+use clicada_engine::film::{Film, Look};
 
 use crate::Scan;
 use crate::film::*;

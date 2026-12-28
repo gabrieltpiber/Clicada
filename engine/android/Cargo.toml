@@ -1,9 +1,9 @@
 [package]
-name = "camapp-engine-android"
+name = "clicada-engine-android"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Calls CamApp's photographic engine from Kotlin"
+description = "Calls clicada's photographic engine from Kotlin"
 publish = false
 
 [lib]
@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 # Elsewhere this crate is empty, so the whole workspace can be checked on a PC.
 [target.'cfg(target_os = "android")'.dependencies]
-camapp-engine = { path = ".." }
+clicada-engine = { path = ".." }
 # The types of jni.h and nothing else. Later releases bring procedural macros, with which a build
 # for Android also needs a linker for the PC. The safe `jni` crate would bring 20 crates.
 jni-sys = "=0.3.0"
