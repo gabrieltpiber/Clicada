@@ -28,7 +28,7 @@ class FilmArtTest {
     }
 
     @Test fun cartonsAreNumberedInTheOrderOfThePicker() {
-        assertEquals((1..14).toList(), pickerLooks.map { it.cartonNumber })
+        assertEquals((1..18).toList(), pickerLooks.map { it.cartonNumber })
         assertNull(Look.BlackSun.cartonNumber)
     }
 
@@ -52,6 +52,27 @@ class FilmArtTest {
         fun spread(look: Look) = look.character.of(skin).parts().let { it.max() - it.min() }
         assertTrue(spread(Look.ThreeStrip) > spread(Look.Daylight))
         assertTrue(spread(Look.BleachBypass) < spread(Look.Daylight))
+        assertTrue(spread(Look.Overcast) < spread(Look.Daylight))
+        // Amber where it is bright, and hardly any of it in the dark.
+        fun warmth(look: Look, grey: Long) = look.character.of(Color(grey)).let { it.red - it.blue }
+        assertTrue(warmth(Look.Afternoon, 0xFFE8E8E8) > warmth(Look.Daylight, 0xFFE8E8E8) + .15f)
+        assertTrue(warmth(Look.Afternoon, 0xFF1C1C1C) < warmth(Look.Ochre, 0xFF1C1C1C))
+        val (dimRed, dimGreen, dimBlue) = Look.Matinee.character.of(Color(0xFF1C1C1C)).parts()
+        assertTrue(dimGreen > dimRed && dimGreen > dimBlue)
+    }
+
+    @Test fun twoStripBringsLeavesAndSkiesTogetherAndKeepsGreyAndSkinApart() {
+        val film = Look.TwoStrip.character
+        val (leaf, sky) = listOf(0xFF3F9A4B, 0xFF2F5FC0).map { Color(it) }
+        fun blueOverGreen(color: Color) = color.blue - color.green
+        val apart = blueOverGreen(sky) - blueOverGreen(leaf)
+        assertTrue(blueOverGreen(film.of(sky)) - blueOverGreen(film.of(leaf)) < .6f * apart)
+        for (cool in listOf(leaf, sky).map(film::of)) assertTrue(cool.red < minOf(cool.green, cool.blue))
+        val face = film.of(skin)
+        assertTrue(face.red > face.green && face.green > face.blue)
+        val (red, green, blue) = film.of(Color(0xFF808080)).parts()
+        assertEquals(red, green, 1e-6f)
+        assertEquals(green, blue, 1e-6f)
     }
 
     @Test fun lensesDarkenTheCornersAndLeaveTheMiddle() {

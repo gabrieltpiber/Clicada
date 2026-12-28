@@ -5,7 +5,7 @@
 //! are named after a process or a format, whose workings they borrow, but none is modelled on a film
 //! that is sold or has been compared with one.
 
-use super::halation::{BASE, Halo, MIST};
+use super::halation::{BASE, Halo, IRRADIATION, MIST};
 use super::print::{Finish, Grade, Paper};
 use crate::grain::SUPER16_COARSENESS;
 
@@ -21,7 +21,8 @@ pub enum Look {
     /// The dark turns indigo, and lamplight amber. Lamps glow red under a wide amber veil, and pink
     /// and blue neon keep their colours. Grey stays grey in between.
     NightCity,
-    /// For the day: natural colours, a little warm, with open shadows and hardly any glow.
+    /// For the day: natural colours, a little warm, with clean blacks and a soft, warm
+    /// glow that hugs bright edges.
     Daylight,
     /// Sand and sunlit stone turn ochre and keep their detail, while skies and other cool colours
     /// pale.
@@ -46,6 +47,16 @@ pub enum Look {
     /// Black and white on film that hardly sees red: lips and red cloth go dark, blue skies pale, and
     /// lamps glow white.
     Ortho,
+    /// A grey day in quiet colours: blues and greens are held back, shadows are rich, and skin stays
+    /// natural.
+    Overcast,
+    /// The light late in the day: highlights turn amber over deep, neutral blacks.
+    Afternoon,
+    /// Soft greens and open shadows, as in a cinema, under highlights that ease off gently.
+    Matinee,
+    /// Two strips of film, one for red and orange and one that green and blue share: warm faces stand
+    /// out from leaves and skies that lie close together, between green and blue.
+    TwoStrip,
 }
 
 /// What sets a look apart from the others.
@@ -82,7 +93,7 @@ impl Treatment {
 
 impl Look {
     /// The app knows looks by their places in this, so new ones go at the end and none ever moves.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 18] = [
         Self::Tungsten,
         Self::Midnight,
         Self::Silver,
@@ -97,6 +108,10 @@ impl Look {
         Self::Super16,
         Self::BlackSun,
         Self::Ortho,
+        Self::Overcast,
+        Self::Afternoon,
+        Self::Matinee,
+        Self::TwoStrip,
     ];
 
     /// The colour temperature of the light that its film is balanced for on its own.
@@ -125,6 +140,10 @@ impl Look {
             Self::Super16 => &SUPER_16,
             Self::BlackSun => &BLACK_SUN,
             Self::Ortho => &ORTHO,
+            Self::Overcast => &OVERCAST,
+            Self::Afternoon => &AFTERNOON,
+            Self::Matinee => &MATINEE,
+            Self::TwoStrip => &TWO_STRIP,
         }
     }
 }
@@ -228,19 +247,25 @@ static DAYLIGHT: Treatment = Treatment {
         0.0,  1.0, 0.0,
         0.0,  0.0, 0.92,
     ],
-    halos: &[Halo { share: 0.01, layers: [1.0, 0.35, 0.08], shape: BASE }],
+    halos: &[
+        Halo { share: 0.018, layers: [1.0, 0.35, 0.08], shape: BASE },
+        // Paler than the ring, as light that has not crossed all layers is less red.
+        Halo { share: 0.04, layers: [1.0, 0.72, 0.45], shape: IRRADIATION },
+    ],
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 1.0,
+        // Little enough for colours to stay natural.
         separation: [
-            1.0, 0.0, 0.0,
-            0.0, 1.0, 0.0,
-            0.0, 0.0, 1.0,
+             1.08, -0.05, -0.03,
+            -0.02,  1.05, -0.03,
+            -0.01, -0.06,  1.07,
         ],
+        // Deep enough for a clean black. The extra light keeps the shadows above it apart.
         papers: [
-            Paper { black: 2.2, bend: 2.1, base: 0.0 },
-            Paper { black: 2.2, bend: 2.1, base: 0.0 },
-            Paper { black: 2.1, bend: 2.05, base: 0.0 },
+            Paper { black: 2.52, bend: 1.94, base: 0.0 },
+            Paper { black: 2.50, bend: 1.94, base: 0.0 },
+            Paper { black: 2.44, bend: 1.92, base: 0.0 },
         ],
     }),
 };
@@ -482,6 +507,134 @@ static ORTHO: Treatment = Treatment {
     finish: Finish::BlackAndWhite(Paper { black: 2.7, bend: 1.62, base: 0.0 }),
 };
 
+#[rustfmt::skip]
+static OVERCAST: Treatment = Treatment {
+    kelvin: 5500,
+    // The red layer takes a tenth of its light from blue. That greys a sky, which has little red of its
+    // own, and hardly shows in skin.
+    filter: [
+        0.9,  0.0,  0.1,
+        0.04, 0.88, 0.08,
+        0.0,  0.12, 0.86,
+    ],
+    halos: &[Halo { share: 0.012, layers: [1.0, 0.5, 0.25], shape: BASE }],
+    coarseness: 1.0,
+    finish: Finish::Graded(Grade {
+        // Little enough for shadows to stay down.
+        extra_stops: 0.5,
+        // Green and blue give up colour to each other. Red keeps its own, which is most of what skin
+        // has. Bleach Bypass mutes all three alike.
+        separation: [
+            0.98, 0.02, 0.0,
+            0.06, 0.83, 0.11,
+            0.0,  0.17, 0.83,
+        ],
+        papers: [
+            Paper { black: 2.68, bend: 1.84, base: 0.0 },
+            Paper { black: 2.66, bend: 1.84, base: 0.0 },
+            Paper { black: 2.62, bend: 1.82, base: 0.0 },
+        ],
+    }),
+};
+
+#[rustfmt::skip]
+static AFTERNOON: Treatment = Treatment {
+    kelvin: 5500,
+    // Only a little warm, so that grey stays far closer to neutral than in Ochre. The papers add the
+    // amber where it is bright.
+    filter: [
+        1.07, 0.02, 0.0,
+        0.0,  1.0,  0.0,
+        0.0,  0.02, 0.85,
+    ],
+    halos: &[
+        Halo { share: 0.02, layers: [1.0, 0.45, 0.08], shape: BASE },
+        // Stronger and warmer than in Daylight, so bright edges glow amber.
+        Halo { share: 0.055, layers: [1.0, 0.7, 0.25], shape: IRRADIATION },
+    ],
+    coarseness: 1.0,
+    finish: Finish::Graded(Grade {
+        extra_stops: 0.55,
+        separation: [
+             1.12, -0.06, -0.06,
+            -0.02,  1.04, -0.02,
+            -0.02, -0.04,  1.06,
+        ],
+        // Red bends the most and blue the least, so blue lags behind in highlights, which turn amber.
+        // That alone would leave shadows blue, which the filter and a black nearly as deep as that of the
+        // others take back. The paper is only just off white, as more would tint lamps.
+        papers: [
+            Paper { black: 2.75, bend: 2.04, base: 0.0 },
+            Paper { black: 2.75, bend: 1.89, base: 0.005 },
+            Paper { black: 2.7, bend: 1.7, base: 0.01 },
+        ],
+    }),
+};
+
+#[rustfmt::skip]
+static MATINEE: Treatment = Treatment {
+    kelvin: 5500,
+    filter: [
+        0.97, 0.03, 0.0,
+        0.0,  1.0,  0.02,
+        0.0,  0.08, 0.86,
+    ],
+    halos: &[
+        Halo { share: 0.018, layers: [1.0, 0.45, 0.15], shape: BASE },
+        // Nearly white, like the light of a projector on its screen.
+        Halo { share: 0.045, layers: [1.0, 0.88, 0.65], shape: IRRADIATION },
+    ],
+    coarseness: 1.0,
+    finish: Finish::Graded(Grade {
+        extra_stops: 1.0,
+        // Leaves lose colour to the blue next to them, which makes them softer and cooler. Red stays
+        // out of it, for the sake of skin.
+        separation: [
+            0.98, 0.0,  0.02,
+            0.04, 0.88, 0.08,
+            0.0,  0.14, 0.86,
+        ],
+        // Green has the lightest black, so the dark turns green, where that of Lagoon is cyan. All
+        // three are pale enough to keep shadows open, and rise gently to a paper just off white.
+        papers: [
+            Paper { black: 2.28, bend: 2.0, base: 0.01 },
+            Paper { black: 2.02, bend: 2.17, base: 0.005 },
+            Paper { black: 2.24, bend: 2.0, base: 0.016 },
+        ],
+    }),
+};
+
+#[rustfmt::skip]
+static TWO_STRIP: Treatment = Treatment {
+    kelvin: 5500,
+    // The strip for green and blue sees both, so each of their layers takes some of the other's light.
+    // Not half of it: leaves reflect so little blue that they would turn brown.
+    filter: [
+        1.0, 0.0, 0.0,
+        0.0, 0.9, 0.1,
+        0.0, 0.2, 0.78,
+    ],
+    halos: &[
+        Halo { share: 0.02, layers: [1.0, 0.45, 0.35], shape: BASE },
+        Halo { share: 0.03, layers: [1.0, 0.65, 0.55], shape: IRRADIATION },
+    ],
+    coarseness: 1.0,
+    finish: Finish::Graded(Grade {
+        extra_stops: 0.6,
+        // Two dyes set red against green, and what blue prints comes mostly from green. That takes
+        // leaves to jade and skies to turquoise. Blue also loses to red, or skin would turn pink. And
+        // red follows blue a little: yellowish leaves have next to none, so they lose red and stay
+        // green.
+        separation: [
+             1.1,  -0.4,  0.3,
+            -0.12,  0.98, 0.14,
+            -0.26,  0.72, 0.54,
+        ],
+        // One paper for all keeps grey neutral from the shadows to the highlights.
+        papers: [Paper { black: 2.65, bend: 1.85, base: 0.0 }; 3],
+    }),
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,6 +657,10 @@ mod tests {
             (Look::Super16, 5000),
             (Look::BlackSun, 5500),
             (Look::Ortho, 5500),
+            (Look::Overcast, 5500),
+            (Look::Afternoon, 5500),
+            (Look::Matinee, 5500),
+            (Look::TwoStrip, 5500),
         ];
         assert_eq!(Look::ALL.map(|look| (look, look.kelvin())), known);
     }

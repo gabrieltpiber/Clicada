@@ -12,7 +12,7 @@ internal val Look.summary: String
     get() = when (this) {
         Look.Tungsten -> "Warm light, red halos around lamps"
         Look.NightCity -> "Indigo shadows, amber lamps, wide glow"
-        Look.Daylight -> "Natural colours, hardly any glow"
+        Look.Daylight -> "Natural colours, soft warm glow"
         Look.Midnight -> "Cool blue glow"
         Look.Silver -> "Black and white"
         Look.Neutral -> "Plain render without film"
@@ -25,6 +25,10 @@ internal val Look.summary: String
         Look.Super16 -> "Earthy greens and reds, coarse grain"
         Look.BlackSun -> "Hard black and white through an orange filter, dark skies"
         Look.Ortho -> "Black and white, darker reds, lighter blues"
+        Look.Overcast -> "Quiet blues and greens, rich shadows"
+        Look.Afternoon -> "Amber highlights, deep blacks"
+        Look.Matinee -> "Soft cinema greens, gentle highlights"
+        Look.TwoStrip -> "Warm faces against jade and turquoise"
     }
 
 /** The light that a look is at its best in, short enough for its carton. */
@@ -45,6 +49,10 @@ internal val Look.cue: String
         Look.Super16 -> "Grey days"
         Look.BlackSun -> "Hard sun"
         Look.Ortho -> "Soft daylight"
+        Look.Overcast -> "Cloudy streets"
+        Look.Afternoon -> "Golden hour"
+        Look.Matinee -> "Leafy shade"
+        Look.TwoStrip -> "Sunlit faces"
     }
 
 /** The same as its [cue], with room for a few more words. */
@@ -65,6 +73,10 @@ internal val Look.light: String
         Look.Super16 -> "Overcast days outdoors"
         Look.BlackSun -> "Hard sun, open skies"
         Look.Ortho -> "Soft daylight"
+        Look.Overcast -> "Cloudy skies, city streets"
+        Look.Afternoon -> "Golden hour, long shadows"
+        Look.Matinee -> "Leafy shade, hazy sun"
+        Look.TwoStrip -> "Sunlit faces, trees and skies"
     }
 
 /** What a carton says about the colours in it. */

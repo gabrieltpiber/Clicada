@@ -1,3 +1,6 @@
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
 plugins {
     id("com.android.application") version "8.13.2"
     id("org.jetbrains.kotlin.android") version "2.2.21"
@@ -20,6 +23,17 @@ android {
         // more, and the app would install where it can't run.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
+    buildTypes {
+        // Left unsigned: whoever publishes it brings the key.
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+    // Android maps the engine straight from the APK, which takes libraries that are stored uncompressed and on 16 KB
+    // boundaries. BuildEngine checks the other half, their own segments.
+    packaging { jniLibs { useLegacyPackaging = false } }
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -34,6 +48,12 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 
 // Room describes each version of the database here. Keep them in Git, as migrations are tested against them.
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
+
+// ManifestPrivacyTest reads these as they are here, so without this it wouldn't run again after a change to them.
+tasks.withType<Test>().configureEach {
+    inputs.files("src/main/AndroidManifest.xml", "src/main/res/xml/data_extraction_rules.xml")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+}
 
 /** Builds the Rust engine. It is optimised even in a debug app, where it would be many times slower otherwise. */
 abstract class BuildEngine : DefaultTask() {
@@ -65,6 +85,44 @@ abstract class BuildEngine : DefaultTask() {
             abis.get().sorted().forEach { args("--target", it) }
             args("build", "--release", "--locked", "--package", "clicada-engine-android")
         }
+        for (abi in abis.get()) {
+            val built = libraries.dir(abi).get().asFile.listFiles { file -> file.extension == "so" }.orEmpty()
+            if (built.isEmpty()) throw GradleException("Nothing was built for $abi.")
+            built.forEach(::requireLargePages)
+        }
+    }
+
+    /** Fails unless a phone with pages of 16 KB, as Android 15 allows, can load this 64-bit ELF [library]. */
+    private fun requireLargePages(library: File) {
+        val elf = ByteBuffer.wrap(library.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+        // The magic number, then 2 for 64 bits and 1 for little-endian.
+        if (elf.limit() < 64 || elf.getInt(0) != 0x464C457F || elf.getShort(4) != 0x0102.toShort()) {
+            throw GradleException("$library isn't a 64-bit little-endian ELF file.")
+        }
+        val table = elf.getLong(0x20) // e_phoff
+        val entrySize = elf.getShort(0x36).toInt() and 0xFFFF // e_phentsize
+        val count = elf.getShort(0x38).toInt() and 0xFFFF // e_phnum
+        if (entrySize != 56 || table < 64L || table > elf.limit().toLong() - count.toLong() * entrySize) {
+            throw GradleException("$library has a damaged program header table.")
+        }
+        val segments = List(count) { table.toInt() + it * entrySize }
+            .filter { elf.getInt(it) == 1 } // p_type is PT_LOAD
+        if (segments.isEmpty()) throw GradleException("$library has nothing to load.")
+        for (segment in segments) {
+            val offset = elf.getLong(segment + 0x08) // p_offset
+            val address = elf.getLong(segment + 0x10) // p_vaddr
+            val alignment = elf.getLong(segment + 0x30) // p_align
+            if (alignment.toULong() < LARGE_PAGE.toULong() ||
+                (offset and (LARGE_PAGE - 1)) != (address and (LARGE_PAGE - 1))
+            ) {
+                val (start, target, step) = listOf(offset, address, alignment)
+                    .map { it.toULong().toString(16) }
+                throw GradleException(
+                    "$library can't be loaded with 16 KB pages: the segment at offset 0x$start has " +
+                        "address 0x$target and alignment 0x$step.",
+                )
+            }
+        }
     }
 
     /** Compiles a compute shader of the grain to SPIR-V, which the engine then includes. */
@@ -75,6 +133,10 @@ abstract class BuildEngine : DefaultTask() {
             commandLine(compiler.path, "--target-env=vulkan1.1", "-O", "-Werror", *options)
             args(shader.path, "-o", temporaryDir.resolve("$name.spv").path)
         }
+    }
+
+    private companion object {
+        const val LARGE_PAGE = 0x4000L
     }
 }
 

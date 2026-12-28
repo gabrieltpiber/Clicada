@@ -27,7 +27,7 @@ pub const DAYLIGHT_5000: (f64, [f64; 2]) = (5000.0, [0.3451, 0.3516]);
 pub const LED_4000: (f64, [f64; 2]) = (4000.0, [0.3805, 0.3768]);
 
 /// Every look in the order of [`Look::ALL`], and the light it is made for.
-pub const LOOKS: [(Look, (f64, [f64; 2])); 14] = [
+pub const LOOKS: [(Look, (f64, [f64; 2])); 18] = [
     (Look::Tungsten, TUNGSTEN_LIGHT),
     (Look::Midnight, TUNGSTEN_LIGHT),
     (Look::Silver, TUNGSTEN_LIGHT),
@@ -42,6 +42,10 @@ pub const LOOKS: [(Look, (f64, [f64; 2])); 14] = [
     (Look::Super16, DAYLIGHT_5000),
     (Look::BlackSun, DAYLIGHT_5500),
     (Look::Ortho, DAYLIGHT_5500),
+    (Look::Overcast, DAYLIGHT_5500),
+    (Look::Afternoon, DAYLIGHT_5500),
+    (Look::Matinee, DAYLIGHT_5500),
+    (Look::TwoStrip, DAYLIGHT_5500),
 ];
 
 /// The balance, glow and lift of a look as it is.
@@ -700,13 +704,14 @@ fn prints_a_noisy_blown_sky_evenly() {
 }
 
 /// A gain map can multiply noise below black by anything, even at a few samples. In a dark spot no
-/// brighter light covers up what interpolation makes of them.
+/// brighter light covers up what interpolation makes of them. Only halation carries what they lack any
+/// further, and next to nothing of it.
 #[test]
 fn keeps_absurdly_dark_samples_to_themselves() {
     let away = |x: usize, y: usize| x.abs_diff(120).max(y.abs_diff(80));
     let print = Print::new(&N500T).unwrap();
     let mut average = Average::new(&N500T).unwrap();
-    let mut picture = |gain: f32| {
+    let mut picture = |gain: f32, glow: f32| {
         let mut dng = negative((240, 160), TUNGSTEN_LIGHT);
         dng.mosaic.insert(tag::BLACK_LEVEL, shorts(&[1000]));
         let list = opcode_list(&[gain_map([80, 120, 82, 122], 1, [2, 2], &[gain; 4])]);
@@ -714,14 +719,22 @@ fn keeps_absurdly_dark_samples_to_themselves() {
         let light = grey(TUNGSTEN_LIGHT, move |x, y| if away(x, y) < 4 { 0.03 } else { 0.7 });
         let damaged = |x, y| (120..122).contains(&x) && (80..82).contains(&y);
         let file = dng.encode(|x, y| if damaged(x, y) { 0 } else { light(x, y) });
-        let mut film = Film::open(&file[..], 0.0).unwrap();
+        let mut film = Film::open_adjusted(&file[..], 0.0, Look::Tungsten, 0, glow, 0.0).unwrap();
         let cut = whole(&film);
         scan(&mut film, &cut, &mut average, &print).unwrap().0
     };
-    let (real, absurd) = (picture(1.0), picture(f32::MAX));
-    for (at, (real, absurd)) in real.pixels.iter().zip(&absurd.pixels).enumerate() {
-        let away = away(at % 240, at / 240);
-        assert!(away < 4 || real == absurd, "{real:?} became {absurd:?}, {away} pixels away");
+    // Interpolation and scatter stay within three pixels of the damage. At 150 um a pixel, halation
+    // carries that four pixels further.
+    const NEAR: usize = 4;
+    const GLOWING: usize = NEAR + 4;
+    for (glow, reach) in [(0.0, NEAR), (1.0, GLOWING)] {
+        let (real, absurd) = (picture(1.0, glow), picture(f32::MAX, glow));
+        for (at, (real, absurd)) in real.pixels.iter().zip(&absurd.pixels).enumerate() {
+            let away = away(at % 240, at / 240);
+            let most = u8::from(away < reach);
+            let same = real.iter().zip(absurd).all(|(real, absurd)| real.abs_diff(*absurd) <= most);
+            assert!(away < NEAR || same, "{real:?} became {absurd:?}, {away} pixels away");
+        }
     }
 }
 

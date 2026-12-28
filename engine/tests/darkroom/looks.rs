@@ -151,7 +151,7 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
         // The black of the papers: a dark indigo in Night City, and a pale grey in Instant.
         let limits = match look {
             Look::NightCity => [18, 23, 40],
-            Look::Daylight => [23, 23, 26],
+            Look::Daylight => [13, 13, 15],
             Look::Tungsten | Look::Midnight | Look::Silver | Look::Ortho => [20; 3],
             Look::Ochre => [22, 22, 18],
             Look::ThreeStrip | Look::BleachBypass | Look::BlackSun => [10; 3],
@@ -159,6 +159,9 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
             Look::Lagoon => [14, 30, 32],
             Look::Instant => [42, 45, 47],
             Look::Super16 => [22, 25, 25],
+            Look::Overcast | Look::TwoStrip => [10; 3],
+            Look::Afternoon => [9; 3],
+            Look::Matinee => [20, 29, 21],
         };
         let dark = night.iter().zip(limits).all(|(&code, limit)| code < limit);
         assert!(dark, "{night:?} in {look:?}");
@@ -171,8 +174,10 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
             Look::Ortho => is_grey(ring) && ring[0] > night[0] + 6,
             // Amber: far more green than in the red ring of Tungsten.
             Look::NightCity => red > green + 40 && green > i32::from(night[1]) + 25 && green > blue,
-            // Hardly any, so that it does not show by day.
-            Look::Daylight => (5..30).contains(&(red - i32::from(night[0]))) && red > green,
+            // Warm, and weaker than at night.
+            Look::Daylight => {
+                (20..40).contains(&(red - i32::from(night[0]))) && red > green && green > blue
+            }
             // White, and stronger than in Silver.
             Look::BlackSun => is_grey(ring) && ring[0] > night[0] + 20,
             // The most in red and the least in blue, on top of whatever tint the dark has.
@@ -182,7 +187,11 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
             | Look::BleachBypass
             | Look::Lagoon
             | Look::Instant
-            | Look::Super16 => {
+            | Look::Super16
+            | Look::Overcast
+            | Look::Afternoon
+            | Look::Matinee
+            | Look::TwoStrip => {
                 let [red, green, blue] =
                     [0, 1, 2].map(|channel| i32::from(ring[channel]) - i32::from(night[channel]));
                 red > green && green >= blue && red > 5
@@ -301,8 +310,9 @@ fn keeps_shadows_and_highlights_apart_in_the_new_looks() {
         assert!(blown[..3].iter().all(|code| (195..250).contains(code)), "{blown:?} in {look:?}");
         assert!(blown[0] >= blown[2], "{blown:?} in {look:?}");
         if matches!(look, Look::NightCity | Look::Daylight) {
-            // The toe is lifted, but not to a fog.
-            assert!((16..=24).contains(&green) && blue < 45, "{:?} in {look:?}", row[0]);
+            // The toe of the night is lifted, but not to a fog. That of the day is clean.
+            let toe = if look == Look::Daylight { 8..=13 } else { 16..=24 };
+            assert!(toe.contains(&green) && blue < 45, "{:?} in {look:?}", row[0]);
             // Highlights end close to neutral.
             assert!(blown[0] - blown[2] < 25, "{blown:?} in {look:?}");
         }
@@ -331,10 +341,10 @@ fn develops_daylight_in_natural_colours() {
     let skin = day([0.39, 0.36], 0.3);
     assert!(falls(skin, [20, 10]) && skin[0] < 200, "skin is {skin:?}");
 
-    // Shadows are more open than on the night film, and as neutral as they can be.
+    // Shadows are a little more open than on the night film, in spite of the deeper black, and as neutral as they can be.
     let shade = day(DAYLIGHT_5500.1, 0.18 / 8.0);
     let night = develop(DAYLIGHT_5500.1, 0.18 / 8.0, Look::Tungsten);
-    assert!(shade[1] > night[1] + 4, "shade is {shade:?} and was {night:?}");
+    assert!(shade[1] > night[1] + 2, "shade is {shade:?} and was {night:?}");
     assert!(shade.iter().max().unwrap() - shade.iter().min().unwrap() < 10, "{shade:?}");
 }
 
