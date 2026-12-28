@@ -58,6 +58,17 @@ class RegionRenderTest {
         assertFalse("There is no grain", grainy.sameAs(smooth))
     }
 
+    /** Regions are what the microscope shows, so they have to be balanced like the whole photo. */
+    @Test fun balancesRegionsAsShotLikeTheWholeScan() {
+        val asShot = ADJUSTED.copy(kelvin = Adjustments.AS_SHOT_BALANCE)
+        for (orientation in listOf(1, 6)) {
+            val smooth = write(chart(orientation, ChartDng.GREENISH))
+            val grainy = write(sliver(orientation, ChartDng.GREENISH))
+            assertRegionsMatch("As shot in orientation $orientation", smooth, Look.Daylight, grain = false, asShot)
+            assertRegionsMatch("Grain as shot in orientation $orientation", grainy, Look.Daylight, grain = true, asShot)
+        }
+    }
+
     /** The neutral scan ignores both, whether it is whole or not. */
     @Test fun leavesGrainAndAdjustmentsOutOfANeutralRegion() {
         val file = write(chart(orientation = 6))
@@ -168,8 +179,14 @@ class RegionRenderTest {
     }
 
     /** Compares regions in the corners, the middle, and across the seams between bands and blocks of 64. */
-    private fun assertRegionsMatch(what: String, file: File, look: Look, grain: Boolean) {
-        val whole = NeutralRenderer.render(file, look, grain, ADJUSTED)
+    private fun assertRegionsMatch(
+        what: String,
+        file: File,
+        look: Look,
+        grain: Boolean,
+        adjustments: Adjustments = ADJUSTED,
+    ) {
+        val whole = NeutralRenderer.render(file, look, grain, adjustments)
         val width = minOf(whole.width, 37)
         val height = minOf(whole.height, 29)
         val right = whole.width - width
@@ -187,19 +204,21 @@ class RegionRenderTest {
             Region(whole.width / 2, 0, 1, whole.height),
         )
         for (region in regions) {
-            val part = NeutralRenderer.renderRegion(file, look, grain, ADJUSTED, region)
+            val part = NeutralRenderer.renderRegion(file, look, grain, adjustments, region)
             assertEquals(what, region.width to region.height, part.width to part.height)
             assertArrayEquals("$what, $region", whole.pixels(region), part.pixels())
         }
     }
 
     /** 240 x 144 as stored, which takes three bands. */
-    private fun chart(orientation: Int) = ChartDng.encode(orientation, across = 3, down = 3)
+    private fun chart(orientation: Int, neutral: DoubleArray = ChartDng.DAYLIGHT) =
+        ChartDng.encode(orientation, across = 3, down = 3, neutral = neutral)
 
     /** As long as a whole frame, or each pixel would hold more crystals, but narrow to be quick. */
-    private fun sliver(orientation: Int) = ChartDng.encode(orientation, across = 51) {
-        put(Tag.DEFAULT_CROP_SIZE, longs(ChartDng.CROP_WIDTH * 51, SLIVER))
-    }
+    private fun sliver(orientation: Int, neutral: DoubleArray = ChartDng.DAYLIGHT) =
+        ChartDng.encode(orientation, across = 51, neutral = neutral) {
+            put(Tag.DEFAULT_CROP_SIZE, longs(ChartDng.CROP_WIDTH * 51, SLIVER))
+        }
 
     private fun write(dng: ByteArray): File = folder.newFile().apply { writeBytes(dng) }
 

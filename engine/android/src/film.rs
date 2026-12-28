@@ -22,7 +22,8 @@ pub const MAX_THREADS: usize = 8;
 pub struct Recipe {
     look: Look,
     stops: f32,
-    /// The balance of the film, or 0 for that of the look.
+    /// The balance of the film, 0 for that of the look, or
+    /// [`AS_SHOT`](clicada_engine::film::AS_SHOT) for that of the camera.
     kelvin: u32,
     glow: f32,
     lift: f32,

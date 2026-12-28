@@ -33,6 +33,28 @@ class ParameterTest {
         assertEquals(5000f, Parameter.Balance.of(back, Look.Lagoon))
     }
 
+    @Test fun asShotIsNeverShownOrPlacedAsATemperature() {
+        val asShot = Adjustments(kelvin = Adjustments.AS_SHOT_BALANCE)
+        for (look in films) {
+            assertEquals("As shot", Parameter.Balance.reading(asShot, look))
+            assertEquals("${look.kelvin} K", Parameter.Balance.reading(untouched, look))
+            assertEquals(Parameter.Balance.of(untouched, look), Parameter.Balance.of(asShot, look))
+        }
+    }
+
+    @Test fun asShotStaysUntilTheBalanceItselfChanges() {
+        val asShot = Adjustments(kelvin = Adjustments.AS_SHOT_BALANCE)
+        for (look in films) {
+            for (other in Parameter.entries - Parameter.Balance) {
+                val moved = other.set(asShot, other.range.endInclusive, look)
+                assertEquals("$look, $other", asShot.kelvin, moved.kelvin)
+                assertEquals("$look, $other", asShot, other.reset(moved))
+            }
+            assertEquals(Adjustments(kelvin = 2000), Parameter.Balance.set(asShot, 2000f, look))
+            assertEquals(untouched, Parameter.Balance.reset(asShot))
+        }
+    }
+
     /** Even if it is the balance that another film has of its own. */
     @Test fun keepsTheBalanceThatWasPickedOnEveryFilm() {
         val picked = Parameter.Balance.set(untouched, 4000f, Look.Tungsten)
