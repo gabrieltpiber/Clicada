@@ -1,7 +1,7 @@
 //! The looks a photo can be developed in.
 //!
 //! All of them share one stock and its scan. A look only sets numbers that every stage works with
-//! anyway, so no stage has to ask which look it is developing. They are CamApp's own proposals. Some
+//! anyway, so no stage has to ask which look it is developing. They are Clicada's own proposals. Some
 //! are named after a process or a format, whose workings they borrow, but none is modelled on a film
 //! that is sold or has been compared with one.
 

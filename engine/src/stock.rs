@@ -74,7 +74,7 @@ impl CrystalClass {
     }
 }
 
-/// CamApp's tungsten night stock. The design's working name.
+/// Clicada's tungsten night stock. The design's working name.
 ///
 /// The green cloud densities and radii are the design's. The rest is the fit in
 /// `tests/stock/fit.rs` to Kodak's published 5219 curves, rounded to four figures. It shows the

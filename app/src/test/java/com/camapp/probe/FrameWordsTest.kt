@@ -55,7 +55,7 @@ class FrameWordsTest {
         val held = fine.copy(heat = Heat.DevelopmentHeld)
         for (stage in listOf(Stage.Waiting, Stage.Developing)) {
             val roll = listOf(frame(Stage.Ready), frame(stage))
-            assertEquals("Keep CamApp open to develop. Leaving pauses the queue.", queueNotice(roll, false, fine, null))
+            assertEquals("Keep Clicada open to develop. Leaving pauses the queue.", queueNotice(roll, false, fine, null))
             assertEquals("Development paused while your phone cools.", queueNotice(roll, false, held, null))
             // Resuming is up to the user, so that comes first even while the phone is hot.
             for (phone in listOf(fine, held)) {

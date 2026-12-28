@@ -227,7 +227,7 @@ internal class DarkroomModel(
         perform(
             origin = null,
             Task.Delete,
-            failure = { "Photo ${frameLabel(number)} couldn't be deleted completely. CamApp will try again." },
+            failure = { "Photo ${frameLabel(number)} couldn't be deleted completely. Clicada will try again." },
         ) {
             try {
                 rendering?.cancelAndJoin() // It may still be reading the original.
@@ -501,7 +501,7 @@ internal class DarkroomModel(
                 val failure = if (desk.setRecipe(negative.file, persisted)) {
                     null
                 } else {
-                    Notice("CamApp couldn't remember the look of this photo. Check free storage.", failed = true)
+                    Notice("Clicada couldn't remember the look of this photo. Check free storage.", failed = true)
                 }
                 // By now another photo may be open, or a newer recipe on its way to the queue.
                 if (frame?.negative == negative && remembered == persisted) unremembered = failure

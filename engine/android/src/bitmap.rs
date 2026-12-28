@@ -3,7 +3,7 @@
 use std::ffi::{c_int, c_void};
 use std::{ptr, slice};
 
-use camapp_engine::neutral::Band;
+use clicada_engine::neutral::Band;
 use jni_sys::{JNIEnv, jobject};
 
 use crate::java::{Failure, Java};

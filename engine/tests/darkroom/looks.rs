@@ -2,11 +2,11 @@
 
 use std::array;
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Average, Cut, Film, Look, Print};
-use camapp_engine::grain::Developer;
-use camapp_engine::neutral::Pixel;
-use camapp_engine::stock::N500T;
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Average, Cut, Film, Look, Print};
+use clicada_engine::grain::Developer;
+use clicada_engine::neutral::Pixel;
+use clicada_engine::stock::N500T;
 
 use crate::Scan;
 use crate::film::*;
