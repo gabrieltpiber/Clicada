@@ -8,8 +8,8 @@
 //!    The [`lens`] of a [`Kit`] has taken some of it away by then, and strays more in the next stage.
 //! 4. [`spread`] carries light from place to place: lamps, scatter, halation and mist. (7)
 //! 5. [`latent`] writes the result down in codes. (8)
-//! 6. A [`Develop`]er turns the codes into dye: the [grain](crate::grain) kernel, or [`Average`]
-//!    to do without grain. (9)
+//! 6. A [`Develop`]er turns the codes into dye: the [grain](crate::grain) kernel, the one for
+//!    soft [clouds](crate::grain::clouds), or [`Average`] to do without grain. (9)
 //! 7. [`Print`] scans the dye. (10)
 //!
 //! A look balances and filters the light in [`exposure`], says how light glows in [`spread`] and how
@@ -37,6 +37,8 @@ use std::ops::RangeInclusive;
 use std::result;
 
 pub use average::Average;
+#[cfg(test)]
+pub(crate) use average::transmittance;
 pub use lamps::LampRecord;
 pub use latent::Latent;
 pub use look::Look;
@@ -46,6 +48,7 @@ use crate::dng::{Area, Dng, Source};
 use crate::error::{Error, Result, ensure, zeroed};
 pub use crate::grain::CLEAR;
 use crate::grain::Grain;
+use crate::grain::clouds::Clouds;
 use crate::kit::Kit;
 use crate::stock::Stock;
 use crate::upright::Upright;
@@ -295,6 +298,14 @@ impl<S: Source> Film<S> {
         let Area { width, height, .. } = self.dng.crop;
         // The reader refuses frames too large for this.
         Grain::new(&stock.coarser(self.coarseness), seed, width as u32, height as u32)
+    }
+
+    /// The soft grain of this photo on `stock`, as coarse as its [crystals](Self::grain) would be. The same
+    /// look, kit and seed always give the same one. Refuses the same photos.
+    pub fn clouds(&self, stock: &Stock, seed: u64) -> Result<Clouds> {
+        self.check_grain()?;
+        let Area { width, height, .. } = self.dng.crop;
+        Clouds::new(stock, self.coarseness, seed, width as u32, height as u32)
     }
 
     /// Refuses photos too tiny for [`grain`](Self::grain), before anyone goes looking for a seed.

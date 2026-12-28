@@ -10,6 +10,7 @@ import androidx.lifecycle.SavedStateHandle
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.render.ChartDng
+import com.camapp.probe.render.GrainTexture
 import com.camapp.probe.render.Look
 import com.camapp.probe.resources.COOLING_MS
 import com.camapp.probe.resources.Heat
@@ -220,6 +221,69 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
             assertEquals(grainy, onMain { model.frame?.recipe })
         }
         assertEquals(2, renders.get())
+    }
+
+    /** The queue keeps scans by their recipe, so it mustn't take one texture for the other. */
+    @Test fun softGrainIsKeptAndComesBackUntilItIsTurnedOff() {
+        val entry = developed()
+        developGrain(entry)
+        awaitKept(grainy)
+        onMain { model.setGrainTexture(GrainTexture.Clouds) }
+        val clouds = awaitScan(soft)
+        val kept = awaitKept(soft)
+        assertEquals(Recipe().format() to Stage.Ready, kept.run { recipe to stage })
+        assertArrayEquals(clouds.jpeg, kept.scan!!.jpeg.readBytes())
+        assertEquals("Crystals were taken for clouds", 3, renders.get())
+
+        for (restart in listOf(false, true)) {
+            if (restart) {
+                closeDarkrooms()
+                startQueue()
+                model = darkroom()
+                show()
+                awaitStage(1, Stage.Ready)
+            } else {
+                onMain { model.closeFrame() }
+            }
+            SystemClock.sleep(300) // Long enough for the queue to start, if it was going to.
+            onMain { model.open(entry) }
+            assertArrayEquals(clouds.jpeg, awaitScan(soft).jpeg)
+        }
+        assertEquals(3, renders.get())
+
+        onMain { model.setGrain(false) }
+        awaitScan(Recipe())
+        awaitKept(Recipe())
+        await { (!kept.scan!!.jpeg.exists()).takeIf { it } }
+        onMain {
+            model.closeFrame()
+            model.open(entry)
+        }
+        awaitScan(Recipe())
+        assertEquals(4, renders.get())
+    }
+
+    /** No smooth render ever ends here until the app has restarted. */
+    @Test fun turningSoftGrainOffCountsBeforeThePhotoIsSmooth() {
+        val entry = developed()
+        developGrain(entry)
+        onMain { model.setGrainTexture(GrainTexture.Clouds) }
+        awaitScan(soft)
+        awaitKept(soft)
+        stuck = entry.original
+        onMain {
+            model.setGrain(false)
+            model.closeFrame()
+            model.open(entry)
+        }
+        assertEquals(Recipe(), await { model.frame?.recipe })
+        closeDarkrooms()
+        startQueue()
+        model = darkroom()
+        onMain { model.open(entry) }
+        assertEquals(Recipe(), await { model.frame?.recipe })
+        stuck = null
+        awaitScan(Recipe())
     }
 
     @Test fun aPhotoWhoseGrainWasTurnedOffOpensSmooth() {
@@ -600,6 +664,7 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
     }
 
     private val grainy = Recipe(grain = true)
+    private val soft = grainy.copy(texture = GrainTexture.Clouds)
 
     /** From now on, the queue can't take a scan with grain, but anything else. */
     private fun breakGrain() = database.openHelper.writableDatabase.execSQL(

@@ -105,7 +105,9 @@ class KitRenderTest {
             fun render(region: Region, grain: Boolean, gpu: Boolean): Bitmap {
                 var onGpu: Boolean? = null
                 val part = NeutralRenderer.renderRegion(
-                    file, Look.Daylight, grain, region = region, gpu = gpu, kit = kit, onDeveloped = { onGpu = it },
+                    file, Look.Daylight, grain, region = region,
+                    backend = if (gpu) null else GrainBackend.Processor, kit = kit,
+                    onDeveloped = { onGpu = it != GrainBackend.Processor },
                 )
                 assertEquals("$body, grain $grain, GPU $gpu", grain && gpu && usable, onGpu)
                 return part

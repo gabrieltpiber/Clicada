@@ -6,17 +6,22 @@ use clicada_engine::Error;
 use clicada_engine::dng::Area;
 use clicada_engine::film::{Average, Cut, Develop, Film, Look, Print};
 use clicada_engine::grain::Developer;
+use clicada_engine::grain::clouds::CloudDeveloper;
 use clicada_engine::kit::{Body, Kit, Optic};
 use clicada_engine::stock::N500T;
 use jni_sys::{jfloat, jint};
 
 use crate::bitmap::Bitmap;
-use crate::gpu::{self, GpuDeveloper};
+use crate::gpu::{self, Api, GpuDeveloper};
 use crate::java::{Failure, Progress, Runnable};
 
 /// Rows held at a time, unless the GPU develops them. The processor develops grain in squares of this
 /// size, and smaller bands would cut them up.
 const BAND_ROWS: usize = 64;
+
+/// Rows held at a time while clouds develop, on anything. The scanner looks a few rows past each band, which
+/// would be a large part of a smaller one.
+const CLOUD_ROWS: usize = 128;
 
 /// The most threads that can be asked for. EngineContractTest.kt compares it with NeutralRenderer.kt.
 pub const MAX_THREADS: usize = 8;
@@ -26,9 +31,52 @@ pub const MAX_THREADS: usize = 8;
 pub struct Means {
     /// From [`threads`].
     pub threads: usize,
-    /// Whether crystals develop on the GPU if it is up to that. If it fails, the processor starts over,
-    /// and so does the progress.
-    pub gpu: bool,
+    /// What grain develops on, if that is up to it. If it can't or fails, the processor starts over, and so
+    /// does the progress.
+    pub backend: Backend,
+    /// Fail instead, for whoever has to know what this backend does.
+    pub strict: bool,
+}
+
+/// What grain can develop on. GrainBackend.kt has them in the same order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Processor,
+    Gpu(Api),
+}
+
+impl Backend {
+    const ALL: [Self; 3] = [Self::Processor, Self::Gpu(Api::Vulkan), Self::Gpu(Api::Gles)];
+
+    pub fn new(id: jint) -> Result<Self, Failure> {
+        let backend = usize::try_from(id).ok().and_then(|id| Self::ALL.get(id));
+        backend.copied().ok_or(Failure::Misused(c"The engine doesn't know this backend."))
+    }
+
+    pub fn id(self) -> jint {
+        match self {
+            Self::Processor => 0,
+            Self::Gpu(Api::Vulkan) => 1,
+            Self::Gpu(Api::Gles) => 2,
+        }
+    }
+}
+
+/// The grain of a film, with the seed that places it.
+#[derive(Clone, Copy)]
+pub enum Texture {
+    Crystals(u64),
+    Clouds(u64),
+}
+
+/// The texture with this number of GrainTexture.kt, counted from 1. Film without grain has 0.
+pub fn texture(id: jint, seed: u64) -> Result<Option<Texture>, Failure> {
+    match id {
+        0 => Ok(None),
+        1 => Ok(Some(Texture::Crystals(seed))),
+        2 => Ok(Some(Texture::Clouds(seed))),
+        _ => Err(Failure::Misused(c"The engine doesn't know this grain.")),
+    }
 }
 
 /// How a photo is to be developed on film.
@@ -109,55 +157,88 @@ pub fn size(film: &Film<&File>) -> (usize, usize) {
     film.size(film.frame())
 }
 
-/// Develops a `region` of the upright scan into `bitmap`, which has its size. With a seed for its
-/// crystals the film has real grain. Without one, every pixel gets the average of the crystals it
-/// could have had.
+/// Develops a `region` of the upright scan into `bitmap`, which has its size. Without a `texture`, every pixel
+/// gets the average of the crystals it could have had.
 ///
-/// Returns whether the crystals came from the GPU.
+/// Returns what the grain developed on, which is the processor if there is none.
 pub fn develop(
     film: &mut Film<&File>,
     region: Area,
-    seed: Option<u64>,
+    texture: Option<Texture>,
     means: Means,
     check_active: &Runnable,
     progress: &Progress,
     bitmap: &mut Bitmap,
-) -> Result<bool, Failure> {
-    let Means { threads, gpu } = means;
-    let cut = Cut { area: film.sensor_area(region)?, band_rows: BAND_ROWS, threads };
-    match seed {
-        Some(seed) => {
-            let grain = film.grain(&N500T, seed)?;
-            if gpu && let Some(mut developer) = GpuDeveloper::new(&grain, cut.area.width) {
-                let cut = Cut { band_rows: gpu::BAND_ROWS, ..cut };
-                match develop_with(film, &cut, &mut developer, check_active, progress, bitmap) {
-                    // Every band is placed again below.
-                    Err(Failure::Engine(Error::Accelerator(_))) => {}
-                    developed => return developed.map(|()| true),
-                }
+) -> Result<Backend, Failure> {
+    let Means { threads, backend, strict } = means;
+    let area = film.sensor_area(region)?;
+    let cut = |band_rows| Cut { area, band_rows, threads };
+    let mut job = Job { film, check_active, progress, bitmap };
+    match texture {
+        Some(Texture::Crystals(seed)) => {
+            let grain = job.film.grain(&N500T, seed)?;
+            let developer = match backend {
+                Backend::Gpu(Api::Vulkan) => GpuDeveloper::crystals(&grain, area.width),
+                _ => None,
+            };
+            if job.develop_on(backend, developer, &cut(gpu::BAND_ROWS), strict)? {
+                return Ok(backend);
             }
-            let mut developer = Developer::new(&grain, threads)?;
-            develop_with(film, &cut, &mut developer, check_active, progress, bitmap)?;
+            job.develop(&cut(BAND_ROWS), &mut Developer::new(&grain, threads)?)?;
         }
-        None => {
-            let mut average = Average::new(&N500T)?;
-            develop_with(film, &cut, &mut average, check_active, progress, bitmap)?;
+        Some(Texture::Clouds(seed)) => {
+            let clouds = job.film.clouds(&N500T, seed)?;
+            let rows = area.height.min(CLOUD_ROWS);
+            let developer = match backend {
+                Backend::Gpu(api) => GpuDeveloper::clouds(api, &clouds, area.width, rows),
+                Backend::Processor => None,
+            };
+            let cut = cut(CLOUD_ROWS);
+            if job.develop_on(backend, developer, &cut, strict)? {
+                return Ok(backend);
+            }
+            let (width, height) = (area.width as u32, rows as u32);
+            job.develop(&cut, &mut CloudDeveloper::new(&clouds, width, height, threads)?)?;
         }
+        None => job.develop(&cut(BAND_ROWS), &mut Average::new(&N500T)?)?,
     }
-    Ok(false)
+    Ok(Backend::Processor)
 }
 
-fn develop_with(
-    film: &mut Film<&File>,
-    cut: &Cut,
-    developer: &mut impl Develop,
-    check_active: &Runnable,
-    progress: &Progress,
-    bitmap: &mut Bitmap,
-) -> Result<(), Failure> {
-    let print = Print::new(&N500T)?;
-    // Both run on this thread, the only one that may call Java.
-    let place = bitmap.place_each(cut.bands(), progress);
-    film.develop(cut, developer, &print, || check_active.run(), place)?;
-    Ok(())
+/// A scan to develop, on one thing or another.
+struct Job<'a, 'f, 'b, 'j> {
+    film: &'a mut Film<&'f File>,
+    check_active: &'a Runnable<'j>,
+    progress: &'a Progress<'j>,
+    bitmap: &'a mut Bitmap<'b>,
+}
+
+impl Job<'_, '_, '_, '_> {
+    /// Returns whether the scan is done. If not, the processor can still do it, and places every band again. That
+    /// is a failure if this is `strict` and `backend` isn't the processor.
+    fn develop_on(
+        &mut self,
+        backend: Backend,
+        developer: Option<GpuDeveloper>,
+        cut: &Cut,
+        strict: bool,
+    ) -> Result<bool, Failure> {
+        let developed = match developer {
+            _ if backend == Backend::Processor => return Ok(false),
+            Some(mut developer) => self.develop(cut, &mut developer),
+            None => Err(Error::Accelerator("it is busy or of no use for this grain".into()).into()),
+        };
+        match developed {
+            Err(Failure::Engine(Error::Accelerator(_))) if !strict => Ok(false),
+            developed => developed.map(|()| true),
+        }
+    }
+
+    fn develop(&mut self, cut: &Cut, developer: &mut impl Develop) -> Result<(), Failure> {
+        let print = Print::new(&N500T)?;
+        // Both run on this thread, the only one that may call Java.
+        let place = self.bitmap.place_each(cut.bands(), self.progress);
+        self.film.develop(cut, developer, &print, || self.check_active.run(), place)?;
+        Ok(())
+    }
 }

@@ -65,7 +65,7 @@ impl Java {
             Failure::Engine(Error::Io(error)) => {
                 self.throw(c"java/io/IOException", &owned(error.to_string()));
             }
-            // The processor takes over before this gets here.
+            // The processor takes over before this gets here, unless somebody asked for that very backend.
             Failure::Engine(Error::Accelerator(reason)) => {
                 self.throw(c"java/lang/IllegalStateException", &owned(reason));
             }

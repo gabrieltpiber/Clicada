@@ -318,8 +318,8 @@ internal fun ExposureWheel(
                     }
                 }
             }
-            .drawBehind { drawWheel(rolled.dp.toPx()) }
-            .alpha(if (enabled) 1f else .45f)
+            // The pointer starts 12 dp above, and its smooth edge a little higher.
+            .drawPart(enabled, spread = 14.dp) { drawWheel(rolled.dp.toPx()) }
             .padding(horizontal = 11.dp),
     ) {
         Text("−", Modifier.align(Alignment.CenterStart), Color.White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)

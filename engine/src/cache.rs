@@ -10,10 +10,11 @@ type Entry<K, V> = Option<(K, Arc<V>)>;
 /// The latest `N` values asked for, by what they were made from. Older ones go as soon as nobody
 /// uses them any more.
 ///
-/// It is meant for a `static`, so whatever it holds stays for as long as the app runs.
+/// Whatever it still holds goes with it. In a `static`, that stays for as long as the app runs.
 pub struct Cache<K, V, const N: usize>(Mutex<[Entry<K, V>; N]>);
 
 impl<K: PartialEq, V, const N: usize> Cache<K, V, N> {
+    #[expect(clippy::new_without_default, reason = "a static can't have a default")]
     pub const fn new() -> Self {
         Self(Mutex::new([const { None }; N]))
     }
