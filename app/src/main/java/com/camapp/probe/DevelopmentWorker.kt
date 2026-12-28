@@ -30,7 +30,7 @@ internal enum class QueueProblem(val text: String) {
     Memory("There isn't enough free memory. Close other apps and try again."),
 
     /** The worker also tries again by itself. */
-    Storage("Clicada couldn't read or update its photos. Check free storage and try again."),
+    Storage("clicada couldn't read or update its photos. Check free storage and try again."),
 }
 
 /** What keeps the worker from developing. The queue itself looks after the user's pause. */
