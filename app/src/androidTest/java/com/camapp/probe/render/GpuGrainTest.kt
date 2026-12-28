@@ -139,7 +139,8 @@ class GpuGrainTest {
         for (look in listOf(Look.Neutral, Look.Super16)) {
             var onGpu: Boolean? = null
             NeutralRenderer.renderRegion(
-                file, look, grain = false, region = Region(1000, 100, 70, 40), onDeveloped = { onGpu = it },
+                file, look, grain = false, region = Region(1000, 100, 70, 40),
+                onDeveloped = { onGpu = it != GrainBackend.Processor },
             )
             assertEquals("$look", false, onGpu)
         }
@@ -173,7 +174,8 @@ class GpuGrainTest {
         var onGpu: Boolean? = null
         val bitmap = NeutralRenderer.renderRegion(
             file, look, grain = true, adjustments, region,
-            gpu = gpu, onProgress = onProgress, onDeveloped = { onGpu = it },
+            backend = if (gpu) null else GrainBackend.Processor, onProgress = onProgress,
+            onDeveloped = { onGpu = it != GrainBackend.Processor },
         )
         return Developed(bitmap, checkNotNull(onGpu))
     }

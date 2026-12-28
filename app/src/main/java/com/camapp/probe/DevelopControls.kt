@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.camapp.probe.render.GrainTexture
 import kotlinx.coroutines.delay
 
 /** The space between the controls and the edges of the screen. */
@@ -80,6 +82,7 @@ internal fun DevelopControls(
         if (open && recipe.film) {
             AdjustmentPanel(recipe, parameter, show, model::adjust, model::resetAdjustments)
             GrainSwitch(recipe.grain, model.frame?.growingGrain == true, model::setGrain, Modifier.fillMaxWidth())
+            if (recipe.grain) TextureChoice(recipe.texture, model::setGrainTexture)
         }
     }
 }
@@ -306,7 +309,7 @@ private fun GrainSwitch(grain: Boolean, running: Boolean, setGrain: (Boolean) ->
         Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text("Crystal grain", style = MaterialTheme.typography.titleSmall)
+            Text("Film grain", style = MaterialTheme.typography.titleSmall)
             Text(
                 if (running) "Turn it off to stop" else "Can take minutes",
                 color = colors.onSurfaceVariant,
@@ -318,5 +321,23 @@ private fun GrainSwitch(grain: Boolean, running: Boolean, setGrain: (Boolean) ->
             onCheckedChange = null,
             colors = SwitchDefaults.colors(uncheckedTrackColor = colors.surfaceContainerHigh),
         )
+    }
+}
+
+/** How the grain is made. */
+@Composable
+private fun TextureChoice(texture: GrainTexture, choose: (GrainTexture) -> Unit) {
+    Row(Modifier.fillMaxWidth().selectableGroup(), Arrangement.spacedBy(8.dp)) {
+        for (each in GrainTexture.entries) {
+            Option(each == texture, { choose(each) }, Modifier.weight(1f)) {
+                Text(
+                    when (each) {
+                        GrainTexture.Crystals -> "Crystals"
+                        GrainTexture.Clouds -> "Soft clouds"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
     }
 }

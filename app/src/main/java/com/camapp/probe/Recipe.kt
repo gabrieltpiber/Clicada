@@ -3,6 +3,7 @@ package com.camapp.probe
 import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.FilmBody
+import com.camapp.probe.render.GrainTexture
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.Optic
 
@@ -22,38 +23,50 @@ internal data class Recipe(
     val adjustments: Adjustments = Adjustments(),
     /** The camera that the photo is to look taken with, or null for all that the phone's own camera saw. */
     val kit: CameraKit? = null,
+    /** How its grain is made. It is always the default without any. */
+    val texture: GrainTexture = GrainTexture.Crystals,
 ) {
     val film get() = look.film
     val adjusted get() = adjustments != Adjustments()
 
     val label: String
         get() {
-            val extras = listOfNotNull("grain".takeIf { grain }, "adjustments".takeIf { adjusted })
+            val kind = if (texture == GrainTexture.Clouds) "soft grain" else "grain"
+            val extras = listOfNotNull(kind.takeIf { grain }, "adjustments".takeIf { adjusted })
             return if (extras.isEmpty()) look.label else "${look.label} with ${extras.joinToString(" and ")}"
         }
 
     /** What to fall back on if this one fails. It asks less of the photo and of the phone. */
     val simpler: Recipe?
         get() = when {
-            grain -> copy(grain = false)
+            grain -> smooth
             film -> neutral
             else -> null
         }
+
+    /** This without grain. */
+    val smooth: Recipe get() = revised(grain = false)
 
     /** The plain scan to compare this with. It has the same [kit], so that both show the same part of the photo. */
     val neutral: Recipe get() = revised(look = Look.Neutral)
 
     init {
         require(film || !grain && !adjusted) { "A neutral render has no grain and no adjustments." }
+        require(grain || texture == GrainTexture.Crystals) { "Only grain has a texture." }
     }
 
     /** This with another look, grain or adjustments, as far as the look can have them. The [kit] stays. */
-    fun revised(look: Look = this.look, grain: Boolean = this.grain, adjustments: Adjustments = this.adjustments) =
-        of(look, grain, adjustments, kit)
+    fun revised(
+        look: Look = this.look,
+        grain: Boolean = this.grain,
+        adjustments: Adjustments = this.adjustments,
+        texture: GrainTexture = this.texture,
+    ) = of(look, grain, adjustments, kit, texture)
 
     /**
      * One field per line, for [parse]. Looks go by their name, so renaming one forgets it. Without a [kit] there is
-     * nothing about it: the text is what earlier versions wrote then, and scans are found by it.
+     * nothing about it, and nothing about a texture of crystals: the text is what earlier versions wrote then, and
+     * scans are found by it.
      */
     fun format() = """
         look=${look.name}
@@ -62,12 +75,22 @@ internal data class Recipe(
         kelvin=${adjustments.kelvin}
         glow=${adjustments.glow}
         lift=${adjustments.lift}
-    """.trimIndent() + kit?.let { "\n" + it.format() }.orEmpty()
+    """.trimIndent() + kit?.let { "\n" + it.format() }.orEmpty() +
+        if (texture == GrainTexture.Crystals) "" else "\ntexture=${texture.name}"
 
     companion object {
-        /** [look] and [kit], with [grain] and [adjustments] if the look can have any. */
-        fun of(look: Look, grain: Boolean, adjustments: Adjustments = Adjustments(), kit: CameraKit? = null) =
-            if (look.film) Recipe(look, grain, adjustments, kit) else Recipe(look, kit = kit)
+        /** [look] and [kit], with [grain] and [adjustments] if the look can have any, and a [texture] if it has grain. */
+        fun of(
+            look: Look,
+            grain: Boolean,
+            adjustments: Adjustments = Adjustments(),
+            kit: CameraKit? = null,
+            texture: GrainTexture = GrainTexture.Crystals,
+        ) = when {
+            !look.film -> Recipe(look, kit = kit)
+            grain -> Recipe(look, grain = true, adjustments, kit, texture)
+            else -> Recipe(look, grain = false, adjustments, kit)
+        }
 
         /** Reads what [format] wrote, or returns null if it makes no sense. A missing field has its default. */
         fun parse(text: String): Recipe? {
@@ -84,6 +107,7 @@ internal data class Recipe(
                         lift = fields["lift"]?.toFloat() ?: untouched.lift,
                     ),
                     kitIn(fields),
+                    fields["texture"]?.let { GrainTexture.valueOf(it) } ?: GrainTexture.Crystals,
                 )
             } catch (_: IllegalArgumentException) { // An unknown name, not a number or switch, or out of range.
                 null

@@ -346,10 +346,10 @@ class LookRenderTest {
             Triple(sliver, Look.Tungsten, true),
             Triple(sliver, Look.Super16, true),
         )) {
-            val expected = NeutralRenderer.render(file, look, grain, ADJUSTED, gpu = false)
+            val expected = NeutralRenderer.render(file, look, grain, ADJUSTED, backend = GrainBackend.Processor)
             for (threads in listOf(1, 3, 5)) {
                 // The GPU would develop the crystals without them.
-                val scan = NeutralRenderer.render(file, look, grain, ADJUSTED, threads, gpu = false)
+                val scan = NeutralRenderer.render(file, look, grain, ADJUSTED, threads, backend = GrainBackend.Processor)
                 assertTrue("$look on $threads threads, grain: $grain", scan.sameAs(expected))
             }
         }
@@ -370,7 +370,7 @@ class LookRenderTest {
             assertReports("grain in orientation $orientation", bands = 3) {
                 // The GPU has smaller bands.
                 NeutralRenderer.renderRegion(
-                    file, Look.Tungsten, grain = true, region = region, gpu = false, onProgress = it,
+                    file, Look.Tungsten, grain = true, region = region, backend = GrainBackend.Processor, onProgress = it,
                 )
             }
         }
@@ -414,7 +414,7 @@ class LookRenderTest {
         var checks = 0
         val thrown = assertThrows("Went on after check $last", CancellationException::class.java) {
             // GpuGrainTest gives up on the GPU.
-            NeutralRenderer.render(file, look, grain, adjustments, gpu = false) {
+            NeutralRenderer.render(file, look, grain, adjustments, backend = GrainBackend.Processor) {
                 if (++checks == last) throw reason
             }
         }

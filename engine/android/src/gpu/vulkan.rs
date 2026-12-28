@@ -70,6 +70,7 @@ pub const MEMORY_HOST_COHERENT: u32 = 4;
 pub const MEMORY_HOST_CACHED: u32 = 8;
 
 pub const BUFFER_USAGE_TRANSFER_DST: u32 = 2;
+pub const BUFFER_USAGE_UNIFORM: u32 = 0x10;
 pub const BUFFER_USAGE_STORAGE: u32 = 0x20;
 
 pub const STAGE_COMPUTE_SHADER: u32 = 0x800;
@@ -82,6 +83,7 @@ pub const ACCESS_TRANSFER_WRITE: u32 = 0x1000;
 pub const ACCESS_HOST_READ: u32 = 0x2000;
 
 pub const SHADER_STAGE_COMPUTE: u32 = 0x20;
+pub const DESCRIPTOR_TYPE_UNIFORM_BUFFER: i32 = 6;
 pub const DESCRIPTOR_TYPE_STORAGE_BUFFER: i32 = 7;
 pub const PIPELINE_BIND_POINT_COMPUTE: i32 = 1;
 pub const COMMAND_POOL_RESET_COMMAND_BUFFER: u32 = 2;
@@ -299,7 +301,11 @@ pub struct PhysicalDeviceProperties {
     _aligned: u32,
     _limits_before: [u32; 7],
     pub most_storage_range: u32,
-    _limits_after: [u32; 124],
+    _limits_between: [u32; 50],
+    /// Of a workgroup, in all and along each axis.
+    pub most_invocations: u32,
+    pub most_local_size: [u32; 3],
+    _limits_after: [u32; 70],
 }
 
 #[repr(C)]
@@ -365,6 +371,8 @@ mod layouts {
         assert!(size_of::<DescriptorSetLayoutBinding>() == 24);
         assert!(size_of::<PhysicalDeviceProperties>() == 824);
         assert!(offset_of!(PhysicalDeviceProperties, most_storage_range) == 324);
+        assert!(offset_of!(PhysicalDeviceProperties, most_invocations) == 528);
+        assert!(offset_of!(PhysicalDeviceProperties, most_local_size) == 532);
         assert!(size_of::<QueueFamilyProperties>() == 24);
         assert!(size_of::<PhysicalDeviceMemoryProperties>() == 520);
         assert!(offset_of!(PhysicalDeviceMemoryProperties, heap_count) == 260);

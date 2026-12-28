@@ -1,0 +1,517 @@
+// The kernel of `clouds.rs` on a GPU: the same integers as `kernel.rs`. Vulkan and OpenGL ES 3.1 both take
+// it. PASS says which of three programs this is, each of which goes over one layer at a time:
+//
+// 0. Draws the wide clouds on cells of 3 x 3 samples into `scratch`.
+// 1. Draws the narrow ones on samples, adds the wide ones, and sums up the light through each pixel into
+//    `scratch`, after the coarse grid.
+// 2. Scans that into `sums`.
+//
+// A workgroup has a square of its own, with the margin that its blurs need. So no two of them ever write to
+// the same place. It takes less than 16 KB of shared memory, as OpenGL ES promises no more. An Adreno 740 has
+// 32 KB for each of its shader processors, so two workgroups fit.
+//
+// Storage buffers are slow to read. So whatever is the same for a whole workgroup is a constant or in a uniform
+// buffer. Uniform buffers are only fast where all invocations read the same, so the light goes by a copy in shared
+// memory. Barriers have invocations wait for each other, so a loop does all that it can between two of them.
+//
+// `tables.rs` and `clouds.rs` write both inputs. The constants here must match the ones there, which
+// `tests.rs` checks.
+
+#ifdef GL_ES
+precision highp float;
+precision highp int;
+#define SYNC memoryBarrierShared(); barrier()
+#else
+#define SYNC barrier()
+#endif
+
+// Every GPU can do 128. `device.rs` and `gles.rs` ask for more where they can, as Adreno has a use for more that
+// wait for memory at the same time.
+#ifdef VULKAN
+layout(local_size_x = 128, local_size_x_id = 0) in;
+#define LANES gl_WorkGroupSize.x
+#else
+layout(local_size_x = LANES) in;
+#endif
+
+const uint SIDE = 44u;
+const uint COARSE = 3u;
+const uint DEEPEST = 0xFFFFFu;
+const uint WHOLE = 4096u;
+const uint BUCKETS = 64u;
+
+// What each program is compiled for, see `Program` in `gpu.rs`: samples along a side of a pixel, where the records
+// of its shapes start and how many there are, then the reach of the blur after each shape, and its kind. On an
+// Adreno 740, a program that has to read these takes twice as long. OpenGL ES has them defined before all this.
+#ifdef VULKAN
+layout(constant_id = 1) const uint SAMPLES = 1u;
+layout(constant_id = 2) const uint SHAPES_AT = 0u;
+layout(constant_id = 3) const uint SHAPES = 0u;
+layout(constant_id = 4) const uint REACH_0 = 0u;
+layout(constant_id = 5) const uint REACH_1 = 0u;
+layout(constant_id = 6) const uint REACH_2 = 0u;
+layout(constant_id = 7) const uint REACH_3 = 0u;
+layout(constant_id = 8) const uint REACH_4 = 0u;
+layout(constant_id = 9) const uint REACH_5 = 0u;
+layout(constant_id = 10) const uint KIND_0 = 0u;
+layout(constant_id = 11) const uint KIND_1 = 0u;
+layout(constant_id = 12) const uint KIND_2 = 0u;
+layout(constant_id = 13) const uint KIND_3 = 0u;
+layout(constant_id = 14) const uint KIND_4 = 0u;
+layout(constant_id = 15) const uint KIND_5 = 0u;
+#endif
+// Of SAMPLES, for a product and a shift instead of a division.
+const uint INVERSE = ((1u << 20) + SAMPLES - 1u) / SAMPLES;
+// How far the blurs before each shape reach, all in all.
+const uint INSET_1 = REACH_0;
+const uint INSET_2 = INSET_1 + REACH_1;
+const uint INSET_3 = INSET_2 + REACH_2;
+const uint INSET_4 = INSET_3 + REACH_3;
+const uint INSET_5 = INSET_4 + REACH_4;
+const uint MARGIN = INSET_5 + REACH_5;
+// The first shape after the last blur before each shape. No blur comes between those two, so a cell gets their
+// clouds in one go, on top of what that blur leaves. So most cells hash and look up their pixel only once for
+// each blur. Shape 6 stands for the end.
+const uint BEGIN_1 = REACH_0 > 0u ? 1u : 0u;
+const uint BEGIN_2 = REACH_1 > 0u ? 2u : BEGIN_1;
+const uint BEGIN_3 = REACH_2 > 0u ? 3u : BEGIN_2;
+const uint BEGIN_4 = REACH_3 > 0u ? 4u : BEGIN_3;
+const uint BEGIN_5 = REACH_4 > 0u ? 5u : BEGIN_4;
+const uint BEGIN_6 = REACH_5 > 0u ? 6u : BEGIN_5;
+// How far that blur reaches. It has only gone along the rows so far.
+const uint BEFORE_1 = REACH_0;
+const uint BEFORE_2 = REACH_1 > 0u ? REACH_1 : BEFORE_1;
+const uint BEFORE_3 = REACH_2 > 0u ? REACH_2 : BEFORE_2;
+const uint BEFORE_4 = REACH_3 > 0u ? REACH_3 : BEFORE_3;
+const uint BEFORE_5 = REACH_4 > 0u ? REACH_4 : BEFORE_4;
+const uint BEFORE_6 = REACH_5 > 0u ? REACH_5 : BEFORE_5;
+const uint MOST_TILE = 36u;
+// Where `grid` ends up with the light through 256 depths: that at AT_HIGH, 15 bits further up than that at AT_LOW.
+const uint AT_LIGHTS = SIDE * SIDE - 256u;
+
+// Words of `tables`. Those before HEAD_WORDS are in `head_` too.
+const uint HEAD_WORDS = 1096u;
+const uint AT_SHIFT = 1u;
+const uint AT_FACTOR = 2u;
+const uint AT_STRAY = 5u;
+const uint SHAPE_WORDS = 4u;
+const uint AT_COUNTS = 1u;
+const uint AT_DYE = 2u;
+const uint AT_HIGH = 200u;
+const uint AT_LOW = 456u;
+const uint AT_APERTURE = 712u;
+const uint AT_STRAY_WEIGHTS = 728u;
+const uint AT_WEIGHTS = 744u;
+const uint WEIGHT_WORDS = 16u;
+
+// Words of `given`. Those before HEADER_WORDS are in `header_` too.
+const uint HEADER_WORDS = 16u;
+const uint AT_KEY = 0u;
+const uint AT_HELD = 2u;
+const uint AT_STRIDE = 4u;
+const uint AT_PAD = 5u;
+const uint AT_ORIGIN = 6u;
+const uint AT_AREA = 8u;
+const uint AT_CODES = 10u;
+const uint AT_LIGHT = 13u;
+
+layout(std430, binding = 0) readonly restrict buffer Tables { uint tables[]; };
+layout(std430, binding = 1) readonly restrict buffer Given { uint given[]; };
+layout(std430, binding = 2) writeonly restrict buffer Sums { uint sums[]; };
+#if PASS == 2
+layout(std430, binding = 3) readonly restrict buffer Scratch { uint scratch[]; };
+#else
+layout(std430, binding = 3) restrict buffer Scratch { uint scratch[]; };
+#endif
+layout(std140, binding = 4) uniform Head { uvec4 head_[HEAD_WORDS / 4u]; };
+layout(std140, binding = 5) uniform Header { uvec4 header_[HEADER_WORDS / 4u]; };
+
+// The layer, and the row of workgroups that this dispatch begins with.
+#ifdef VULKAN
+layout(push_constant) uniform Push { uvec2 part; } push;
+#define PART push.part
+#else
+layout(location = 0) uniform uvec2 part;
+#define PART part
+#endif
+
+shared uint grid[SIDE * SIDE];
+shared uint spare[SIDE * SIDE];
+
+uint head(uint at) {
+    return head_[at >> 2][at & 3u];
+}
+
+uint header(uint at) {
+    return header_[at >> 2][at & 3u];
+}
+
+uvec2 header2(uint at) {
+    return uvec2(header(at), header(at + 1u));
+}
+
+// Has the workgroup share the cells of a rectangle of `size`, each of them at `cell` once. The product is
+// exact for as many cells as a grid has.
+#define EACH(cell, size)                                                                           \
+    uint inverse_ = (1u << 20) / (size).x + 1u;                                                    \
+    uint count_ = (size).x * (size).y;                                                             \
+    for (uint at_ = gl_LocalInvocationIndex; at_ < count_; at_ += LANES) {                         \
+        uint row_ = (at_ * inverse_) >> 20;                                                        \
+        uvec2 cell = uvec2(at_ - row_ * (size).x, row_);
+
+#define END }
+
+uint place(uvec2 cell) {
+    return cell.y * SIDE + cell.x;
+}
+
+#define TAP(sum, from, at, step, reach, weights_at, away)                                          \
+    if (reach >= away) {                                                                           \
+        sum += (from[at - away * step] + from[at + away * step]) * head(weights_at + away);        \
+    }
+
+// Declares `sum` as what a blur leaves of the cells around `at`, which are `step` apart in `from`. The first
+// four of its weights are in `weights`. As `reach` is a constant, compilers drop all taps that lie further. They
+// don't always see through a loop.
+#define GATHER(sum, from, at, step, reach, weights, weights_at)                                    \
+    uint sum = from[at] * weights.x + WHOLE / 2u;                                                  \
+    if (reach > 0u) sum += (from[at - step] + from[at + step]) * weights.y;                        \
+    if (reach > 1u) sum += (from[at - 2u * step] + from[at + 2u * step]) * weights.z;              \
+    if (reach > 2u) sum += (from[at - 3u * step] + from[at + 3u * step]) * weights.w;              \
+    TAP(sum, from, at, step, reach, weights_at, 4u)                                                \
+    TAP(sum, from, at, step, reach, weights_at, 5u)                                                \
+    TAP(sum, from, at, step, reach, weights_at, 6u)                                                \
+    TAP(sum, from, at, step, reach, weights_at, 7u)                                                \
+    TAP(sum, from, at, step, reach, weights_at, 8u)                                                \
+    TAP(sum, from, at, step, reach, weights_at, 9u)                                                \
+    TAP(sum, from, at, step, reach, weights_at, 10u)                                               \
+    TAP(sum, from, at, step, reach, weights_at, 11u)                                               \
+    TAP(sum, from, at, step, reach, weights_at, 12u)                                               \
+    TAP(sum, from, at, step, reach, weights_at, 13u)                                               \
+    TAP(sum, from, at, step, reach, weights_at, 14u)                                               \
+    TAP(sum, from, at, step, reach, weights_at, 15u)                                               \
+    sum = sum >> 12u;
+
+// The first half of a blur, from `grid` to `spare`: along the rows. The cells that lie further than `inset` from
+// every edge have worth, and those of them that are nearer than the reach to the left or right edge lose it.
+// Whoever goes on down the columns also loses the reach at the top and the bottom.
+#define BLUR_ROWS(size, inset, reach, weights_at)                                                  \
+    {                                                                                              \
+        const uint row_weights_at = weights_at;                                                    \
+        uvec4 weights = head_[row_weights_at >> 2];                                                \
+        uvec2 start = uvec2((inset) + reach, inset);                                               \
+        uvec2 blurred = size - 2u * start;                                                         \
+        EACH(cell, blurred)                                                                        \
+            uint at = place(start + cell);                                                         \
+            GATHER(sum, grid, at, 1u, reach, weights, row_weights_at)                              \
+            spare[at] = sum;                                                                       \
+        END                                                                                        \
+    }
+
+#if PASS != 2
+
+// A random word for a cell, from which all kinds of clouds there draw.
+uint hash(uvec2 cell, uvec2 key) {
+    uint word = cell.x * 0x9E3779B1u + key.x;
+    word = (word ^ (word >> 15)) * 0x85EBCA77u ^ (cell.y * 0xC2B2AE3Du + key.y);
+    word = (word ^ (word >> 13)) * 0x27D4EB2Fu;
+    return word ^ (word >> 16);
+}
+
+uint draw(uint word, uint kind) {
+    word += (kind + 1u) * 0x9E3779B9u;
+    word = (word ^ (word >> 16)) * 0x21F0AAADu;
+    word = (word ^ (word >> 15)) * 0x735A2D97u;
+    return word ^ (word >> 15);
+}
+
+// The code of a pixel of the layer whose codes start at `codes`.
+uint code_of(uvec2 pixel, uint codes, uint stride) {
+    uint pair = given[codes + pixel.y * stride + (pixel.x >> 1)];
+    return (pair >> ((pixel.x & 1u) << 4)) & 0xFFFFu;
+}
+
+// Samples along a side of a cell.
+#if PASS == 0
+#define SCALE COARSE
+#else
+#define SCALE 1u
+#endif
+
+// What the whole workgroup knows of the grid that it draws, see `begin_grid`.
+uvec2 first;
+uvec2 pixel;
+uvec2 into;
+uvec2 key;
+uint codes;
+uint stride;
+
+// Begins a grid with the cell `first_cell`.
+void begin_grid(uvec2 first_cell) {
+    first = first_cell;
+    key = header2(AT_KEY) ^ uvec2(PART.x * 0x9E3779B9u, 0u);
+    codes = header(AT_CODES + PART.x);
+    stride = header(AT_STRIDE);
+    // The pixel under the centre of the first cell, and how many samples that lies into it. From there on, a
+    // product tells the pixel, as it is exact for so few samples.
+    uvec2 centre = first * SCALE + SCALE / 2u;
+    pixel = centre / SAMPLES;
+    into = centre - pixel * SAMPLES;
+    pixel = pixel + header(AT_PAD) - header2(AT_ORIGIN);
+}
+
+uvec4 shape_record(uint shape) {
+    return head_[SHAPES_AT / SHAPE_WORDS + shape];
+}
+
+// The kind of the last blur before each shape.
+const uint BLURRED_1 = KIND_0;
+const uint BLURRED_2 = REACH_1 > 0u ? KIND_1 : BLURRED_1;
+const uint BLURRED_3 = REACH_2 > 0u ? KIND_2 : BLURRED_2;
+const uint BLURRED_4 = REACH_3 > 0u ? KIND_3 : BLURRED_3;
+const uint BLURRED_5 = REACH_4 > 0u ? KIND_4 : BLURRED_4;
+const uint BLURRED_6 = REACH_5 > 0u ? KIND_5 : BLURRED_5;
+
+#define WEIGHTS_OF(kind) (AT_WEIGHTS + kind * WEIGHT_WORDS)
+
+#define DROP(shape, kind)                                                                          \
+    if (begin <= shape && shape < end) {                                                           \
+        uvec4 record = shape_record(shape);                                                        \
+        uint drawn = draw(word, kind);                                                             \
+        uint entry = tables[record[AT_COUNTS] + level * BUCKETS + (drawn >> 26)];                  \
+        uint clouds = entry & 255u;                                                                \
+        if (((drawn >> 6) & 0xFFFFFu) >= (entry >> 12)) clouds += (entry >> 8) & 15u;              \
+        depth += min(clouds * tables[record[AT_DYE] + level], DEEPEST);                            \
+    }
+
+// Drops the clouds of the shapes from `begin` on and before `end` into a cell that already has some depth.
+uint drop(uint depth, uvec2 cell, uint begin, uint end) {
+    if (begin >= end) return depth;
+    uvec2 under = ((into + cell * SCALE) * INVERSE) >> 20u;
+    uint code = code_of(pixel + under, codes, stride);
+    uint word = hash(first + cell, key);
+    uint level = (code + (word >> 25)) >> 7;
+    DROP(0u, KIND_0)
+    DROP(1u, KIND_1)
+    DROP(2u, KIND_2)
+    DROP(3u, KIND_3)
+    DROP(4u, KIND_4)
+    DROP(5u, KIND_5)
+    return min(depth, DEEPEST);
+}
+
+// Draws all shapes since the last blur and blurs what is there along the rows, if there is a blur after `shape`.
+#define DRAW_STAGE(shape, kind, reach, blurred, before, begin, inset)                              \
+    if (reach > 0u) {                                                                              \
+        {                                                                                          \
+            uint weights_at = WEIGHTS_OF(blurred);                                                 \
+            uvec4 weights = head_[weights_at >> 2];                                                \
+            uvec2 left = size - 2u * (inset);                                                      \
+            EACH(cell, left)                                                                       \
+                cell += inset;                                                                     \
+                uint at = place(cell);                                                             \
+                uint depth = 0u;                                                                   \
+                if (before > 0u) {                                                                 \
+                    GATHER(sum, spare, at, SIDE, before, weights, weights_at)                      \
+                    depth = sum;                                                                   \
+                }                                                                                  \
+                grid[at] = drop(depth, cell, begin, shape + 1u);                                   \
+            END                                                                                    \
+        }                                                                                          \
+        SYNC;                                                                                      \
+        BLUR_ROWS(size, inset, reach, WEIGHTS_OF(kind))                                            \
+        SYNC;                                                                                      \
+    }
+
+// Draws the shapes one after the other, and blurs all that is there after each, except that what comes after the
+// last blur along the rows is still to be done. That has no use for `grid`, and only reaches the cells inside of
+// all margins.
+void draw_shapes(uvec2 size) {
+    DRAW_STAGE(0u, KIND_0, REACH_0, 0u, 0u, 0u, 0u)
+    DRAW_STAGE(1u, KIND_1, REACH_1, BLURRED_1, BEFORE_1, BEGIN_1, INSET_1)
+    DRAW_STAGE(2u, KIND_2, REACH_2, BLURRED_2, BEFORE_2, BEGIN_2, INSET_2)
+    DRAW_STAGE(3u, KIND_3, REACH_3, BLURRED_3, BEFORE_3, BEGIN_3, INSET_3)
+    DRAW_STAGE(4u, KIND_4, REACH_4, BLURRED_4, BEFORE_4, BEGIN_4, INSET_4)
+    DRAW_STAGE(5u, KIND_5, REACH_5, BLURRED_5, BEFORE_5, BEGIN_5, INSET_5)
+}
+
+// Declares `depth` as the one of a cell after the last stage.
+#define LAST_DEPTH(depth, cell)                                                                    \
+    uint depth = 0u;                                                                               \
+    if (BEFORE_6 > 0u) {                                                                           \
+        uint at = place(cell);                                                                     \
+        GATHER(sum, spare, at, SIDE, BEFORE_6, weights, weights_at)                                \
+        depth = sum;                                                                               \
+    }                                                                                              \
+    depth = drop(depth, cell, BEGIN_6, SHAPES);
+
+#endif
+
+#if PASS == 0
+
+void main() {
+    uint tile = SIDE - 2u * MARGIN;
+    uvec2 origin = header2(AT_ORIGIN);
+    uvec2 grid_first = origin * SAMPLES / COARSE - 1u;
+    uvec2 grid_size = ((origin + header2(AT_HELD)) * SAMPLES - 1u) / COARSE + 2u - grid_first;
+    uvec2 before = (gl_WorkGroupID.xy + uvec2(0u, PART.y)) * tile;
+    if (any(greaterThanEqual(before, grid_size))) return;
+    uvec2 inner = min(grid_size - before, uvec2(tile));
+    uvec2 size = inner + 2u * MARGIN;
+
+    begin_grid(grid_first + before - MARGIN);
+    draw_shapes(size);
+    const uint weights_at = WEIGHTS_OF(BLURRED_6);
+    uvec4 weights = head_[weights_at >> 2];
+    EACH(cell, inner)
+        uvec2 to = before + cell;
+        cell += MARGIN;
+        LAST_DEPTH(depth, cell)
+        scratch[to.y * grid_size.x + to.x] = depth;
+    END
+}
+
+#elif PASS == 1
+
+void main() {
+    uint tile = min((SIDE - 2u * MARGIN) / SAMPLES, MOST_TILE); // In pixels.
+    uvec2 held = header2(AT_HELD);
+    uvec2 origin = header2(AT_ORIGIN);
+    uvec2 before = (gl_WorkGroupID.xy + uvec2(0u, PART.y)) * tile;
+    if (any(greaterThanEqual(before, held))) return;
+    uvec2 pixels = min(held - before, uvec2(tile));
+    uvec2 inner = pixels * SAMPLES;
+    uvec2 first_sample = (origin + before) * SAMPLES;
+    uvec2 size = inner + 2u * MARGIN;
+
+    begin_grid(first_sample - MARGIN);
+    draw_shapes(size);
+
+    // The coarse cells over these samples and their neighbours come into `grid`, and then a sum for each pixel.
+    uvec2 grid_first = origin * SAMPLES / COARSE - 1u;
+    uint grid_width = ((origin.x + held.x) * SAMPLES - 1u) / COARSE + 2u - grid_first.x;
+    uvec2 near = first_sample / COARSE - 1u;
+    uvec2 into_cell = first_sample - (near + 1u) * COARSE;
+    uvec2 cells = (into_cell + inner - 1u) / COARSE + 3u;
+    uint sums_at = cells.x * cells.y;
+    {
+        uvec2 from = near - grid_first;
+        EACH(cell, cells)
+            grid[cell.y * cells.x + cell.x] = scratch[(from.y + cell.y) * grid_width + from.x + cell.x];
+        END
+    }
+    for (uint at = gl_LocalInvocationIndex; at < pixels.x * pixels.y; at += LANES) grid[sums_at + at] = 0u;
+    for (uint at = gl_LocalInvocationIndex; at < 256u; at += LANES) {
+        grid[AT_LIGHTS + at] = tables[AT_HIGH + at] << 15 | tables[AT_LOW + at];
+    }
+    SYNC;
+    {
+        // Here each invocation has samples that follow each other, first through a pixel and then on to the next
+        // one. So most have only one pixel to add their light to.
+        const uint weights_at = WEIGHTS_OF(BLURRED_6);
+        uvec4 weights = head_[weights_at >> 2];
+        const uint area = SAMPLES * SAMPLES;
+        uint all = pixels.x * pixels.y * area;
+        uint share = (all + LANES - 1u) / LANES;
+        uint start = gl_LocalInvocationIndex * share;
+        uint to = start / area;
+        uvec2 corner = uvec2(to % pixels.x, to / pixels.x) * SAMPLES;
+        uint skipped = start - to * area;
+        uvec2 within = uvec2(skipped % SAMPLES, skipped / SAMPLES);
+        uint sum = 0u;
+        for (uint at = start; at < min(start + share, all); at++) {
+            uvec2 cell = corner + within;
+            uvec2 inside = cell + MARGIN;
+            LAST_DEPTH(depth, inside)
+
+            uvec2 sample_ = into_cell + cell;
+            uvec2 over = (sample_ * 21846u) >> 16u; // A third.
+            uvec2 third = sample_ - over * COARSE;
+            // The nearest cell counts twice and the next one once, in either direction. Right in the middle,
+            // both are the same.
+            uint beside = over.x + third.x;
+            uvec2 rows = uvec2(over.y + 1u, over.y + third.y) * cells.x;
+            over.x++;
+            uint blend = (grid[rows.x + over.x] * 2u + grid[rows.x + beside]) * 2u
+                + grid[rows.y + over.x] * 2u + grid[rows.y + beside];
+            depth = depth * 9u + blend;
+            uint high = grid[AT_LIGHTS + min(depth >> 12, 255u)] >> 15;
+            uint low = grid[AT_LIGHTS + ((depth >> 4) & 255u)] & 0x7FFFu;
+            sum += (high * low) >> 11;
+
+            within.x++;
+            if (within.x == SAMPLES) {
+                within = uvec2(0u, within.y + 1u);
+                if (within.y == SAMPLES) {
+                    atomicAdd(grid[sums_at + to], sum);
+                    sum = 0u;
+                    within.y = 0u;
+                    to++;
+                    corner.x += SAMPLES;
+                    if (corner.x == inner.x) corner = uvec2(0u, corner.y + SAMPLES);
+                }
+            }
+        }
+        if (sum > 0u) atomicAdd(grid[sums_at + to], sum);
+    }
+    SYNC;
+    {
+        uint light = header(AT_LIGHT);
+        EACH(cell, pixels)
+            uint sum = grid[sums_at + cell.y * pixels.x + cell.x];
+            uint high, low;
+            umulExtended(sum << head(AT_SHIFT), head(AT_FACTOR), high, low);
+            uvec2 to = before + cell;
+            scratch[light + to.y * held.x + to.x] = high;
+        END
+    }
+}
+
+#else
+
+void main() {
+    // Its blurs are the aperture and then the stray light.
+    uint tile = SIDE - 2u * MARGIN;
+    uvec2 area = header2(AT_AREA);
+    uvec2 before = (gl_WorkGroupID.xy + uvec2(0u, PART.y)) * tile;
+    if (any(greaterThanEqual(before, area))) return;
+    uvec2 inner = min(area - before, uvec2(tile));
+    uvec2 size = inner + 2u * MARGIN;
+    uint width = header(AT_HELD);
+    uint light = header(AT_LIGHT);
+    {
+        EACH(cell, size)
+            uvec2 from = before + cell;
+            grid[place(cell)] = min(scratch[light + from.y * width + from.x] >> 10, DEEPEST);
+        END
+    }
+    SYNC;
+    BLUR_ROWS(size, 0u, REACH_0, AT_APERTURE)
+    SYNC;
+    {
+        uvec4 weights = head_[AT_APERTURE >> 2];
+        uvec2 sharp = size - 2u * REACH_0;
+        EACH(cell, sharp)
+            uint at = place(cell + REACH_0);
+            GATHER(sum, spare, at, SIDE, REACH_0, weights, AT_APERTURE)
+            grid[at] = sum;
+        END
+    }
+    SYNC;
+    BLUR_ROWS(size, REACH_0, REACH_1, AT_STRAY_WEIGHTS)
+    SYNC;
+    {
+        uvec4 weights = head_[AT_STRAY_WEIGHTS >> 2];
+        uint share = head(AT_STRAY);
+        uint start = PART.x * area.x * area.y;
+        EACH(cell, inner)
+            uint at = place(cell + MARGIN);
+            GATHER(strayed, spare, at, SIDE, REACH_1, weights, AT_STRAY_WEIGHTS)
+            uint sum = (grid[at] * (WHOLE - share) + strayed * share + WHOLE / 2u) >> 12;
+            uvec2 to = before + cell;
+            sums[start + to.y * area.x + to.x] = sum << 10;
+        END
+    }
+}
+
+#endif

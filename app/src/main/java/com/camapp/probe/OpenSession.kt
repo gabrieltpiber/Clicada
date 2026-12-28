@@ -202,7 +202,7 @@ internal class OpenSession(
     fun switchTo(next: Recipe) {
         val base = (print ?: frame).recipe
         // Even if a comparison already shows it smooth.
-        if (base.grain && next == base.copy(grain = false)) dropGrain()
+        if (base.grain && next == base.smooth) dropGrain()
         when {
             comparing && next == frame.recipe -> keepCompared()
             comparing && next == base -> endComparison()
@@ -344,7 +344,7 @@ internal class OpenSession(
      * is always reported, while the scan can still be saved to Gallery if the photo is open.
      */
     private fun remember(scan: Scan.Ready) {
-        val smooth = scan.recipe.copy(grain = false)
+        val smooth = scan.recipe.smooth
         val known = smooth == confirmed
         confirmed = null
         tools.requests.ask(

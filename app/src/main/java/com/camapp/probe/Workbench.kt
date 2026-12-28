@@ -3,6 +3,7 @@ package com.camapp.probe
 import android.content.ActivityNotFoundException
 import android.content.res.Configuration.ORIENTATION_LANDSCAPE
 import androidx.activity.result.ActivityResultLauncher
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
@@ -41,7 +43,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-/** From here on, text is too large for controls beside the work to stay put. */
 private const val LARGE_TEXT = 1.3f
 
 /** The dark of the room, with a red light above it. */
@@ -129,7 +130,9 @@ internal fun Workbench(
 /**
  * The work, and below it a [caption], controls that scroll and [actions] that stay put. There is little height to
  * share when the phone lies on its side. Then all of that and the [header] are beside the work, the caption scrolls
- * along, and with large text so does the rest.
+ * along, and with large text so does the rest. Otherwise all that is below the work takes up to [share] of the height.
+ *
+ * Controls below the work fade out where they go on. Those beside it do so only if [fadeBeside] says so.
  */
 @Composable
 internal fun Bench(
@@ -137,17 +140,23 @@ internal fun Bench(
     content: @Composable (Modifier) -> Unit,
     caption: @Composable () -> Unit,
     actions: @Composable () -> Unit = {},
+    share: Float = .6f,
+    fadeBeside: Boolean = false,
     controls: @Composable ColumnScope.() -> Unit,
 ) {
     val scrolling = rememberScrollState()
     if (isLandscape()) {
-        val pinned = LocalDensity.current.fontScale <= LARGE_TEXT
+        val pinned = !isLargeText()
         Row(Modifier.fillMaxSize()) {
             content(Modifier.weight(1f).fillMaxHeight())
             Column(Modifier.width(320.dp).fillMaxHeight()) {
                 if (pinned) header()
                 Column(
-                    Modifier.weight(1f).verticalScroll(scrolling).padding(bottom = 8.dp),
+                    Modifier
+                        .weight(1f)
+                        .then(if (fadeBeside) Modifier.fadeToMore(scrolling) else Modifier)
+                        .verticalScroll(scrolling)
+                        .padding(bottom = 8.dp),
                     Arrangement.spacedBy(8.dp),
                 ) {
                     if (!pinned) header()
@@ -161,7 +170,7 @@ internal fun Bench(
     } else {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             // Large text makes the controls scroll instead of squeezing out the photo.
-            val tallest = maxHeight * .6f
+            val tallest = maxHeight * share
             Column(Modifier.fillMaxSize()) {
                 header()
                 content(Modifier.weight(1f).fillMaxWidth())
@@ -170,6 +179,7 @@ internal fun Bench(
                     Column(
                         Modifier
                             .weight(1f, fill = false)
+                            .fadeToMore(scrolling)
                             .verticalScroll(scrolling)
                             .padding(top = 4.dp, bottom = 8.dp),
                         Arrangement.spacedBy(8.dp),
@@ -182,8 +192,23 @@ internal fun Bench(
     }
 }
 
+/** Has the lower edge go dark for as long as there is more below it. */
+private fun Modifier.fadeToMore(scrolling: ScrollState): Modifier = drawWithCache {
+    val top = (size.height - 24.dp.toPx()).coerceAtLeast(0f)
+    val fade = Brush.verticalGradient(listOf(Color.Transparent, TactilePalette.darkroomBg), top, size.height)
+    onDrawWithContent {
+        drawContent()
+        // Only read here, so that scrolling draws this again but keeps the brush.
+        if (scrolling.canScrollForward) drawRect(fade, Offset(0f, top), Size(size.width, size.height - top))
+    }
+}
+
 @Composable
 internal fun isLandscape(): Boolean = LocalConfiguration.current.orientation == ORIENTATION_LANDSCAPE
+
+/** Whether text is too large for controls next to the work to stay put. */
+@Composable
+internal fun isLargeText(): Boolean = LocalDensity.current.fontScale > LARGE_TEXT
 
 @Composable
 internal fun StatusLine(status: Status?, hint: String, style: TextStyle = MaterialTheme.typography.bodyMedium) {

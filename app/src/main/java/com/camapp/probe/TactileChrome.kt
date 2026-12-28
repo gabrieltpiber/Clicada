@@ -36,17 +36,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
@@ -173,8 +177,7 @@ internal fun PlateKey(
             }
             .semantics { if (contentDescription != null) this.contentDescription = contentDescription }
             .offset { IntOffset(0, travel.roundToPx()) } // Of all that follows, so the whole key goes down.
-            .drawBehind { drawPlate(finish, down) }
-            .alpha(if (enabled) 1f else .45f),
+            .drawPart(enabled, plateSpread) { drawPlate(finish, down) },
         Alignment.Center,
     ) {
         val ink = if (pressed) TactilePalette.orangeGlow else TactilePalette.paper
@@ -182,8 +185,38 @@ internal fun PlateKey(
     }
 }
 
+/**
+ * Draws a [part] of the camera behind what is on it, and dims both as one unless it is [enabled]. The part can
+ * leave the bounds by up to [spread], such as with its rim.
+ *
+ * This is one modifier that is always there. With an alpha that comes and goes after the one that draws, the part
+ * vanished on a Galaxy S23 once it was enabled. A layer with an alpha would cut off all that is out of bounds.
+ */
+internal fun Modifier.drawPart(enabled: Boolean, spread: Dp, part: DrawScope.() -> Unit): Modifier = drawWithContent {
+    if (enabled) {
+        part()
+        drawContent()
+    } else {
+        val bounds = Rect(Offset.Zero, size).inflate(spread.toPx())
+        drawIntoCanvas { canvas ->
+            canvas.withSaveLayer(bounds, dimmed) {
+                part()
+                drawContent()
+            }
+        }
+    }
+}
+
+private val dimmed = Paint().apply { alpha = .45f }
+
+/** How far the rim of a key goes around it. */
+private val plateRim = 2.dp
+
+/** How far a key goes out of bounds: its shadow is as large as the rim, and lies lower by as much again. */
+private val plateSpread = plateRim * 3
+
 private fun DrawScope.drawPlate(finish: KeyFinish, down: Boolean) {
-    val rim = 2.dp.toPx()
+    val rim = plateRim.toPx()
     val round = CornerRadius(7.dp.toPx())
     val rimRound = CornerRadius(9.dp.toPx())
     val outer = Size(size.width + 2 * rim, size.height + 2 * rim)
@@ -346,13 +379,14 @@ private fun RailSlot(
     Box(
         modifier
             .fillMaxHeight()
-            .drawBehind { drawSlot(sunken = open || touched || held, open, notch = if (wide) 34.dp else 15.dp) }
+            .drawPart(enabled, spread = 0.dp) {
+                drawSlot(sunken = open || touched || held, open, notch = if (wide) 34.dp else 15.dp)
+            }
             .clickable(touches, indication = null, enabled, role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = "$label: $value"
                 if (open) stateDescription = "Open"
-            }
-            .alpha(if (enabled) 1f else .5f),
+            },
         Alignment.CenterStart,
     ) {
         if (wide) {

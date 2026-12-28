@@ -1,15 +1,38 @@
-//! Develops film with the crystals of the grain kernel.
+//! Develops film with the grain kernels.
 
 use std::result;
 
 use super::{Develop, Latent};
 use crate::dng::Area;
+use crate::grain::clouds::CloudDeveloper;
 use crate::grain::{self, Developer, Region};
 
 impl Develop for Developer<'_> {
     fn margin(&self, frame: Area) -> usize {
         assert_eq!(Region::from(frame), self.frame(), "the crystals belong to another frame");
         self.reach() as usize
+    }
+
+    /// Develops all layers at once, on the developer's own threads.
+    fn develop<E>(
+        &mut self,
+        latent: &Latent,
+        area: Area,
+        sums: [&mut [u32]; 3],
+        check_active: impl FnMut() -> result::Result<(), E>,
+    ) -> result::Result<(), E> {
+        self.develop_layers(latent.layers(), area.into(), sums, check_active)
+    }
+}
+
+impl Develop for CloudDeveloper {
+    fn margin(&self, frame: Area) -> usize {
+        assert_eq!(
+            Region::from(frame),
+            self.clouds().frame(),
+            "the grain belongs to another frame"
+        );
+        self.clouds().reach() as usize
     }
 
     /// Develops all layers at once, on the developer's own threads.

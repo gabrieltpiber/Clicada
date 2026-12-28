@@ -21,7 +21,8 @@ use camapp_engine::neutral::Neutral;
 use jni_sys::{JNI_FALSE, JNI_TRUE, JNIEnv, jboolean, jfloat, jint, jlong, jobject};
 
 use bitmap::Bitmap;
-use film::Means;
+use film::{Backend, Means};
+use gpu::probe::{Verdict, probe};
 use java::{Failure, Java, pack};
 
 /// The most threads that `developRegion` takes.
@@ -33,7 +34,7 @@ pub extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_maxThreads(
     film::MAX_THREADS as jint
 }
 
-/// Whether `developRegion` can develop grain on the GPU. It can't on most, or once that has failed. The
+/// Whether `developRegion` can develop crystals on the GPU. It can't on most, or once that has failed. The
 /// first call takes a while, as it gets the GPU ready.
 ///
 /// # Safety
@@ -47,6 +48,63 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_grain
     // SAFETY: the runtime passes the environment of the thread that is calling.
     let java = unsafe { Java::new(env) };
     java.answer(|| Ok(boolean(gpu::usable())))
+}
+
+/// Whether `developRegion` can develop clouds on a `backend`, a number of GrainBackend.kt. It can't once that
+/// has failed. The first call takes a while, as it gets the GPU ready.
+///
+/// # Safety
+///
+/// Only for the Java runtime to call, as `NeutralRenderer.cloudsOn`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_cloudsOn(
+    env: *mut JNIEnv,
+    _: jobject,
+    backend: jint,
+) -> jboolean {
+    // SAFETY: the runtime passes the environment of the thread that is calling.
+    let java = unsafe { Java::new(env) };
+    java.answer(|| {
+        Ok(boolean(match Backend::new(backend)? {
+            Backend::Processor => true,
+            Backend::Gpu(api) => gpu::clouds_usable(api),
+        }))
+    })
+}
+
+/// Develops a few small pieces of made-up film with clouds on a `backend`, and compares them with those of the
+/// processor. Returns how many microseconds a megapixel takes, 0 if the backend is of no use or got a pixel
+/// wrong, or -1 if it is too busy to tell. The processor takes so many `threads`.
+///
+/// Runs `check_active`, a Runnable, now and then on the calling thread. Whatever that throws ends the trial and
+/// reaches the caller.
+///
+/// # Safety
+///
+/// Only for the Java runtime to call, as `NeutralRenderer.probeClouds`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_probeClouds(
+    env: *mut JNIEnv,
+    _: jobject,
+    backend: jint,
+    threads: jint,
+    check_active: jobject,
+) -> jlong {
+    // SAFETY: the runtime passes the environment of the thread that is calling.
+    let java = unsafe { Java::new(env) };
+    java.answer(|| {
+        // SAFETY: Kotlin declares a Runnable.
+        let check_active = unsafe { java.runnable(check_active) }?;
+        let api = match Backend::new(backend)? {
+            Backend::Processor => None,
+            Backend::Gpu(api) => Some(api),
+        };
+        Ok(match probe(api, film::threads(threads)?, || check_active.run())? {
+            Verdict::Right(pace) => pace.max(1) as jlong,
+            Verdict::Useless => 0,
+            Verdict::Busy => -1,
+        })
+    })
 }
 
 /// The colour temperature that the film of `look`, an id of Look.kt, is balanced for on its own. That is 0
@@ -108,19 +166,19 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_measu
 /// `height` are those of Region.kt, and can take in the whole measured size. Any region has the pixels
 /// and crystals that the whole scan has there. Refuses one that is empty or leaves the scan.
 ///
-/// Everything from `look` to `grain` must be as it was measured. If film is to have `grain`, `seed`
-/// decides where its crystals lie. The neutral scan ignores all of these but `look`
+/// Everything from `look` to `focal_mm` must be as it was measured, and so must whether there is any `grain`.
+/// That is 0 for none or a number of GrainTexture.kt, and `seed` decides where its crystals lie. The neutral scan ignores all of these but `look`
 /// and the kit.
 ///
 /// Film is developed on `threads` threads, from 1 to 8, which changes no pixel. The neutral scan only
-/// takes the calling one, but still refuses any other number. With `gpu`, grain develops on the GPU if
-/// that can be used, which changes no pixel either. Returns whether the grain came from there.
+/// takes the calling one, but still refuses any other number. Grain develops on a `backend`, a number of
+/// GrainBackend.kt, which changes no pixel either. If that can't be used, the processor steps in, unless this
+/// is `strict` and fails with an IllegalStateException. Returns the number of what the grain developed on.
 ///
 /// Runs `check_active`, a Runnable, before placing each band of a neutral scan. Film runs it before
 /// each band and row that it reads, and among the crystals. After placing each band, tells
 /// `progress`, a LongConsumer, how many are done in the high half and how many there are in the low one.
-/// That starts over if the GPU fails.
-/// Both run on the calling thread. Whatever they throw ends the development and reaches the caller.
+/// That starts over if the GPU fails. Both run on the calling thread. Whatever they throw ends the development and reaches the caller.
 ///
 /// # Safety
 ///
@@ -139,17 +197,18 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
     body: jint,
     optic: jint,
     focal_mm: jint,
-    grain: jboolean,
+    grain: jint,
     seed: jlong,
     left: jint,
     top: jint,
     width: jint,
     height: jint,
     threads: jint,
-    gpu: jboolean,
+    backend: jint,
+    strict: jboolean,
     check_active: jobject,
     progress: jobject,
-) -> jboolean {
+) -> jint {
     // SAFETY: the runtime passes the environment of the thread that is calling.
     let java = unsafe { Java::new(env) };
     java.answer(|| {
@@ -159,12 +218,17 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
         let check_active = unsafe { java.runnable(check_active) }?;
         // SAFETY: Kotlin declares a LongConsumer.
         let progress = unsafe { java.progress(progress) }?;
-        let means = Means { threads: film::threads(threads)?, gpu: gpu != JNI_FALSE };
+        let means = Means {
+            threads: film::threads(threads)?,
+            backend: Backend::new(backend)?,
+            strict: strict != JNI_FALSE,
+        };
+        let texture = film::texture(grain, seed as u64)?;
         let region = region([left, top, width, height])?;
         // SAFETY: Kotlin declares a Bitmap, and shares it with nobody until this returns.
         let mut bitmap = unsafe { Bitmap::new(&java, bitmap, (region.width, region.height)) }?;
         let kit = film::kit([body, optic, focal_mm])?;
-        let on_gpu = match film::recipe(look, stops, kelvin, glow, lift, kit)? {
+        let developed_on = match film::recipe(look, stops, kelvin, glow, lift, kit)? {
             None => {
                 let mut neutral = Neutral::open_with_kit(&*dng, kit)?;
                 let mut place = bitmap.place_each(neutral.bands(region)?, &progress);
@@ -172,15 +236,14 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
                     check_active.run()?;
                     place(band)
                 })?;
-                false
+                Backend::Processor
             }
             Some(recipe) => {
                 let film = &mut film::open(&dng, &recipe)?;
-                let seed = (grain != JNI_FALSE).then_some(seed as u64);
-                film::develop(film, region, seed, means, &check_active, &progress, &mut bitmap)?
+                film::develop(film, region, texture, means, &check_active, &progress, &mut bitmap)?
             }
         };
-        Ok(boolean(on_gpu))
+        Ok(developed_on.id())
     })
 }
 
