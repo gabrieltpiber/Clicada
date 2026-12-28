@@ -5,7 +5,7 @@
 //! are named after a process or a format, whose workings they borrow, but none is modelled on a film
 //! that is sold or has been compared with one.
 
-use super::halation::{BASE, Halo, MIST};
+use super::halation::{BASE, Halo, IRRADIATION, MIST};
 use super::print::{Finish, Grade, Paper};
 use crate::grain::SUPER16_COARSENESS;
 
@@ -21,7 +21,8 @@ pub enum Look {
     /// The dark turns indigo, and lamplight amber. Lamps glow red under a wide amber veil, and pink
     /// and blue neon keep their colours. Grey stays grey in between.
     NightCity,
-    /// For the day: natural colours, a little warm, with open shadows and hardly any glow.
+    /// For the day: natural colours, a little warm, with clean blacks and a soft, warm
+    /// glow that hugs bright edges.
     Daylight,
     /// Sand and sunlit stone turn ochre and keep their detail, while skies and other cool colours
     /// pale.
@@ -228,19 +229,25 @@ static DAYLIGHT: Treatment = Treatment {
         0.0,  1.0, 0.0,
         0.0,  0.0, 0.92,
     ],
-    halos: &[Halo { share: 0.01, layers: [1.0, 0.35, 0.08], shape: BASE }],
+    halos: &[
+        Halo { share: 0.018, layers: [1.0, 0.35, 0.08], shape: BASE },
+        // Paler than the ring, as light that has not crossed all layers is less red.
+        Halo { share: 0.04, layers: [1.0, 0.72, 0.45], shape: IRRADIATION },
+    ],
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 1.0,
+        // Little enough for colours to stay natural.
         separation: [
-            1.0, 0.0, 0.0,
-            0.0, 1.0, 0.0,
-            0.0, 0.0, 1.0,
+             1.08, -0.05, -0.03,
+            -0.02,  1.05, -0.03,
+            -0.01, -0.06,  1.07,
         ],
+        // Deep enough for a clean black. The extra light keeps the shadows above it apart.
         papers: [
-            Paper { black: 2.2, bend: 2.1, base: 0.0 },
-            Paper { black: 2.2, bend: 2.1, base: 0.0 },
-            Paper { black: 2.1, bend: 2.05, base: 0.0 },
+            Paper { black: 2.52, bend: 1.94, base: 0.0 },
+            Paper { black: 2.50, bend: 1.94, base: 0.0 },
+            Paper { black: 2.44, bend: 1.92, base: 0.0 },
         ],
     }),
 };

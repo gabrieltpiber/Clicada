@@ -12,7 +12,7 @@ internal val Look.summary: String
     get() = when (this) {
         Look.Tungsten -> "Warm light, red halos around lamps"
         Look.NightCity -> "Indigo shadows, amber lamps, wide glow"
-        Look.Daylight -> "Natural colours, hardly any glow"
+        Look.Daylight -> "Natural colours, soft warm glow"
         Look.Midnight -> "Cool blue glow"
         Look.Silver -> "Black and white"
         Look.Neutral -> "Plain render without film"

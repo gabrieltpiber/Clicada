@@ -129,7 +129,7 @@ fn prints_three_strip_with_rich_primaries_far_apart() {
     let plain = measure(Look::Daylight, surfaces);
     for at in 0..3 {
         let (rich_one, plain_one) = (rich[at], plain[at]);
-        assert!(rich_one.chroma() > 1.2 * plain_one.chroma(), "{rich_one:?} after {plain_one:?}");
+        assert!(rich_one.chroma() > 1.15 * plain_one.chroma(), "{rich_one:?} after {plain_one:?}");
         let apart = |print: &[Lab; 5]| print[at].colour_apart(print[(at + 1) % 3]);
         let (rich, plain) = (apart(&rich), apart(&plain));
         assert!(rich > 1.15 * plain, "{rich} apart instead of {plain}, from primary {at} on");
@@ -174,7 +174,7 @@ fn prints_bleach_bypass_with_little_colour_and_full_contrast() {
     let contrast = |print: &[Lab; 9]| print[7].lightness - print[6].lightness;
     let (hard, usual) = (contrast(&print), contrast(&plain));
     assert!(hard > usual + 4.0, "a contrast of {hard} after {usual}");
-    assert!(print[8].lightness < plain[8].lightness - 2.0, "{:?} is no dense black", print[8]);
+    assert!(print[8].lightness < plain[8].lightness - 1.5, "{:?} is no dense black", print[8]);
 }
 
 /// Two tints at once, which no balance could give.

@@ -1,5 +1,5 @@
-//! The glow around light: what crosses the film and comes back from the far side of its base, and what
-//! a mist filter in front of the lens strays.
+//! The glow around light: what crosses the film and comes back from the far side of its base, what the
+//! emulsion scatters sideways, and what a mist filter in front of the lens strays.
 //!
 //! Such a glow is wide and smooth, so it is worked out on square cells of a few pixels and drawn
 //! smoothly between them. The cells are fixed to the frame's corner, and beyond its border the
@@ -54,6 +54,11 @@ pub const BASE: Shape = Shape { inner: 240.0, falloff: 260.0, outer: 1000.0, max
 /// has no edge that would need cells as fine, and coarse ones make it cheap.
 pub const MIST: Shape = Shape::veil(750.0, 3000.0, 250);
 
+/// Irradiation: light that the crystals themselves scatter sideways through the emulsion, before any of it
+/// gets to the base. It hugs bright edges, where [`BASE`] leaves a gap and only starts from 240 um on,
+/// and ends long before [`MIST`] does. How far it goes is a proposal, not a measurement.
+pub const IRRADIATION: Shape = Shape::veil(85.0, 360.0, 1000);
+
 /// Points along each side of a cell at which the glow is sampled.
 const SAMPLES: u32 = 8;
 
@@ -100,8 +105,9 @@ impl Halation {
             total += *weight * twice(down) * twice(across);
         }
         if total == 0.0 {
-            // Tiny frames, whose pixels are too wide to tell the glow from its middle: under 150
-            // pixels for the ring of halation.
+            // Tiny frames, whose pixels are too wide to tell the glow from its middle. How tiny
+            // depends on the shape: under about 150 pixels on the long side for `BASE`, and about 300
+            // for `IRRADIATION`.
             (weights[0], total) = (1.0, 1.0);
         }
         let scale = 1.0 / (total * (cell * cell) as f64);

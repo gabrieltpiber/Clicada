@@ -16,7 +16,7 @@ Each film look is a development recipe. The films all start from the same simula
 | --- | --- |
 | **Tungsten** | Our night film, with warm light and red halos around lamps |
 | **Cyberpunk** | Indigo shadows, amber lamps and a wide glow |
-| **Daylight** | A film for the day, with natural colours and hardly any glow |
+| **Daylight** | A film for the day, with natural colours, clean blacks and a soft, warm glow |
 | **Midnight** | A cool blue glow |
 | **Silver** | Black and white |
 | **Neutral** | A plain render without film |

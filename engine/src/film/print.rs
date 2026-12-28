@@ -381,6 +381,21 @@ mod tests {
         }
     }
 
+    /// Unexposed film prints a clean black by day, and shadows stay apart right above it.
+    #[test]
+    fn prints_daylight_from_a_clean_black() {
+        let prints: Vec<_> = ramp(Look::Daylight, 0.0).map(|(_, print)| print).collect();
+        let at = |stops: i32| prints[((16 + stops) * 100) as usize];
+        let black = at(-16);
+        assert!(black.iter().all(|code| (9..=13).contains(code)), "{black:?}");
+        assert_eq!(at(0), [118; 3]);
+        for stops in -5..0 {
+            let (here, next) = (at(stops), at(stops + 1));
+            let apart = (0..3).all(|channel| next[channel] >= here[channel] + 3);
+            assert!(apart, "{here:?} and {next:?} at {stops}");
+        }
+    }
+
     #[test]
     fn keeps_a_print_that_a_look_does_not_change() {
         let plain = Print::new(&N500T).unwrap();
