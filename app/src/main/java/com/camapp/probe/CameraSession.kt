@@ -40,7 +40,7 @@ private fun TotalCaptureResult.reading(): ExposureReading? {
 private const val READING_MILLIS = 250L
 
 // A single ordered queue for all camera generations. Never block it with DNG encoding.
-internal val cameraQueue = Handler(HandlerThread("CamApp-Camera").apply { start() }.looper)
+internal val cameraQueue = Handler(HandlerThread("Clicada-Camera").apply { start() }.looper)
 private val writer = Executors.newSingleThreadExecutor()
 
 /**
@@ -338,7 +338,7 @@ internal class CameraSession(
             runCatching {
                 image.use { negatives.save(profile, result, it, photo.rotation, photo.recipe) }.also(photo.saved)
             }.onFailure {
-                Log.w("CamApp", "A photo couldn't be saved.", it)
+                Log.w("Clicada", "A photo couldn't be saved.", it)
                 photo.failed(CaptureProblem.NotSaved) // Here, as the session may be closed by now.
             }
             cameraQueue.post {
@@ -407,6 +407,6 @@ internal class CameraSession(
 
     /** A camera that is already gone can object, which must not keep the rest open. */
     private fun closeParts(vararg parts: () -> Unit) = closeAll(*parts) {
-        Log.w("CamApp", "Part of the camera did not close cleanly.", it)
+        Log.w("Clicada", "Part of the camera did not close cleanly.", it)
     }
 }

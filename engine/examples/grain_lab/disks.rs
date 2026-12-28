@@ -3,9 +3,9 @@
 
 use std::f64::consts::{LN_10, PI};
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::CLEAR;
-use camapp_engine::stock::{N500T, SLABS};
+use clicada_engine::dng::Area;
+use clicada_engine::film::CLEAR;
+use clicada_engine::stock::{N500T, SLABS};
 
 use crate::response::{Counts, Crowd, POPULATIONS, Response, Speed, level};
 use crate::tiles::{Draws, Exposed, Kernel};

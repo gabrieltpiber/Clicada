@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{mem, ptr};
 
-use camapp_engine::Result;
+use clicada_engine::Result;
 
 use super::buffer::{Buffer, Use};
 use super::device::{BINDINGS, Gpu, Programs, Push, check, made};
