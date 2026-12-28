@@ -38,6 +38,12 @@ internal class Frame(val negative: Negative, val recipe: Recipe, val scan: Scan,
 
     /** Whether all of it is being developed with grain, which takes longer than anything else. */
     val growingGrain: Boolean get() = scan is Scan.Developing && recipe.grain
+
+    /**
+     * Whether the rest of the frame waits while the [GrainInspector] is open, which would have to wait for all the grain
+     * otherwise. It needs a photo to look at for that.
+     */
+    val yieldsToInspector: Boolean get() = growingGrain && shown != null
 }
 
 /** What a screen's status line reports: the task it is running, or how its last one went. */

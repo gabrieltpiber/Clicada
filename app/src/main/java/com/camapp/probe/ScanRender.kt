@@ -7,14 +7,14 @@ import com.camapp.probe.image.decodeScaledJpeg
 import com.camapp.probe.image.within
 import com.camapp.probe.render.NeutralRenderer
 import com.camapp.probe.render.Region
-import java.io.ByteArrayOutputStream
 import java.io.File
 
-private const val PREVIEW_EDGE = 2048f
-internal const val JPEG_QUALITY = 95
+/** Enough for every pixel of a photo of 12 megapixels, as a smaller preview would blur its grain. */
+internal const val PREVIEW_EDGE = 4096f
 
-/** Room for a smooth scan from the start. With grain, the JPEG can still outgrow it once. */
-private const val PIXELS_PER_JPEG_BYTE = 2
+/** What a preview makes do with if there isn't enough memory for more. */
+internal const val FALLBACK_PREVIEW_EDGE = 2048f
+internal const val JPEG_QUALITY = 95
 
 /** What [renderJpeg] does. */
 internal typealias RenderJpeg =
@@ -42,14 +42,14 @@ internal fun renderJpeg(
     onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
 ): ByteArray {
     val full = renderWhole(file, recipe, checkActive, threads, onProgress)
-    val compressed = try {
+    val jpeg = try {
         checkActive()
-        compress(full)
+        encode(full)
     } finally {
-        full.recycle() // Before the JPEG is copied out, so memory never holds all three.
+        full.recycle()
     }
     checkActive()
-    return compressed.toByteArray()
+    return jpeg
 }
 
 /** Renders [file] like [renderJpeg], and previews it without decoding that JPEG again. */
@@ -76,18 +76,17 @@ internal fun finishScan(
     var made: Bitmap? = null
     try {
         checkActive()
-        val compressed = compress(full)
+        val jpeg = encode(full)
         checkActive()
         val preview = makePreview(full)
         made = preview
-        full.recycle() // Before the JPEG is copied out, as in renderJpeg.
         checkActive()
-        return Scan.Ready(recipe, preview.asImageBitmap(), size.width, size.height, compressed.toByteArray())
+        return Scan.Ready(recipe, preview.asImageBitmap(), size.width, size.height, jpeg)
     } catch (t: Throwable) { // Running out of memory too.
         made?.recycle()
         throw t
     } finally {
-        full.recycle() // Does nothing the second time.
+        full.recycle()
     }
 }
 
@@ -108,7 +107,7 @@ internal fun renderRegion(
 
 /** Previews a [jpeg] that was made with [recipe] before. */
 internal fun decodeScan(recipe: Recipe, jpeg: ByteArray): Scan.Ready {
-    val (full, preview) = decodeScaledJpeg(jpeg, PREVIEW_EDGE)
+    val (full, preview) = asLargeAsFits { decodeScaledJpeg(jpeg, it) }
     return Scan.Ready(recipe, preview.asImageBitmap(), full.width, full.height, jpeg)
 }
 
@@ -125,11 +124,8 @@ private fun renderWhole(
     )
 }
 
-/** The JPEG of [full], still to be copied out. */
-private fun compress(full: Bitmap) =
-    ByteArrayOutputStream(full.width * full.height / PIXELS_PER_JPEG_BYTE).also {
-        check(full.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it)) { "JPEG encoding failed." }
-    }
+private fun encode(full: Bitmap): ByteArray =
+    NeutralRenderer.encodeJpeg(full, JPEG_QUALITY, NeutralRenderer.DEFAULT_THREADS)
 
 /**
  * A copy of [full] that is only for drawing, like those of [decodeScan]. It stays when [full] is recycled.
@@ -138,13 +134,21 @@ private fun compress(full: Bitmap) =
 internal fun previewOf(
     full: Bitmap,
     copy: (Bitmap, Bitmap.Config) -> Bitmap? = { bitmap, config -> bitmap.copy(config, false) },
-): Bitmap {
-    val size = Size(full.width, full.height).within(PREVIEW_EDGE)
+): Bitmap = asLargeAsFits { edge ->
+    val size = Size(full.width, full.height).within(edge)
     val scaled = Bitmap.createScaledBitmap(full, size.width, size.height, true)
     try {
-        val preview = copy(scaled, Bitmap.Config.HARDWARE) ?: copy(scaled, Bitmap.Config.ARGB_8888)
-        return checkNotNull(preview) { "The preview couldn't be made." }
+        copy(scaled, Bitmap.Config.HARDWARE)
+            ?: copy(scaled, Bitmap.Config.ARGB_8888)
+            ?: throw OutOfMemoryError("The preview couldn't be made.")
     } finally {
         if (scaled !== full) scaled.recycle() // It can be the very same if there is nothing to scale.
     }
+}
+
+/** What [make] makes of a preview with this many pixels on the long side, or fewer if memory runs out. */
+internal inline fun <T> asLargeAsFits(make: (edge: Float) -> T): T = try {
+    make(PREVIEW_EDGE)
+} catch (_: OutOfMemoryError) {
+    make(FALLBACK_PREVIEW_EDGE)
 }

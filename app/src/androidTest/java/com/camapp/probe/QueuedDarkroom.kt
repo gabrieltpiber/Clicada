@@ -246,15 +246,18 @@ internal abstract class QueuedDarkroom {
         name: String,
         look: Look = checkNotNull(model.newPhotoLook),
         kit: CameraKit? = null,
-    ): File {
+    ): File = capture(name, Recipe(look, kit = kit))
+
+    protected fun capture(name: String, recipe: Recipe): File {
         val file = File(originals, name).apply { writeText("The negative $name") }
-        model.registerCapture(file, Recipe(look, kit = kit))
+        model.registerCapture(file, recipe)
         return file
     }
 
-    protected fun developed(name: String = "CAM_1_1.dng"): QueueFrame {
+    /** Takes a photo with [recipe], and has the queue develop it. Most tests need no grain. */
+    protected fun developed(name: String = "CAM_1_1.dng", recipe: Recipe = Recipe()): QueueFrame {
         show()
-        capture(name)
+        capture(name, recipe)
         return awaitStage(1, Stage.Ready)
     }
 

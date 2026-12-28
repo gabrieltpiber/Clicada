@@ -8,6 +8,7 @@ import android.util.Size
 import com.camapp.probe.queue.RecipeNotes
 import com.camapp.probe.render.NeutralRenderer
 import com.camapp.probe.render.NeutralRenderer.MAX_BYTES
+import com.camapp.probe.render.NeutralRenderer.MIN_GRAIN_SIDE
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -25,15 +26,15 @@ private const val IMPORTED = "IMP_"
 
 /**
  * The private originals. A DNG appears here whole or not at all, and is never changed afterwards.
- * An import only becomes one if [requireDevelopable] accepts it. Until a new one is on the roll, one of
- * the [notes] says what to develop it with. An import without that note is refused, as it can be repeated. A
- * photo can't, so it is kept all the same.
+ * An import only becomes one if [check] accepts it, which returns the long side of its scan. Until a new one is on
+ * the roll, one of the [notes] says what to develop it with. An import without that note is refused, as it can be
+ * repeated. A photo can't, so it is kept all the same.
  *
  * [roomToDevelop] tells whether there is space for another original of so many bytes and for what comes of it.
  */
 internal class Negatives(
     private val directory: File,
-    private val requireDevelopable: (File) -> Unit = { NeutralRenderer.check(it) },
+    private val check: (File) -> Int = NeutralRenderer::check,
     private val notes: RecipeNotes = RecipeNotes(directory),
     private val roomToDevelop: (Long) -> Boolean = { directory.usableSpace > it + HEADROOM },
 ) {
@@ -47,6 +48,9 @@ internal class Negatives(
      * roll loses that.
      */
     class Capture(val file: File, val noted: Boolean)
+
+    /** The original of a photo that was just imported, and the recipe to develop it with. */
+    class Import(val file: File, val recipe: Recipe)
 
     /** Ask before taking a photo. One that was taken is kept if it fits at all, see [capture]. */
     fun hasRoom(size: Size) = roomToDevelop(mosaicBytes(size.width, size.height))
@@ -86,36 +90,43 @@ internal class Negatives(
         val file = commit(
             CAPTURED,
             hasRoom = { directory.usableSpace > bytes + HEADROOM },
-            recipe,
             write,
+            recipeFor = { recipe },
             unnoted = { noted = false },
         )
         return Capture(file, noted)
     }
 
     /**
-     * Copies a DNG from outside the app, to be developed with [recipe]. Judges it only by its contents.
-     * Refusals are IllegalArgumentExceptions whose message can be shown.
+     * Copies a DNG from outside the app, to be developed with [recipe]. One that is too small for grain goes without,
+     * or it would only fail. Judges it only by its contents. Refusals are IllegalArgumentExceptions whose message
+     * can be shown.
      */
-    fun admit(source: InputStream, recipe: Recipe): File = commit(
-        IMPORTED,
-        hasRoom = { roomToDevelop(MAX_BYTES) },
-        recipe,
-        write = source::copyWithinLimit,
-        verify = requireDevelopable,
-        unnoted = { throw IllegalArgumentException("clicada couldn't store its look. Check free storage and try again.", it) },
-    )
+    fun admit(source: InputStream, recipe: Recipe): Import {
+        var fitting = recipe
+        val file = commit(
+            IMPORTED,
+            hasRoom = { roomToDevelop(MAX_BYTES) },
+            write = source::copyWithinLimit,
+            recipeFor = {
+                if (check(it) < MIN_GRAIN_SIDE) fitting = recipe.smooth
+                fitting
+            },
+            unnoted = { throw IllegalArgumentException("clicada couldn't store its look. Check free storage and try again.", it) },
+        )
+        return Import(file, fitting)
+    }
 
     /**
-     * Each prefix must have a single writer: its .part files are taken for leftovers and deleted. If the note
-     * of the [recipe] fails, [unnoted] decides: the original is dropped if that throws, and kept otherwise.
+     * Each prefix must have a single writer: its .part files are taken for leftovers and deleted. [recipeFor] returns
+     * what to develop the finished file with, or refuses it. If the note of that fails, [unnoted] decides: the original
+     * is dropped if that throws, and kept otherwise.
      */
     private fun commit(
         prefix: String,
         hasRoom: () -> Boolean,
-        recipe: Recipe,
         write: (OutputStream) -> Unit,
-        verify: (File) -> Unit = {},
+        recipeFor: (File) -> Recipe,
         unnoted: (IOException) -> Unit,
     ): File {
         directory.listFiles { file -> file.name.startsWith(prefix) && file.extension == "part" }
@@ -131,7 +142,7 @@ internal class Negatives(
                 write(stream)
                 stream.fd.sync()
             }
-            verify(temporary)
+            val recipe = recipeFor(temporary)
             check(temporary.length() > 0) { "Could not finish DNG." }
             try {
                 notes.write(target, recipe.format()) // First, or a crash right after the rename would lose it.

@@ -50,7 +50,7 @@ internal class DarkroomPrintTest : QueuedDarkroom() {
         onMain { model.setGrain(true) }
         val grainy = awaitScan(taken.grainy)
         await { frame(1)?.takeIf { it.scan?.recipe == grainy.recipe.format() } }
-        assertEquals(taken.format(), onMain { frame(1)?.recipe })
+        assertEquals(taken.grainy.format(), onMain { frame(1)?.recipe })
 
         // The original is on screen already, but the grain still has to go.
         onMain { model.compareOriginal() }

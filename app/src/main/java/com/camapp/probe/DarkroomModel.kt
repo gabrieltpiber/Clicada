@@ -56,8 +56,8 @@ private class Opening(val negative: Negative, val recipe: Recipe, val scan: Scan
 
 /**
  * The darkroom's state. It survives rotation, and reopens the same frame with the same recipe after
- * process death. Other than that, a photo opens as it last came out. It only has grain then if that scan
- * is still there, so that opening a photo never makes anyone wait for grain.
+ * process death. Other than that, a photo opens as it last came out. It only has crystals then if that scan
+ * is still there, so that opening a photo never makes anyone wait for those.
  *
  * The [queue] develops the roll while no photo is open and the [phone] allows it. [render] turns an
  * original into a JPEG on a background thread, see [renderJpeg]. [renderOpen] does the same for the open photo
@@ -400,7 +400,7 @@ internal class DarkroomModel(
 
     private suspend fun asItWas(negative: Negative): Opening {
         val grainy = desk.grainScan(negative.file)
-        return Opening(negative, grainy?.recipe ?: desk.recipeOf(negative.file) ?: Recipe(), grainy)
+        return Opening(negative, grainy?.recipe ?: desk.recipeOf(negative.file) ?: Recipe.starting(), grainy)
     }
 
     /** What to open once [original] is missing: the scan that the queue has of it, if any. */
@@ -553,19 +553,11 @@ internal class DarkroomModel(
     /**
      * Looks closer at the photo on screen, or goes back to the whole frame. See [GrainInspector.open]. A
      * comparison of the whole frame ends, as the microscope looks at the film. If the whole frame is still
-     * [getting its grain][Frame.growingGrain], that is turned off, or the microscope would have to wait.
+     * [getting its grain][Frame.growingGrain], that starts over once the user is back, or the microscope would have
+     * to wait.
      */
     fun inspect(mode: InspectionMode, fx: Float = .5f, fy: Float = .5f) {
-        val before = frame?.shown
-        if (mode != InspectionMode.Frame) {
-            session?.endComparison()
-            // Back to the smooth scan. If the photo has none in this look yet, one doesn't take long.
-            if (frame?.growingGrain == true) setGrain(false)
-        }
-        // Ending the comparison can leave no scan, if the film was never finished. The one from before is as large,
-        // unless it is an original that another kit has cropped.
-        val scan = before?.takeIf { it.recipe.kit == frame?.recipe?.kit } ?: frame?.shown
-        inspector.open(mode, scan, fx, fy)
+        session?.inspect(mode, fx, fy)
     }
 
     private fun settleSaved(scan: Scan.Ready, saved: Boolean) {
@@ -597,10 +589,11 @@ internal class DarkroomModel(
         failure = { "Not imported. ${refusal(it)}" },
     ) {
         readingLook.join()
-        val recipe = Recipe(newPhotoLook ?: factoryLook) // Now, as the copy takes a while.
+        val recipe = Recipe.starting(newPhotoLook ?: factoryLook) // Now, as the copy takes a while.
         desk.takeStock() // The app may have only just started, after Android stopped it behind the file picker.
         val enlisted = ProviderInput(stallMillis) { openImport(source) }.lend(imports) {
-            desk.enlist(negatives.admit(it, recipe), recipe)
+            val import = negatives.admit(it, recipe)
+            desk.enlist(import.file, import.recipe)
         }
         if (enlisted) "Imported. Open it to see the photo."
         else "Imported. The original is safe." // What keeps it off the roll is up to waitingToJoin.
@@ -664,7 +657,7 @@ internal class DarkroomModel(
 
 /** The only queue of the [app]. Its default recipe never changes, whatever new photos are to start with. */
 internal fun queueOf(app: Application): FrameQueue =
-    FrameQueue.of(app, Recipe().format(), Recipes(File(app.noBackupFilesDir, "recipes")))
+    FrameQueue.of(app, Recipe.starting().format(), Recipes(File(app.noBackupFilesDir, "recipes")))
 
 private fun lookNotSaved(look: Look) = Notice(
     "New photos start as ${look.label} only until clicada restarts. Check free storage, then choose it again.",

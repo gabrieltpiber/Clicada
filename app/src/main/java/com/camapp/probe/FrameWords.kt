@@ -27,7 +27,7 @@ internal val QueueFrame.detail: String
     }
 
 /**
- * What the roll shows of a frame, or will once it is developed. Only a scan can have grain. Null if the recipe makes
+ * What the roll shows of a frame, or will once it is developed. Only a scan can have crystals. Null if the recipe makes
  * no sense.
  */
 internal val QueueFrame.print: Recipe?

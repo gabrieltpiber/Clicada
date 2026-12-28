@@ -5,8 +5,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import com.camapp.probe.image.decodeScaledJpeg
 import com.camapp.probe.render.Look
-import java.io.ByteArrayOutputStream
+import com.camapp.probe.render.NeutralRenderer
 import java.util.concurrent.CancellationException
 import kotlin.math.abs
 import org.junit.Assert.*
@@ -17,7 +19,7 @@ class ScanRenderTest {
     private val recipe = Recipe(Look.Silver)
 
     @Test fun previewsALargeScanLikeItsJpeg() {
-        for ((width, height) in listOf(3000 to 1000, 1000 to 3000, 4080 to 3060)) {
+        for ((width, height) in listOf(5000 to 1000, 1000 to 5000, 4097 to 300)) {
             val full = halves(width, height)
             val jpeg = jpegOf(full)
             val scan = finishScan(full, recipe)
@@ -25,13 +27,13 @@ class ScanRenderTest {
             assertArrayEquals(jpeg, scan.jpeg)
             assertEquals(recipe, scan.recipe)
             assertSameLook(decodeScan(recipe, jpeg), scan)
-            assertEquals(2048, maxOf(scan.preview.width, scan.preview.height))
+            assertEquals(4096, maxOf(scan.preview.width, scan.preview.height))
         }
     }
 
-    /** It must not be the very bitmap that is recycled. */
+    /** Those of the Galaxy S23 count as small. It must not be the very bitmap that is recycled. */
     @Test fun previewsASmallScanAsItIs() {
-        for ((width, height) in listOf(120 to 80, 2048 to 1536, 1 to 1)) {
+        for ((width, height) in listOf(120 to 80, 4080 to 3060, 2709 to 4064, 1 to 1)) {
             val full = halves(width, height)
             val jpeg = jpegOf(full)
             val scan = finishScan(full, recipe)
@@ -72,20 +74,43 @@ class ScanRenderTest {
             { null },
         )
         for ((index, copy) in copies.withIndex()) {
-            val full = halves(3000, 1000)
-            var scaled: Bitmap? = null
+            val full = halves(5000, 1000)
+            val scaled = mutableListOf<Bitmap>()
+            val widths = mutableSetOf<Int>()
             val failure = runCatching {
                 previewOf(full) { bitmap, config ->
-                    scaled = bitmap
+                    scaled += bitmap
+                    widths += bitmap.width
                     copy(config)
                 }
             }.exceptionOrNull()
-            assertTrue("Copy $index: $failure", failure is OutOfMemoryError || failure is IllegalStateException)
-            assertNotSame(full, scaled)
-            assertTrue("Copy $index", scaled!!.isRecycled)
+            assertTrue("Copy $index: $failure", failure is OutOfMemoryError)
+            assertEquals("Copy $index", setOf(4096, 2048), widths)
+            assertTrue("Copy $index", scaled.all { it !== full && it.isRecycled })
             assertFalse("Copy $index", full.isRecycled) // That is up to finishScan.
             full.recycle()
         }
+    }
+
+    /** With a photo of the Galaxy S23, the first try copies the very scan, which has to survive that. */
+    @Test fun makesDoWithASmallerPreviewIfMemoryIsShort() {
+        for (refuse in listOf<() -> Bitmap?>({ throw OutOfMemoryError() }, { null })) {
+            val scan = finishScan(halves(4064, 2709), recipe, { full ->
+                previewOf(full) { bitmap, config -> if (bitmap.width > 2048) refuse() else bitmap.copy(config, false) }
+            })
+            assertEquals(2048 to 1365, scan.preview.width to scan.preview.height)
+            assertEquals(4064 to 2709, scan.width to scan.height)
+            val (size, decoded) = decodeScaledJpeg(scan.jpeg, 2048f)
+            assertSameLook(Scan.Ready(recipe, decoded.asImageBitmap(), size.width, size.height, scan.jpeg), scan)
+        }
+        val edges = mutableListOf<Float>()
+        assertThrows(OutOfMemoryError::class.java) {
+            asLargeAsFits<Unit> {
+                edges += it
+                throw OutOfMemoryError()
+            }
+        }
+        assertEquals(listOf(4096f, 2048f), edges)
     }
 
     /** Red on the left and blue on the right. */
@@ -98,7 +123,7 @@ class ScanRenderTest {
     }
 
     private fun jpegOf(bitmap: Bitmap): ByteArray =
-        ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }.toByteArray()
+        NeutralRenderer.encodeJpeg(bitmap, JPEG_QUALITY, threads = 1)
 
     private fun assertSameLook(expected: Scan.Ready, actual: Scan.Ready) {
         assertEquals(expected.width to expected.height, actual.width to actual.height)

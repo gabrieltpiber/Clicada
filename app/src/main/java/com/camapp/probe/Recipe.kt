@@ -50,6 +50,13 @@ internal data class Recipe(
     /** This without grain. */
     val smooth: Recipe get() = revised(grain = false)
 
+    /**
+     * What the queue is to develop a photo with that the user has as this. It has the time for soft clouds, but not for
+     * crystals: only the editor ever makes those, and the queue keeps no more than its scan of them. Without that
+     * scan, the photo is smooth.
+     */
+    val queued: Recipe get() = if (texture == GrainTexture.Crystals) smooth else this
+
     /** This with grain: its own if it has any, or else soft clouds. */
     val grainy: Recipe get() = if (grain) this else revised(grain = true, texture = GrainTexture.Clouds)
 
@@ -85,6 +92,9 @@ internal data class Recipe(
         if (texture == GrainTexture.Crystals) "" else "\ntexture=${texture.name}"
 
     companion object {
+        /** What a new photo starts with. On any film that includes soft clouds, unless the photo is too small for grain. */
+        fun starting(look: Look = factoryLook, kit: CameraKit? = null) = Recipe(look, kit = kit).grainy
+
         /** [look] and [kit], with [grain] and [adjustments] if the look can have any, and a [texture] if it has grain. */
         fun of(
             look: Look,

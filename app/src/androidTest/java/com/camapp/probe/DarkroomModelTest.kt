@@ -1,6 +1,5 @@
 package com.camapp.probe
 
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.SystemClock
@@ -16,7 +15,6 @@ import com.camapp.probe.render.Look
 import com.camapp.probe.render.NeutralRenderer
 import com.camapp.probe.render.Tag
 import com.camapp.probe.render.longs
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
 import kotlinx.coroutines.flow.first
@@ -619,6 +617,8 @@ internal class DarkroomModelTest : QueuedDarkroom() {
         // Just wide enough for grain, and no taller than it has to be.
         val negative = importNegative(ChartDng.encode(orientation = 1, across = 13))
         onMain { model.develop(negative) }
+        await { model.frame }
+        onMain { model.setGrain(false) }
         val smooth = awaitScan(Recipe())
         onMain {
             model.setGrain(true)
@@ -667,7 +667,8 @@ internal class DarkroomModelTest : QueuedDarkroom() {
     /** Not all of them are a single word, and Gallery must keep the rest as it is too. */
     @Test fun aJpegIsNamedAfterItsLookToTheLetter() {
         val negative = openNegative()
-        for (look in Look.entries.filterNot { it.label.all(Char::isLetter) }) {
+        // A look that is no longer offered comes last, as giving that up has to be confirmed.
+        for (look in Look.entries.filterNot { it.label.all(Char::isLetter) }.sortedByDescending { it.offered }) {
             onMain { model.choose(look) }
             val scan = awaitScan(Recipe(look))
             onMain { model.saveJpeg(negative, scan) }
@@ -729,10 +730,38 @@ internal class DarkroomModelTest : QueuedDarkroom() {
         awaitScan(silver)
         await { (queuedRecipe() == silver.format()).takeIf { it } }
         requeue(Recipe(Look.Midnight))
-        onMain { model.setGrain(true) }
-        awaitScan(silver.grainy)
+        val crystals = silver.copy(grain = true) // Of these, the queue only has the look to remember.
+        onMain { model.develop(negative, crystals) }
+        awaitScan(crystals)
         SystemClock.sleep(300) // Long enough to write it, if it was going to be.
         assertEquals(Recipe(Look.Midnight).format(), queuedRecipe())
+    }
+
+    /** The chart is as small as it looks, and the sliver as long as a whole frame. */
+    @Test fun anImportHasSoftCloudsUnlessItIsTooSmall() {
+        openNegative()
+        assertEquals(Recipe().format() to Recipe().format(), queuedFrame().run { recipe to firstRecipe })
+        awaitScan(Recipe())
+        assertEquals("As shot", printStatus(Recipe(), await { model.originalRecipe }))
+        onMain { model.setGrain(true) } // Then the user still hears why it can't have any.
+        val failure = await { model.frame?.scan as? Scan.Failed }
+        assertTrue(failure.reason, "1000 pixels" in failure.reason)
+        onMain { model.closeFrame() }
+
+        val sliver = importSliver()
+        val clouds = Recipe(grain = true, texture = GrainTexture.Clouds)
+        val entry = runBlocking { queue.find(sliver.file)!! }
+        assertEquals(clouds.format() to clouds.format(), entry.run { recipe to firstRecipe })
+        onMain { model.develop(sliver) }
+        await { model.frame?.takeIf { it.negative == sliver } }
+        val scan = awaitScan(clouds)
+        assertArrayEquals(render(sliver, clouds), scan.jpeg)
+        assertEquals("As shot", printStatus(clouds, await { model.originalRecipe }))
+        onMain { model.closeFrame() }
+
+        onMain { model.chooseNewPhotoLook(Look.Neutral) }
+        val plain = importSliver()
+        assertEquals(Recipe(Look.Neutral).format(), runBlocking { queue.find(plain.file)!! }.recipe)
     }
 
     @Test fun explainsWhyAFileWasRefused() {
@@ -895,10 +924,8 @@ internal class DarkroomModelTest : QueuedDarkroom() {
 
     /** The JPEG the darkroom should make of [negative]. The engine always draws the same pixels. */
     private fun render(negative: Negatives.Negative, recipe: Recipe): ByteArray {
-        val jpeg = ByteArrayOutputStream()
-        NeutralRenderer.render(negative.file, recipe.look, recipe.grain, recipe.adjustments)
-            .compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpeg)
-        return jpeg.toByteArray()
+        val scan = with(recipe) { NeutralRenderer.render(negative.file, look, grain, adjustments, texture = texture) }
+        return NeutralRenderer.encodeJpeg(scan, JPEG_QUALITY, threads = 1)
     }
 
     /** A sliver of film, as long as a whole frame but only four pixels high, so that its grain is quick. */

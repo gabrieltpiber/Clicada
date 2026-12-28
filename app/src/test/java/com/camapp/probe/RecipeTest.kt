@@ -174,6 +174,25 @@ class RecipeTest {
         assertEquals(Recipe(Look.Neutral), Recipe(Look.Neutral).grainy)
     }
 
+    @Test fun newPhotosStartWithSoftCloudsOnAnyFilm() {
+        assertEquals(Recipe(Look.Daylight, grain = true, texture = GrainTexture.Clouds), Recipe.starting())
+        for (kit in listOf(null, CameraKit(FilmBody.Super16))) for (look in Look.entries) {
+            val recipe = Recipe.starting(look, kit)
+            assertEquals(look to kit, recipe.look to recipe.kit)
+            assertEquals("$look", look.film, recipe.grain)
+            assertEquals("$look", Recipe(look, kit = kit), recipe.smooth)
+            assertFalse(recipe.adjusted)
+            assertEquals(recipe, Recipe.parse(recipe.format()))
+        }
+    }
+
+    @Test fun theQueueTakesEverythingButCrystals() {
+        val kit = CameraKit(FilmBody.Super16)
+        val clouds = Recipe(Look.Silver, grain = true, tuned, kit, GrainTexture.Clouds)
+        for (recipe in listOf(clouds, clouds.smooth, clouds.neutral)) assertEquals(recipe, recipe.queued)
+        assertEquals(clouds.smooth, clouds.copy(texture = GrainTexture.Crystals).queued)
+    }
+
     @Test fun losesItsTextureWithItsGrain() {
         val clouds = Recipe(Look.Silver, grain = true, texture = GrainTexture.Clouds)
         assertEquals(Recipe(Look.Silver), clouds.smooth)

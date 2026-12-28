@@ -688,13 +688,15 @@ class FrameQueueTest {
         assertEquals(DevelopmentOutcome.Idle, app.develop())
 
         // So does giving it up. The scan is still there until then.
-        app.queue.redevelop(app.frame(1).original) { COOL.takeIf { _ -> it == grainyCool } }
+        app.queue.redevelop(app.frame(1).original) { frame -> COOL.takeIf { frame.scan?.recipe == grainyCool } }
         assertEquals(listOf(change, listOf(COOL, "Waiting", grainyCool)), changes())
-        // By now there is nothing left to give up.
-        app.queue.redevelop(app.frame(1).original) { throw AssertionError("Asked about a frame that waits") }
         assertEquals(DevelopmentOutcome.Developed, app.develop())
-        app.queue.redevelop(app.frame(1).original) { madeWith -> null.also { assertEquals(COOL, madeWith) } }
+        app.queue.redevelop(app.frame(1).original) { frame -> null.also { assertEquals(COOL, frame.scan?.recipe) } }
         assertEquals(Stage.Ready, app.frame(1).stage)
+        // A frame can also change before it has any scan.
+        app.register("CAM_2_1.dng")
+        app.queue.redevelop(app.frame(2).original) { frame -> COOL.also { assertNull(frame.scan) } }
+        assertEquals(COOL to Stage.Waiting, app.frame(2).run { recipe to stage })
     }
 
     /** The worker is free to start on the frame while the files of its scan are being written. */

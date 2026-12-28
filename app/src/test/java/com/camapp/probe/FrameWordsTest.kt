@@ -62,12 +62,25 @@ class FrameWordsTest {
         val ready = frame(Stage.Ready).copy(recipe = taken.format(), firstRecipe = taken.format())
         assertFalse(ready.edited)
         assertTrue(ready.copy(recipe = Recipe(Look.Ochre).format()).edited)
-        // The queue never has the grain in its own recipe.
+        // The queue never has crystals in its own recipe.
         val grainy = scan.copy(recipe = taken.copy(grain = true).format())
         assertTrue(ready.copy(scan = grainy).edited)
         // A scan from before the last change says nothing about the next.
         assertFalse(ready.copy(stage = Stage.Waiting, scan = grainy).edited)
         assertFalse(frame(Stage.Ready).edited)
+    }
+
+    @Test fun aPhotoWithTheGrainItWasTakenWithIsAsShot() {
+        val taken = Recipe.starting(Look.Silver)
+        val waiting = frame(Stage.Waiting).copy(recipe = taken.format(), firstRecipe = taken.format())
+        val ready = waiting.copy(stage = Stage.Ready, scan = scan.copy(recipe = taken.format()))
+        for (frame in listOf(waiting, ready)) {
+            assertEquals(taken, frame.print)
+            assertFalse(frame.edited)
+        }
+        assertEquals("As shot", printStatus(taken, taken))
+        assertEquals("Edited", printStatus(taken.smooth, taken))
+        assertTrue(waiting.copy(recipe = taken.smooth.format()).edited)
     }
 
     @Test fun saysWhetherAPrintIsEditedOnlyOnceTheOriginalIsKnown() {

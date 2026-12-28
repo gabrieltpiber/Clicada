@@ -76,15 +76,23 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
     // The shape of the photo itself, for the drawing of the one body that turns with it.
     var wide by rememberSaveable(negative.file.name) { mutableStateOf(true) }
     frame.shown?.wideNegative?.let { SideEffect { wide = it } }
+    var fullscreen by rememberSaveable(negative.file.name) { mutableStateOf(false) }
     val inspection = model.inspector.view
+    val choosing = sheet.takeUnless { missing }
+    // Forgotten rather than hidden, so that it doesn't come back by itself once there is a photo again.
+    if (fullscreen && (frame.shown == null || inspection != null || choosing != null)) SideEffect { fullscreen = false }
     if (inspection != null) {
         Microscope(model, inspection, listOfNotNull(entry?.label, negative.label).joinToString("   ·   "))
+        return
+    }
+    val shown = frame.shown
+    if (fullscreen && shown != null && choosing == null) {
+        FullscreenPhoto(frame, shown, model.showingOriginal, zoom) { fullscreen = false }
         return
     }
     // While the photo shows something else for comparison, the controls stay with the print that they change.
     val recipe = model.compared ?: frame.recipe
     val landscape = isLandscape()
-    val choosing = sheet.takeUnless { missing }
     val close = { sheet = null }
     // Neutral has nothing to adjust, but the next film has its adjustments open again.
     val expanded = adjusting && recipe.film
@@ -108,12 +116,13 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
                             back = "All photos",
                             leave = model::closeFrame,
                         ) {
+                            IconButton({ fullscreen = true }, enabled = shown != null) { Icon(expand, "Fullscreen") }
                             val roll = frames.orEmpty()
                             Turn("Newer photo", 90f, roll.neighbour(negative.file, newer = true), model::open)
                             Turn("Older photo", 270f, roll.neighbour(negative.file, newer = false), model::open)
                         }
                     },
-                    content = { PrintStage(model, frame, missing, zoom, it) },
+                    content = { PrintStage(model, frame, missing, zoom, it) { fullscreen = true } },
                     caption = {
                         PhotoCaption(
                             frame,
@@ -236,7 +245,14 @@ private fun ReplaceDialog(
 
 /** The photo on a dark mat. A tag says so while that isn't the print but the original. */
 @Composable
-private fun PrintStage(model: DarkroomModel, frame: Frame, missing: Boolean, zoom: Zoom, modifier: Modifier) {
+private fun PrintStage(
+    model: DarkroomModel,
+    frame: Frame,
+    missing: Boolean,
+    zoom: Zoom,
+    modifier: Modifier,
+    enlarge: () -> Unit,
+) {
     Box(
         modifier
             .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -245,26 +261,36 @@ private fun PrintStage(model: DarkroomModel, frame: Frame, missing: Boolean, zoo
             .padding(8.dp),
         Alignment.Center,
     ) {
-        ScanView(frame, missing, model.comparing, zoom) { model.develop(frame.negative, it) }
+        ScanView(frame, missing, model.comparing, zoom, enlarge) { model.develop(frame.negative, it) }
         if (model.showingOriginal && frame.shown != null) {
-            Text(
-                if (frame.scan is Scan.Developing) "Developing the original…" else "As shot",
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp)
-                    .background(Color.Black.copy(alpha = .85f), MaterialTheme.shapes.small)
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                    .clearAndSetSemantics {}, // The caption says the same.
-                color = TactilePalette.paper,
-                style = MaterialTheme.typography.labelLarge,
-            )
+            // The caption says the same.
+            OriginalTag(frame, Modifier.align(Alignment.BottomCenter).clearAndSetSemantics {})
         }
     }
 }
 
+/** Says over the photo that this is the original, or that it is on its way. */
+@Composable
+internal fun OriginalTag(frame: Frame, modifier: Modifier) = Text(
+    if (frame.scan is Scan.Developing) "Developing the original…" else "As shot",
+    modifier
+        .padding(bottom = 12.dp)
+        .background(Color.Black.copy(alpha = .85f), MaterialTheme.shapes.small)
+        .padding(horizontal = 14.dp, vertical = 6.dp),
+    color = TactilePalette.paper,
+    style = MaterialTheme.typography.labelLarge,
+)
+
 /** The photo to look at can come from an earlier recipe, and then [PhotoCaption] says so. */
 @Composable
-private fun ScanView(frame: Frame, missing: Boolean, comparing: Boolean, zoom: Zoom, develop: (Recipe) -> Unit) {
+private fun ScanView(
+    frame: Frame,
+    missing: Boolean,
+    comparing: Boolean,
+    zoom: Zoom,
+    enlarge: () -> Unit,
+    develop: (Recipe) -> Unit,
+) {
     val recipe = frame.recipe
     val shown = frame.shown
     val scan = frame.scan
@@ -282,8 +308,7 @@ private fun ScanView(frame: Frame, missing: Boolean, comparing: Boolean, zoom: Z
             OutlinedButton({ develop(recipe) }) { Text("Try again") }
         }
     } else if (shown != null) {
-        val description = "${shown.recipe.label} render of ${frame.negative.label}"
-        ZoomablePhoto(shown.preview, description, zoom, Modifier.fillMaxSize())
+        ZoomablePhoto(shown.preview, frame.describe(shown), zoom, Modifier.fillMaxSize(), "View fullscreen", enlarge)
     } else {
         Message(
             if (missing) "Opening the photo…" else "Developing ${recipe.label}…",
@@ -303,6 +328,16 @@ private fun ScanView(frame: Frame, missing: Boolean, comparing: Boolean, zoom: Z
             }
         }
     }
+}
+
+/** What a screen reader says for the [shown] photo. Says that it is the original if [showingOriginal]. */
+internal fun Frame.describe(shown: Scan.Ready, showingOriginal: Boolean = false): String {
+    val state = when {
+        !showingOriginal -> ""
+        scan is Scan.Developing -> ", developing the original"
+        else -> ", as shot"
+    }
+    return "${shown.recipe.label} render of ${negative.label}$state"
 }
 
 /** Saves the photo on screen, or a copy of its original. */

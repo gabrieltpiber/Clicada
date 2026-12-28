@@ -7,7 +7,7 @@ package com.camapp.probe
  *
  * Nothing here is synchronized.
  */
-internal class RecentScans(private val maxScans: Int = 3, private val maxBytes: Long = 16L shl 20) {
+internal class RecentScans(private val maxScans: Int = 3, private val maxBytes: Long = 32L shl 20) {
     /** The one used longest ago comes first. */
     private val jpegs = LinkedHashMap<Recipe, ByteArray>(8, .75f, true)
 

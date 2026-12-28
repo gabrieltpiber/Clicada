@@ -35,14 +35,14 @@ internal class RecentLooksTest : QueuedDarkroom() {
         val entry = developed()
         val smooth = openPhoto(entry, daylight)
         val grain = setGrain(true)
-        assertKept(grainy, queued = daylight, grain)
+        assertKept(grainy, queued = grainy, grain)
         assertEquals(2, renders.get())
 
         stuck = entry.original
         assertArrayEquals(smooth.jpeg, setGrain(false).jpeg)
         assertKept(daylight, queued = daylight, smooth)
         assertArrayEquals(grain.jpeg, setGrain(true).jpeg)
-        assertKept(grainy, queued = daylight, grain)
+        assertKept(grainy, queued = grainy, grain)
         assertEquals(2, renders.get())
 
         // What was kept last is what the photo opens with.

@@ -246,7 +246,8 @@ class MainActivity : ComponentActivity() {
             shutter = {
                 ShutterButton(ready, it) {
                     // Another may be chosen before the photo is saved.
-                    val recipe = Recipe(darkroom.newPhotoLook ?: return@ShutterButton, kit = darkroom.cameraKit)
+                    val look = darkroom.newPhotoLook ?: return@ShutterButton
+                    val recipe = Recipe.starting(look, darkroom.cameraKit)
                     shut = true
                     connection.shoot(quadrant, recipe,
                         onAccepted = darkroom::dismissCaptureProblems, // They were on this screen until now.

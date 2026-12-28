@@ -1,12 +1,20 @@
 package com.camapp.probe.render
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.ColorSpace
+import android.graphics.ImageDecoder
 import com.camapp.probe.render.NeutralRenderer.MAX_BYTES
 import com.camapp.probe.render.NeutralRenderer.MAX_PIXELS
 import com.camapp.probe.render.NeutralRenderer.MAX_SIDE
 import com.camapp.probe.render.NeutralRenderer.MAX_THREADS
 import com.camapp.probe.render.NeutralRenderer.MIN_GRAIN_SIDE
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -83,7 +91,7 @@ class EngineContractTest {
         val file = write(ChartDng.encode(orientation = 1))
         // Nothing is written behind the chart, so this takes hardly any storage.
         file.resize(MAX_BYTES)
-        NeutralRenderer.check(file)
+        assertEquals(ChartDng.CROP_WIDTH, NeutralRenderer.check(file))
         file.resize(MAX_BYTES + 1)
         assertEquals("The DNG is larger than ${MAX_BYTES shr 20} MiB.", refusal { NeutralRenderer.check(file) })
     }
@@ -111,6 +119,68 @@ class EngineContractTest {
             "The photo is ${short}x4. Film grain needs $MIN_GRAIN_SIDE pixels on the long side.",
             refusal { develop(short) },
         )
+    }
+
+    /** The columns differ in colour more than in brightness. Sharing colour would leave little of that. */
+    @Test fun aJpegKeepsTheColourOfEveryPixel() {
+        val colours = listOf(Color.rgb(190, 60, 90), Color.rgb(40, 120, 140))
+        for ((width, height) in listOf(1 to 1, 7 to 9, 64 to 32, 271 to 130)) {
+            val pixels = IntArray(width * height) { colours[it % width % 2] }
+            val bitmap = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+            val jpeg = NeutralRenderer.encodeJpeg(bitmap, 100, threads = 1)
+            for (threads in listOf(2, MAX_THREADS)) {
+                assertTrue(jpeg.contentEquals(NeutralRenderer.encodeJpeg(bitmap, 100, threads)))
+            }
+            val source = ImageDecoder.createSource(ByteBuffer.wrap(jpeg))
+            val readings = listOf(
+                BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size),
+                ImageDecoder.decodeBitmap(source) { decoder, _, _ -> decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE },
+            )
+            for (decoded in readings) {
+                assertEquals(width to height, decoded.width to decoded.height)
+                assertEquals(ColorSpace.get(ColorSpace.Named.SRGB), decoded.colorSpace)
+                val difference = largestDifference(bitmap, decoded)
+                assertTrue("$width x $height: $difference", difference <= 4)
+            }
+            if (width == 1) continue
+            val shared = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 100, it) }.toByteArray()
+            val android = largestDifference(bitmap, BitmapFactory.decodeByteArray(shared, 0, shared.size))
+            assertTrue("Android does so too, by $android", android > 30)
+        }
+    }
+
+    @Test fun bothTakeTheSameBitmapsForAJpeg() {
+        val bitmap = Bitmap.createBitmap(9, 7, Bitmap.Config.ARGB_8888)
+        for (quality in listOf(1, 100)) NeutralRenderer.encodeJpeg(bitmap, quality, threads = 1)
+        for (quality in listOf(Int.MIN_VALUE, -1, 0, 101)) {
+            val reason = refusal { NeutralRenderer.encodeJpeg(bitmap, quality, threads = 1) }
+            assertTrue(reason, "from 1 to 100" in reason)
+        }
+        for (threads in listOf(-1, 0, MAX_THREADS + 1)) {
+            assertThrows(IllegalStateException::class.java) { NeutralRenderer.encodeJpeg(bitmap, 95, threads) }
+        }
+        val others = listOf(
+            Bitmap.createBitmap(9, 7, Bitmap.Config.RGB_565),
+            Bitmap.createBitmap(9, 7, Bitmap.Config.RGBA_F16),
+            checkNotNull(bitmap.copy(Bitmap.Config.HARDWARE, false)),
+        )
+        for (other in others) {
+            assertThrows("${other.config}", IllegalStateException::class.java) {
+                NeutralRenderer.encodeJpeg(other, 95, threads = 1)
+            }
+        }
+    }
+
+    /** Over all pixels and channels. */
+    private fun largestDifference(one: Bitmap, other: Bitmap): Int {
+        val (a, b) = listOf(one, other).map { bitmap ->
+            IntArray(bitmap.width * bitmap.height).also {
+                bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            }
+        }
+        return a.indices.maxOf { at ->
+            listOf<(Int) -> Int>(Color::red, Color::green, Color::blue).maxOf { abs(it(a[at]) - it(b[at])) }
+        }
     }
 
     /** The chart only claims to have this size, so the engine refuses it either way. What counts is why. */

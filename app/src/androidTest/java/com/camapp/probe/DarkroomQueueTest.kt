@@ -9,12 +9,15 @@ import android.os.SystemClock
 import androidx.lifecycle.SavedStateHandle
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
+import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.ChartDng
+import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.GrainTexture
 import com.camapp.probe.render.Look
 import com.camapp.probe.resources.COOLING_MS
 import com.camapp.probe.resources.Heat
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -194,12 +197,117 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         assertEquals(silver.format(), scan.recipe)
     }
 
+    /** What a new photo starts with, from the shutter to a restart. The editor has nothing to render. */
+    @Test fun theQueueDevelopsSoftCloudsAndThePhotoIsAsShot() {
+        val made = CopyOnWriteArrayList<Recipe>()
+        closeDarkrooms()
+        model = darkroom(develop = { file, recipe, checkActive ->
+            made += recipe
+            render(file, recipe, checkActive)
+        })
+        val taken = Recipe.starting(Look.Silver, CameraKit(FilmBody.HalfFrame))
+        val entry = developed(recipe = taken)
+        assertEquals(List(3) { taken.format() }, entry.run { listOf(recipe, firstRecipe, scan?.recipe) })
+        assertFalse(entry.edited)
+
+        for (restart in listOf(false, true)) {
+            if (restart) restartTheApp()
+            onMain { model.open(entry) }
+            assertArrayEquals(entry.scan!!.jpeg.readBytes(), awaitScan(taken).jpeg)
+            assertEquals(taken, await { model.originalRecipe })
+            assertEquals("As shot", onMain { printStatus(model.frame!!.recipe, model.originalRecipe) })
+            onMain { model.closeFrame() }
+        }
+        SystemClock.sleep(300) // Long enough for the queue to start, if it was going to.
+        assertEquals(listOf(taken), made)
+        assertEquals(entry, onMain { frame(1) })
+    }
+
+    @Test fun aPhotoTakenWithGrainStaysSmoothOnceThatIsTurnedOffUntilItIsReset() {
+        val entry = developed(recipe = grainy)
+        onMain { model.open(entry) }
+        val taken = awaitScan(grainy)
+        onMain { model.setGrain(false) }
+        val smooth = awaitScan(Recipe())
+        awaitKept(Recipe())
+        for (restart in listOf(false, true)) {
+            if (restart) restartTheApp() else onMain { model.closeFrame() }
+            SystemClock.sleep(300) // Long enough for the queue to give it grain, if it was going to.
+            onMain { model.open(entry) }
+            assertArrayEquals(smooth.jpeg, awaitScan(Recipe()).jpeg)
+            assertEquals(Recipe().format(), onMain { frame(1)?.recipe })
+            assertEquals(grainy, await { model.originalRecipe })
+            assertEquals("Edited", onMain { printStatus(model.frame!!.recipe, model.originalRecipe) })
+        }
+        assertEquals(2, renders.get())
+
+        // Holding for the original shows the grain, but only a reset keeps it.
+        onMain { model.compareOriginal() }
+        assertArrayEquals(taken.jpeg, awaitScan(grainy).jpeg)
+        onMain { model.compareOriginal() }
+        awaitScan(Recipe())
+        assertEquals(Recipe().format(), onMain { frame(1)?.recipe })
+        onMain { model.resetPrint() }
+        awaitScan(grainy)
+        val kept = awaitKept(grainy)
+        assertEquals(grainy.format() to false, kept.recipe to kept.edited)
+    }
+
+    /** Until the last step, no render ever ends here, neither of the queue nor of the editor. */
+    @Test fun turningGrainOffCountsForAPhotoThatNeverCameOut() {
+        stuck = File(originals, "CAM_1_1.dng")
+        show()
+        capture("CAM_1_1.dng", grainy)
+        val entry = awaitStage(1, Stage.Developing)
+        onMain { model.open(entry) }
+        await { model.frame }
+        onMain {
+            assertEquals(grainy, model.frame?.recipe)
+            model.setGrain(false)
+            model.closeFrame()
+        }
+        await { frame(1)?.takeIf { it.recipe == Recipe().format() } }
+        onMain { model.open(entry) }
+        assertEquals(Recipe(), await { model.frame?.recipe })
+        onMain { model.closeFrame() }
+        stuck = null
+        assertEquals(Recipe().format(), awaitStage(1, Stage.Ready).scan?.recipe)
+    }
+
+    /** As with a photo that is too small for it. */
+    @Test fun aPhotoWhoseGrainFailedInTheQueueCanGoWithout() {
+        failure = IllegalArgumentException("Too small.")
+        show()
+        capture("CAM_1_1.dng", grainy)
+        val entry = awaitStage(1, Stage.Failed)
+        onMain { model.open(entry) }
+        await { model.frame?.scan as? Scan.Failed }
+        failure = null
+        onMain {
+            model.develop(entry.negative, model.frame!!.recipe.simpler!!)
+            model.closeFrame() // Before it is there, so the rest is up to the queue.
+        }
+        val ready = await { frame(1)?.takeIf { it.stage == Stage.Ready } }
+        assertEquals(Recipe().format() to Recipe().format(), ready.recipe to ready.scan?.recipe)
+    }
+
+    /** Earlier versions kept soft clouds like crystals, with a smooth recipe for the queue. */
+    @Test fun softCloudsFromAnEarlierVersionStay() {
+        val entry = developed()
+        val jpeg = entry.scan!!.jpeg.readBytes()
+        runBlocking { queue.keepScan(entry.original, Recipe().format(), jpeg, madeWith = grainy.format()) }
+        assertEquals(Recipe().format(), awaitKept(grainy).recipe)
+        onMain { model.open(entry) }
+        assertArrayEquals(jpeg, awaitScan(grainy).jpeg)
+        await { frame(1)?.takeIf { it.recipe == grainy.format() && it.stage == Stage.Ready } }
+        assertEquals(1, renders.get())
+    }
+
     @Test fun aFinishedGrainRenderIsStillThereWhenThePhotoIsOpenedAgain() {
         val entry = developed()
         val scan = developGrain(entry)
-        // If the scan gets lost, the queue only has a smooth one to make.
         val kept = awaitKept(grainy)
-        assertEquals(Recipe().format() to Stage.Ready, kept.run { recipe to stage })
+        assertEquals(grainy.format() to Stage.Ready, kept.run { recipe to stage })
         assertArrayEquals(scan.jpeg, kept.scan!!.jpeg.readBytes())
         await { (!entry.scan!!.jpeg.exists()).takeIf { it } }
 
@@ -231,6 +339,7 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         onMain { model.setGrainTexture(GrainTexture.Crystals) }
         val scan = awaitScan(crystals)
         val kept = awaitKept(crystals)
+        // If the scan gets lost, the queue only has a smooth one to make.
         assertEquals(Recipe().format() to Stage.Ready, kept.run { recipe to stage })
         assertArrayEquals(scan.jpeg, kept.scan!!.jpeg.readBytes())
         assertEquals("Clouds were taken for crystals", 3, renders.get())
@@ -402,7 +511,7 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
     @Test fun saysWhenGrainCannotBeKeptAndTriesAgainOnceTheUserIsBack() {
         val entry = developed()
         breakGrain()
-        val scan = developGrain(entry)
+        val scan = developGrain(entry, crystals)
         val notice = await { model.unremembered }
         assertTrue(notice.text, notice.failed && "Save the JPEG" in notice.text)
         assertSame(scan, onMain { model.frame?.scan })
@@ -414,8 +523,25 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
             model.setVisible(false)
             model.setVisible(true)
         }
-        assertArrayEquals(scan.jpeg, awaitKept(grainy).scan!!.jpeg.readBytes())
+        assertArrayEquals(scan.jpeg, awaitKept(crystals).scan!!.jpeg.readBytes())
         await { (model.unremembered == null).takeIf { it } }
+    }
+
+    /** They aren't lost then, so there is nothing to say. */
+    @Test fun softCloudsThatCannotBeKeptAreUpToTheQueue() {
+        val entry = developed()
+        breakGrain()
+        developGrain(entry)
+        val waiting = await { frame(1)?.takeIf { it.recipe == grainy.format() } }
+        assertEquals(Stage.Waiting to entry.scan, waiting.run { stage to scan })
+        database.openHelper.writableDatabase.execSQL("DROP TRIGGER broken")
+        onMain {
+            assertNull(model.unremembered)
+            model.closeFrame()
+        }
+        assertEquals(grainy.format(), awaitStage(1, Stage.Ready).scan?.recipe)
+        assertNull(onMain { model.trouble })
+        assertEquals(3, renders.get())
     }
 
     @Test fun saysOnTheRollWhenGrainIsLostAfterThePhotoWasClosed() {
@@ -424,11 +550,11 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         breakGrain()
         lateinit var release: () -> Unit
         model = darkroom(develop = { file, recipe, checkActive ->
-            if (recipe == grainy) release = occupyQueue()
+            if (recipe == crystals) release = occupyQueue()
             render(file, recipe, checkActive)
         })
-        onMain { model.develop(entry.negative, grainy) }
-        awaitScan(grainy)
+        onMain { model.develop(entry.negative, crystals) }
+        awaitScan(crystals)
         onMain {
             model.closeFrame()
             assertNull(model.trouble)
@@ -503,7 +629,7 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         )
         for (reopen in ways) {
             val gate = holdNextScan()
-            developGrain(entry)
+            developGrain(entry, crystals)
             gate.awaitArrival()
             onMain {
                 model.closeFrame()
@@ -547,19 +673,24 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         assertEquals(2, renders.get())
     }
 
-    /** Nobody asked for grain again, so nobody should have to wait for it. */
-    @Test fun aPhotoWhoseGrainIsDamagedOpensSmooth() {
+    /** Nobody asked for crystals again, so nobody should have to wait for them. Soft clouds are made again. */
+    @Test fun aPhotoWhoseScanIsDamagedOpensWithWhatTheQueueHasForIt() {
         val entry = developed()
-        developGrain(entry)
-        val damaged = awaitKept(grainy).scan!!
-        onMain { model.closeFrame() }
-        damaged.jpeg.writeText("Not a JPEG")
-        onMain { model.open(entry) }
-        awaitScan(Recipe())
-        val kept = awaitKept(Recipe())
-        assertEquals(Recipe().format() to Stage.Ready, kept.run { recipe to stage })
-        assertFalse(damaged.jpeg.exists())
-        assertEquals(3, renders.get())
+        for ((recipe, next) in listOf(crystals to Recipe(), grainy to grainy)) {
+            onMain { model.develop(entry.negative, recipe) }
+            awaitScan(recipe)
+            val damaged = awaitKept(recipe).scan!!
+            onMain { model.closeFrame() }
+            damaged.jpeg.writeText("Not a JPEG")
+            val before = renders.get()
+            onMain { model.open(entry) }
+            awaitScan(next)
+            val kept = await { frame(1)?.takeIf { it.scan != null && it.scan != damaged } }
+            assertEquals(next.format() to Stage.Ready, kept.run { this.recipe to stage })
+            assertEquals(next.format(), kept.scan?.recipe)
+            assertFalse(damaged.jpeg.exists())
+            assertEquals(before + 1, renders.get())
+        }
     }
 
     /** Only the film is what the user chose for the photo. */
@@ -672,12 +803,20 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
             "BEGIN SELECT RAISE(ABORT, 'Broken'); END",
     )
 
-    /** Opens a photo that the queue has developed, and has the editor give it grain. */
-    private fun developGrain(entry: QueueFrame): Scan.Ready {
+    private fun restartTheApp() {
+        closeDarkrooms()
+        startQueue()
+        model = darkroom()
+        show()
+        awaitStage(1, Stage.Ready)
+    }
+
+    /** Opens a photo that the queue has developed without grain, and has the editor give it some. */
+    private fun developGrain(entry: QueueFrame, recipe: Recipe = grainy): Scan.Ready {
         onMain { model.open(entry) }
         awaitScan(Recipe())
-        onMain { model.setGrain(true) }
-        return awaitScan(grainy)
+        onMain { model.develop(entry.negative, recipe) }
+        return awaitScan(recipe)
     }
 
     private fun awaitScan(recipe: Recipe): Scan.Ready =

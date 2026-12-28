@@ -21,6 +21,17 @@ class CaptionTest {
         assertEquals("Silver with grain and adjustments" to "40 × 30", captionOf(full, ready(full), ready(full)))
     }
 
+    @Test fun describesThePhotoAndWhetherItIsTheOriginal() {
+        val shown = ready(plain)
+        val photo = "Silver render of ${negative.label}"
+        val done = Frame(negative, plain, shown, shown)
+        val developing = Frame(negative, plain, Scan.Developing(), shown)
+        assertEquals(photo, done.describe(shown))
+        assertEquals(photo, developing.describe(shown))
+        assertEquals("$photo, as shot", done.describe(shown, showingOriginal = true))
+        assertEquals("$photo, developing the original", developing.describe(shown, showingOriginal = true))
+    }
+
     @Test fun namesAllThatThePhotoIsComparedWith() {
         assertEquals(
             "Neutral" to "Comparing with Silver with grain and adjustments",

@@ -110,8 +110,8 @@ internal class OpenSession(
     private val recent = RecentScans()
 
     /**
-     * The recipe that the queue has said it has for the photo, which never has grain. Null as long as an answer
-     * is on its way, so that a request never counts on another one that can still fail.
+     * The recipe that the queue has said it has for the photo, see [Recipe.queued]. Null as long as an answer is on
+     * its way, so that a request never counts on another one that can still fail.
      */
     private var confirmed: Recipe? = null
 
@@ -152,13 +152,11 @@ internal class OpenSession(
     fun setPaused(paused: Boolean) {
         this.paused = paused
         if (paused) {
-            development?.cancel()
-            // The render has to start over, and so does its progress.
-            if (frame.scan is Scan.Developing) frame = Frame(negative, frame.recipe, Scan.Developing(), frame.finished)
+            stopRender()
             return
         }
         findOriginalRecipe()
-        startRender()
+        settleRender()
         val scan = (frame.scan as? Scan.Ready)?.takeUnless { comparing } ?: return
         if (unremembered != null) remember(scan)
         checkSaved(scan)
@@ -239,6 +237,24 @@ internal class OpenSession(
     }
 
     /**
+     * Looks closer at the photo or goes back to the whole frame, see [DarkroomModel.inspect]. Whatever is on screen
+     * stays to find the way by.
+     */
+    fun inspect(mode: InspectionMode, fx: Float, fy: Float) {
+        val before = frame.shown
+        val back = print?.takeIf { mode != InspectionMode.Frame }
+        if (back != null) {
+            tools.tasks.dismissNotice()
+            comparison = null
+            // If the film was never finished, what it was compared with will do, unless another kit has cropped it.
+            bring(back.recipe, back.finished ?: before?.takeIf { it.recipe.kit == back.recipe.kit })
+        }
+        val scan = before?.takeIf { it.recipe.kit == frame.recipe.kit } ?: frame.shown
+        tools.inspector.open(mode, scan, fx, fy)
+        settleRender()
+    }
+
+    /**
      * Ends a comparison on what is on screen for it. The render of that carries on, unless it failed and has to
      * start over.
      */
@@ -291,6 +307,12 @@ internal class OpenSession(
 
     /** Puts [recipe] on screen, from a scan that is still around, here or in the queue, or else from a new render. */
     private fun show(recipe: Recipe, finished: Scan.Ready?) {
+        bring(recipe, finished)
+        settleRender()
+    }
+
+    /** Puts [recipe] on screen like [show], but leaves a render to the next [settleRender]. */
+    private fun bring(recipe: Recipe, finished: Scan.Ready?) {
         development?.cancel()
         replacement = null // It was meant for what was there until now.
         val ready = listOfNotNull(finished, neutral).find { it.recipe == recipe }
@@ -298,8 +320,25 @@ internal class OpenSession(
             finish(ready)
         } else {
             place(recipe, Scan.Developing(), finished)
-            if (!paused) startRender()
         }
+    }
+
+    /**
+     * Has the [frame] finish if it is developing, unless it already does. While this is [paused] or the inspector goes
+     * first, it stops instead, and keeps its recipe for when this is called again.
+     */
+    private fun settleRender() {
+        if (paused || tools.inspector.open && frame.yieldsToInspector) {
+            stopRender()
+        } else if (development?.isActive != true) {
+            startRender()
+        }
+    }
+
+    /** The render has to start over after that, and so does its progress. */
+    private fun stopRender() {
+        development?.cancel()
+        if (frame.scan is Scan.Developing) frame = Frame(negative, frame.recipe, Scan.Developing(), frame.finished)
     }
 
     /** Finishes the [frame] if it is developing, unless something else takes its place. */
@@ -340,24 +379,28 @@ internal class OpenSession(
 
     /**
      * Has the queue keep the recipe of [scan] and the scan itself, unless that was already done. Without
-     * the scan, the queue would develop the photo with that recipe, but never with grain. So a loss of grain
+     * the scan, the queue develops the photo with that recipe, but not if it has crystals. So a loss of grain
      * is always reported, while the scan can still be saved to Gallery if the photo is open.
      */
     private fun remember(scan: Scan.Ready) {
-        val smooth = scan.recipe.smooth
-        val known = smooth == confirmed
+        val queued = scan.recipe.queued
+        val known = queued == confirmed
         confirmed = null
         tools.requests.ask(
             negative,
             { tools.desk.keep(negative.file, scan.recipe, scan.jpeg, lookIsKnown = known) },
         ) { kept ->
-            val grainLost = scan.recipe.grain && kept != Kept.Scan
+            val grainLost = when (kept) {
+                Kept.Scan -> false
+                Kept.Look -> scan.recipe.grain && !queued.grain
+                Kept.Nothing -> scan.recipe.grain
+            }
             if (!closed) {
-                confirmed = smooth.takeIf { kept != Kept.Nothing }
+                confirmed = queued.takeIf { kept != Kept.Nothing }
                 unremembered = when {
                     grainLost -> grainNotKept()
                     kept == Kept.Nothing -> lookNotKept()
-                    else -> null // The queue can make a smooth scan again.
+                    else -> null // The queue can make such a scan again.
                 }
             } else if (grainLost) {
                 tools.tasks.reportTrouble(
