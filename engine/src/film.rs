@@ -59,6 +59,13 @@ use spread::{Optics, Scratch, Spread};
 /// cancellation.
 const MIN_GRAIN_SIDE: usize = 1000;
 
+/// Given to [`Film::open_adjusted`] as `kelvin`, balances the film for the light that the camera
+/// recorded, tint included. It is a code and no temperature, and the app has the same one.
+pub const AS_SHOT: u32 = 1;
+
+/// The `kelvin` that leaves a film the balance of its look.
+const OWN_BALANCE: u32 = 0;
+
 /// The lights a film can be balanced for, by colour temperature: from candles to open shade.
 const KELVIN: RangeInclusive<u32> = 2000..=7500;
 
@@ -143,7 +150,7 @@ impl<S: Source> Film<S> {
     /// [Opens](Self::open_adjusted) a photo in a look as it is. `stops` is the photographer's
     /// exposure compensation.
     pub fn open_with_look(source: S, stops: f32, look: Look) -> Result<Self> {
-        Self::open_adjusted(source, stops, look, 0, 1.0, 0.0)
+        Self::open_adjusted(source, stops, look, OWN_BALANCE, 1.0, 0.0)
     }
 
     /// Opens a photo in a look that the photographer adjusts. Refuses whatever can't be developed.
@@ -151,7 +158,10 @@ impl<S: Source> Film<S> {
     /// - `stops` is exposure compensation. It changes the negative, and with it the grain, the glow
     ///   and how far shadows and highlights stay apart.
     /// - `kelvin` is the colour temperature of the light in which grey looks grey, from 2000 to
-    ///   7500, or 0 for that of the look. The higher it is, the warmer the photo.
+    ///   7500. The higher it is, the warmer the photo. 0 stands for that of the look, and
+    ///   [`AS_SHOT`] for the white balance in the DNG. That one is refused if its light is too strong
+    ///   a colour to pass for white on film. Any balance comes before the filter of the look, which
+    ///   still tints the photo, and keeps the exposure close to the look's own.
     /// - `glow` is the strength of halation and mist, from 0 for none to 2 for twice that of the
     ///   look.
     /// - `lift` makes the scan so many stops brighter, from -2 to 2. The negative stays as it is, and
@@ -165,7 +175,7 @@ impl<S: Source> Film<S> {
         lift: f32,
     ) -> Result<Self> {
         ensure!(
-            kelvin == 0 || KELVIN.contains(&kelvin),
+            matches!(kelvin, OWN_BALANCE | AS_SHOT) || KELVIN.contains(&kelvin),
             "The film can only be balanced for light from {} K to {} K.",
             KELVIN.start(),
             KELVIN.end()
@@ -182,10 +192,14 @@ impl<S: Source> Film<S> {
         let camera = dng.camera_color()?;
         let asked_for = dng.baseline_exposure + look.finish.extra_stops();
         let balanced = |kelvin| LayerExposure::new(&camera, kelvin, asked_for, stops);
-        let mut exposure = balanced(look.kelvin)?;
-        if kelvin != 0 {
-            exposure = balanced(kelvin)?.matched_to(&exposure);
-        }
+        let own = balanced(look.kelvin)?;
+        let exposure = match kelvin {
+            OWN_BALANCE => own,
+            AS_SHOT => {
+                LayerExposure::as_shot(&camera, dng.neutral, asked_for, stops)?.matched_to(&own)
+            }
+            _ => balanced(kelvin)?.matched_to(&own),
+        };
         let exposure = exposure.through(&look.filter);
         let optics = Optics::new(dng.crop.width, dng.crop.height, look, f64::from(glow))?;
         Ok(Self { dng, exposure, optics, look, lift })

@@ -32,7 +32,8 @@ const CLIPPED: f32 = 0.99;
 /// white, so what is made up for clipped ones has to set in gradually.
 const NEARLY_CLIPPED: f32 = 0.85;
 
-/// A channel that answers balanced light more weakly than this, next to the strongest, says nothing.
+/// A channel or layer that answers balanced light more weakly than this, next to the strongest, says
+/// nothing.
 const MIN_RESPONSE: f64 = 1e-3;
 
 /// Turns linear camera colour into the exposure of the red, green and blue layers.
@@ -47,8 +48,8 @@ pub struct LayerExposure {
 }
 
 impl LayerExposure {
-    /// `kelvin` is the light in which the film sees grey as grey. The camera's own white balance is
-    /// never used. `baseline_exposure` is what the camera asks for and `stops` what the photographer
+    /// `kelvin` is the light in which the film sees grey as grey, whatever white balance the camera
+    /// recorded. `baseline_exposure` is what the camera asks for and `stops` what the photographer
     /// adds.
     pub fn new(
         camera: &CameraColor,
@@ -56,17 +57,45 @@ impl LayerExposure {
         baseline_exposure: f32,
         stops: f32,
     ) -> Result<Self> {
+        check_stops(stops)?;
+        let response = product(&camera.from_xyz, &black_body_xyz(f64::from(kelvin)));
         ensure!(
-            stops.abs() <= MAX_STOPS,
-            "The film can be exposed at most {MAX_STOPS} stops more or less."
-        );
-        let white = black_body_xyz(f64::from(kelvin));
-        let response = product(&camera.from_xyz, &white);
-        let strongest = response.iter().copied().fold(0.0, f64::max);
-        ensure!(
-            response.iter().all(|&channel| channel > strongest * MIN_RESPONSE),
+            all_respond(&response),
             "The DNG's colour matrices don't describe a camera that sees light of {kelvin} K."
         );
+        Self::balanced_for(camera, response, baseline_exposure, stops)
+    }
+
+    /// Like [`new`](Self::new), but the film sees grey as grey in the light that the camera recorded.
+    /// `neutral` is the DNG's AsShotNeutral: what the camera's channels answered to grey, at any
+    /// scale. It is taken as it is. No colour temperature could stand for it, as light can also be
+    /// greener or pinker than a black body.
+    pub fn as_shot(
+        camera: &CameraColor,
+        neutral: [f32; 3],
+        baseline_exposure: f32,
+        stops: f32,
+    ) -> Result<Self> {
+        check_stops(stops)?;
+        let response = neutral.map(f64::from);
+        // Unlike the light of a black body, this can be of any colour. If a layer hardly saw it,
+        // balancing would raise next to nothing to grey.
+        let layers = product(&XYZ_TO_LAYERS, &product(&camera.to_xyz, &response));
+        ensure!(
+            all_respond(&response) && all_respond(&layers),
+            "The DNG's AsShotNeutral is too strong a colour to balance film for."
+        );
+        Self::balanced_for(camera, response, baseline_exposure, stops)
+    }
+
+    /// Film that sees grey as grey where the camera's channels answer it with `response`.
+    fn balanced_for(
+        camera: &CameraColor,
+        response: [f64; 3],
+        baseline_exposure: f32,
+        stops: f32,
+    ) -> Result<Self> {
+        let strongest = response.iter().copied().fold(0.0, f64::max);
         // Balanced grey answers 1 in each channel, so rows that add up to 1 give it equal layers.
         let row = |layer: usize| -> Result<[f64; 3]> {
             let row: [f64; 3] = array::from_fn(|channel| {
@@ -187,6 +216,20 @@ impl LayerExposure {
         let all_clipped = clipped.into_iter().fold(1.0, f32::min);
         recovered.map(|channel| channel - all_clipped * (channel - self.blown).max(0.0))
     }
+}
+
+fn check_stops(stops: f32) -> Result<()> {
+    ensure!(
+        stops.abs() <= MAX_STOPS,
+        "The film can be exposed at most {MAX_STOPS} stops more or less."
+    );
+    Ok(())
+}
+
+/// Whether every channel or layer sees a light. NaN counts as not seeing it.
+fn all_respond(channels: &[f64; 3]) -> bool {
+    let strongest = channels.iter().copied().fold(0.0, f64::max);
+    channels.iter().all(|&channel| channel > strongest * MIN_RESPONSE)
 }
 
 fn strongest_of(channels: &[f32; 3]) -> f32 {
@@ -463,6 +506,98 @@ pub mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// XYZ of lights off the black body curve: greenish, as from a fluorescent tube, and pinkish.
+    const TINTED: [[f64; 3]; 2] =
+        [[0.38 / 0.42, 1.0, 0.20 / 0.42], [0.39 / 0.345, 1.0, 0.265 / 0.345]];
+
+    /// What `camera` records as its neutral under `light`.
+    fn recorded(camera: &CameraColor, light: &[f64; 3], scale: f64) -> [f32; 3] {
+        product(&camera.from_xyz, light).map(|channel| (channel * scale) as f32)
+    }
+
+    #[test]
+    fn takes_a_recorded_black_body_like_its_colour_temperature() {
+        for camera in [camera(GREEN_FIRST), camera(RED_FIRST), overlapping_camera()] {
+            for kelvin in [2000, 3200, 5500, 7500] {
+                let light = black_body_xyz(f64::from(kelvin));
+                let expected = LayerExposure::new(&camera, kelvin, 0.7, -0.2).unwrap();
+                // Only the ratios between the channels count.
+                for scale in [0.01, 1.0, 300.0] {
+                    let neutral = recorded(&camera, &light, scale);
+                    let as_shot = LayerExposure::as_shot(&camera, neutral, 0.7, -0.2).unwrap();
+                    let near = |a: &[f32], b: &[f32]| {
+                        let most = b.iter().fold(0.0f32, |most, value| most.max(value.abs()));
+                        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4 * most)
+                    };
+                    assert!(near(&as_shot.balance, &expected.balance), "{kelvin} K");
+                    assert!(near(&as_shot.to_layers, &expected.to_layers), "{kelvin} K");
+                }
+            }
+        }
+    }
+
+    /// The tint goes too, which no colour temperature could do. The exposure still matches the look's.
+    #[test]
+    fn balances_tinted_light_as_shot_at_the_exposure_of_the_look() {
+        for camera in [camera(GREEN_FIRST), camera(RED_FIRST), overlapping_camera()] {
+            for (light, look) in TINTED.iter().flat_map(|light| Look::ALL.map(|look| (light, look)))
+            {
+                let look = look.treatment();
+                let own = || LayerExposure::new(&camera, look.kelvin, 0.0, 0.0).unwrap();
+                let as_shot = || {
+                    let neutral = recorded(&camera, light, 1.0);
+                    let as_shot = LayerExposure::as_shot(&camera, neutral, 0.0, 0.0).unwrap();
+                    as_shot.matched_to(&own())
+                };
+                // A pixel whose light neither clips nor is too pure for film.
+                let layers = |exposure: &LayerExposure, light: [f32; 3]| {
+                    let mut layers = [0.0; 3];
+                    exposure.row(&light.map(|channel| vec![channel]), &mut layers, &mut [0.0]);
+                    layers
+                };
+
+                let [red, green, blue] = layers(&as_shot(), sensed(&camera, light, 1.0));
+                let apart = (red / green - 1.0).abs().max((blue / green - 1.0).abs());
+                assert!(green > 0.0 && apart < 1e-3, "{red} {green} {blue} in {light:?}");
+
+                let usual_grey = own().balance.map(|channel| 0.18 / channel);
+                let green = layers(&as_shot(), usual_grey)[GREEN];
+                assert!((green - 1.0).abs() < 1e-3, "{green} in {light:?}");
+
+                // Blown light stays as it was.
+                let blown =
+                    |exposure: LayerExposure| expose(&exposure.through(&look.filter), [1.0; 3]).0;
+                for (layer, expected) in blown(as_shot()).into_iter().zip(blown(own())) {
+                    assert!((layer / expected - 1.0).abs() < 1e-3, "{layer}, not {expected}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_a_neutral_that_film_cannot_be_balanced_for() {
+        let camera = overlapping_camera();
+        let sodium = recorded(&camera, &SODIUM, 1.0);
+        // Every channel sees it, but it is purer than the blue layer can take.
+        assert!(sodium.iter().all(|&channel| channel > 0.1), "{sodium:?}");
+        for neutral in [
+            sodium,
+            [0.0; 3],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1e-4],
+            [-1.0, 1.0, 1.0],
+            [f32::NAN, 1.0, 1.0],
+            [1.0, f32::INFINITY, 1.0],
+        ] {
+            let refusal = LayerExposure::as_shot(&camera, neutral, 0.0, 0.0).err().unwrap();
+            assert!(refusal.to_string().contains("AsShotNeutral"), "{neutral:?}: {refusal}");
+        }
+        for stops in [8.1, f32::NAN] {
+            let neutral = recorded(&camera, &TINTED[0], 1.0);
+            assert!(LayerExposure::as_shot(&camera, neutral, 0.0, stops).is_err());
         }
     }
 
