@@ -69,7 +69,7 @@ internal class EditorPaceTest : QueuedDarkroom() {
         stuck = null
         coolDown()
         onMain { model.frame!!.let { model.develop(it.negative, it.recipe) } }
-        awaitScan(Recipe(grain = true))
+        awaitScan(Recipe().grainy)
     }
 
     @Test fun leavingTheAppStopsTheRenderUntilItIsBack() {
@@ -86,13 +86,13 @@ internal class EditorPaceTest : QueuedDarkroom() {
         stuck = null
         stopped.onProgress(2, 4)
         SystemClock.sleep(300) // Long enough to be done, if it was going to.
-        assertEquals(Recipe(grain = true), onMain { model.frame?.recipe })
+        assertEquals(Recipe().grainy, onMain { model.frame?.recipe })
         assertTrue(onMain { model.frame?.scan is Scan.Developing })
         assertNull(onMain { progress })
         assertEquals(2, renders.get())
 
         show()
-        awaitScan(Recipe(grain = true))
+        awaitScan(Recipe().grainy)
         assertEquals(3, renders.get())
     }
 
@@ -125,7 +125,7 @@ internal class EditorPaceTest : QueuedDarkroom() {
             assertEquals(RenderProgressState(done, 4), await { progress?.takeIf { it.done == done } })
         }
         stuck = null
-        awaitScan(Recipe(grain = true))
+        awaitScan(Recipe().grainy)
         assertNull(onMain { progress })
     }
 

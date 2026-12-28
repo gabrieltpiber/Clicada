@@ -146,7 +146,7 @@ private fun FieldView(inspection: Inspection, retry: () -> Unit, wholeFrame: () 
             "${field.label}, ${field.recipe.label}",
             Modifier.fillMaxSize(),
             contentScale = ContentScale.Fit,
-            // Smoothing would blur the very crystals that this is about.
+            // Smoothing would blur the very grain that this is about.
             filterQuality = FilterQuality.None,
         )
     } else {

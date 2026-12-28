@@ -23,7 +23,10 @@ internal data class Recipe(
     val adjustments: Adjustments = Adjustments(),
     /** The camera that the photo is to look taken with, or null for all that the phone's own camera saw. */
     val kit: CameraKit? = null,
-    /** How its grain is made. It is always the default without any. */
+    /**
+     * How its grain is made. It is always the default without any. That stays crystals, as saved recipes that name no
+     * texture have those. What grain starts with is up to [grainy].
+     */
     val texture: GrainTexture = GrainTexture.Crystals,
 ) {
     val film get() = look.film
@@ -46,6 +49,9 @@ internal data class Recipe(
 
     /** This without grain. */
     val smooth: Recipe get() = revised(grain = false)
+
+    /** This with grain: its own if it has any, or else soft clouds. */
+    val grainy: Recipe get() = if (grain) this else revised(grain = true, texture = GrainTexture.Clouds)
 
     /** The plain scan to compare this with. It has the same [kit], so that both show the same part of the photo. */
     val neutral: Recipe get() = revised(look = Look.Neutral)

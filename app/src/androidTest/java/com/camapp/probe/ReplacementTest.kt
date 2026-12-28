@@ -58,12 +58,12 @@ internal class ReplacementTest : QueuedDarkroom() {
             model.setGrain(true)
             assertNull(model.replacement)
         }
-        awaitScan(blackSun.copy(grain = true))
+        awaitScan(blackSun.grainy)
         onMain {
             model.resetAdjustments()
             assertNull(model.replacement)
         }
-        awaitScan(Recipe(Look.BlackSun, grain = true))
+        awaitScan(Recipe(Look.BlackSun).grainy)
     }
 
     @Test fun afterAFailureOnlyNeutralAsks() {
