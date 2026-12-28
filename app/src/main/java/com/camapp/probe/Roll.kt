@@ -43,7 +43,8 @@ internal fun Roll(model: DarkroomModel, scroll: LazyGridState, close: () -> Unit
     val frames by model.queueFrames.collectAsState()
     val waiting by model.waitingToJoin.collectAsState()
     val captureProblems by model.captureProblems.collectAsState()
-    var doomed by rememberSaveable { mutableStateOf<Long?>(null) }
+    // The name of its original, as that is still the same photo if the frames get new numbers in the meantime.
+    var doomed by rememberSaveable { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(OpenLocalDocument) { uri ->
         if (uri != null) model.importDng(uri)
     }
@@ -68,8 +69,8 @@ internal fun Roll(model: DarkroomModel, scroll: LazyGridState, close: () -> Unit
                             frame,
                             busy = model.busy,
                             open = { model.open(frame) },
-                            retry = { model.retryFrame(frame.number) },
-                            delete = { doomed = frame.number },
+                            retry = { model.retryFrame(frame) },
+                            delete = { doomed = frame.original.name },
                         )
                     }
                 }
@@ -90,10 +91,10 @@ internal fun Roll(model: DarkroomModel, scroll: LazyGridState, close: () -> Unit
                 enabled = !model.busy,
             ) { Text("Import DNG") }
         })
-    doomed?.let { number ->
-        DeleteDialog(number, dismiss = { doomed = null }) {
+    frames?.find { it.original.name == doomed }?.let { frame ->
+        DeleteDialog(frame, dismiss = { doomed = null }) {
             doomed = null
-            model.deleteFrame(number)
+            model.deleteFrame(frame)
         }
     }
 }
@@ -158,9 +159,9 @@ private fun RollFrame(
 }
 
 @Composable
-private fun DeleteDialog(number: Long, dismiss: () -> Unit, delete: () -> Unit) = AlertDialog(
+private fun DeleteDialog(frame: QueueFrame, dismiss: () -> Unit, delete: () -> Unit) = AlertDialog(
     onDismissRequest = dismiss,
-    title = { Text("Delete photo ${frameLabel(number)}?") },
+    title = { Text("Delete photo ${frame.label}?") },
     text = {
         Text("This removes the original and its scan from clicada for good. Copies you saved outside clicada will stay.")
     },

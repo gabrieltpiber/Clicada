@@ -79,10 +79,10 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
     }
 
     @Test fun photosFromBeforeKeepTheirRecipesToTheLetter() {
-        capture("CAM_1_1.dng")
+        val original = capture("CAM_1_1.dng")
         awaitStage(1, Stage.Waiting)
         val written = "look=Tungsten\ngrain=false\nstops=0.5\nkelvin=3200\nglow=1.0\nlift=0.0"
-        runBlocking { queue.develop(1, written) }
+        runBlocking { queue.develop(original, written) }
         onMain { model.chooseNewPhotoLook(Look.Silver) }
         closeDarkrooms()
 
@@ -462,7 +462,7 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         awaitKept(grainy)
         onMain {
             model.closeFrame()
-            model.retryFrame(1)
+            model.retryFrame(entry)
             model.open(entry) // Waits for the retry.
         }
         awaitScan(grainy)
@@ -515,9 +515,10 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         failure = IllegalArgumentException("Too small.")
         show()
         capture("CAM_1_1.dng")
-        assertEquals("Too small.", awaitStage(1, Stage.Failed).failure)
+        val failed = awaitStage(1, Stage.Failed)
+        assertEquals("Too small.", failed.failure)
         failure = null
-        onMain { model.retryFrame(1) }
+        onMain { model.retryFrame(failed) }
         awaitStage(1, Stage.Ready)
     }
 

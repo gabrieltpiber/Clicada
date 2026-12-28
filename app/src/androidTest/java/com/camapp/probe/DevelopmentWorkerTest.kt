@@ -239,9 +239,9 @@ class DevelopmentWorkerTest {
 
         assertEquals(1L, started.receive())
         interrupt(stop = { queue.setPaused(true) }, resume = { queue.setPaused(false) })
-        queue.develop(1, "cool") // Goes to the end of the queue.
+        queue.develop(negative(1), "cool") // Goes to the end of the queue.
         assertEquals(2L, started.receive())
-        queue.delete(2)
+        queue.delete(negative(2))
         assertEquals(3L, started.receive())
         results.send(Result.failure(IllegalArgumentException("Too small.")))
         awaitStage(3, Stage.Failed)
@@ -374,7 +374,7 @@ class DevelopmentWorkerTest {
         assertNull(worker.problem.value)
         assertQuiet()
 
-        queue.develop(1, RECIPE)
+        queue.develop(negative(1), RECIPE)
         assertEquals(1L, started.receive())
         finish()
         awaitStage(1, Stage.Ready)
@@ -392,8 +392,10 @@ class DevelopmentWorkerTest {
         return launch { worker.run() }
     }
 
+    private fun negative(number: Int) = File(originals, "CAM_${number}_1.dng")
+
     private suspend fun register(number: Int) {
-        val original = File(originals, "CAM_${number}_1.dng").apply { writeText("A negative") }
+        val original = negative(number).apply { writeText("A negative") }
         assertEquals(number.toLong(), queue.ensureRegistered(original)?.number)
     }
 

@@ -230,9 +230,9 @@ internal class DarkroomModel(
     /** Carries on after a [queueProblem]. */
     fun retryQueue() = desk.retry()
 
-    fun retryFrame(number: Long) {
+    fun retryFrame(entry: QueueFrame) {
         tasks.clearTrouble()
-        desk.retryFrame(number)
+        desk.retryFrame(entry.original)
     }
 
     /**
@@ -277,31 +277,32 @@ internal class DarkroomModel(
 
     /**
      * Deletes a photo for good, and closes it first. Waits for what is still copying or saving it. Does
-     * nothing while the roll is busy.
+     * nothing while the roll is busy. Goes by the original of [entry], even if that has another number by now.
      */
-    fun deleteFrame(number: Long) {
+    fun deleteFrame(entry: QueueFrame) {
         if (tasks.isBusy(null)) return
-        val negative = queueFrames.value?.find { it.number == number }?.negative
+        val negative = entry.negative
         // One that is still opening may be the same.
         if (frame == null || frame?.negative == negative) {
             deletingOpen = frame != null || opening?.isActive == true
             closeFrame()
         }
-        if (negative != null) forgetRequest(negative)
+        forgetRequest(negative)
         tasks.perform(
             origin = null,
             Task.Delete,
-            failure = { "Photo ${frameLabel(number)} couldn't be deleted completely. clicada will try again." },
+            // Neither notice has the number, as another photo can have that by now.
+            failure = { "The photo couldn't be deleted completely. clicada will try again." },
         ) {
             try {
                 // Waits for a render of the photo that has only just been dropped, as that has borrowed the original.
-                desk.delete(number)
+                desk.delete(entry.original)
             } finally {
                 deletingOpen = false
                 updateEditing()
             }
-            if (negative != null) tasks.forget(negative)
-            "Photo ${frameLabel(number)} deleted."
+            tasks.forget(negative)
+            "Photo deleted."
         }
     }
 

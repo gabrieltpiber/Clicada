@@ -83,9 +83,6 @@ internal interface QueueDao {
     @Query("SELECT * FROM frames WHERE deleting")
     suspend fun deleting(): List<FrameRow>
 
-    @Query("SELECT * FROM frames WHERE number = :number AND NOT deleting")
-    suspend fun find(number: Long): FrameRow?
-
     @Query("SELECT * FROM frames WHERE file = :file AND NOT deleting")
     suspend fun findFile(file: String): FrameRow?
 

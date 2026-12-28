@@ -35,8 +35,8 @@ private const val WATCH_RETRY_MILLIS = 2_000L
 private val recipeChanges = Mutex()
 
 /**
- * The darkroom's side of the [queue]: keeps its worker running and speaks of originals instead of
- * numbers. Works in [scope], which has to be on the main thread. New originals go through [intake],
+ * The darkroom's side of the [queue]: keeps its worker running and speaks of [Recipe]s instead of
+ * their text. Works in [scope], which has to be on the main thread. New originals go through [intake],
  * which outlives this. What storage gets in the way of, and nothing else tells the user, goes to
  * [onTrouble]. [render] gets the threads to take, and has to call its last parameter after each band, which
  * rests if the phone is warm.
@@ -98,12 +98,12 @@ internal class QueueDesk(
 
     fun retry() = worker.retry()
 
-    /** Develops a failed frame again, with the recipe it has or else the default one. */
-    fun retryFrame(number: Long) = change {
+    /** Develops the frame of [original] again if it failed, with the recipe it has or else the default one. */
+    fun retryFrame(original: File) = change {
         // By now the editor may have given it another recipe, or a scan.
         recipeChanges.withLock {
-            queue.frames.first().find { it.number == number && it.stage == Stage.Failed }?.let {
-                queue.develop(number, (Recipe.parse(it.recipe) ?: Recipe()).format())
+            queue.frames.first().find { it.original == original && it.stage == Stage.Failed }?.let {
+                queue.develop(original, (Recipe.parse(it.recipe) ?: Recipe()).format())
             }
         }
     }
@@ -191,9 +191,8 @@ internal class QueueDesk(
      */
     suspend fun cachedScan(original: File, recipe: Recipe): Scan.Ready? = unlessStorageFails {
         val wanted = recipe.format()
-        val number = queue.find(original)?.number ?: return null
         var damaged: CachedScan? = null
-        val ready = queue.withScan(number) { scan ->
+        val ready = queue.withScan(original) { scan ->
             try {
                 if (scan.recipe == wanted) decodeScan(recipe, scan.jpeg.readBytes()) else null
             } catch (_: IOException) { // Including what ImageDecoder throws.
@@ -201,14 +200,14 @@ internal class QueueDesk(
                 null
             }
         }
-        damaged?.let { queue.invalidateScan(number, it) }
+        damaged?.let { queue.invalidateScan(original, it) }
         ready
     }
 
     /** Lends [original] to [read], and [delete] waits for that. Returns null if the original is gone. */
     suspend fun <T : Any> withOriginal(original: File, read: suspend (File) -> T): T? {
         if (!original.isFile) return null
-        return keeping(original, unguarded = { read(original) }) { queue.withOriginal(it.number, read) }
+        return keeping(original, unguarded = { read(original) }) { queue.withOriginal(original, read) }
     }
 
     /**
@@ -216,23 +215,23 @@ internal class QueueDesk(
      * without calling it if the photo has been deleted.
      */
     suspend fun <T : Any> holding(original: File, use: suspend () -> T): T? =
-        keeping(original, unguarded = use) { frame -> queue.withFrame(frame.number) { use() } }
+        keeping(original, unguarded = use) { queue.withFrame(original) { use() } }
 
     /**
-     * Calls [guarded] with the frame of [original], or returns null if there is none any more. Only if
-     * storage keeps the queue from telling, [unguarded] lets the user rescue a copy all the same.
+     * Calls [guarded], or returns null if [original] has no frame any more. Only if storage keeps the queue
+     * from telling, [unguarded] lets the user rescue a copy all the same.
      */
     private suspend fun <T : Any> keeping(
         original: File,
         unguarded: suspend () -> T,
-        guarded: suspend (QueueFrame) -> T?,
+        guarded: suspend () -> T?,
     ): T? {
         val answer = unlessStorageFails { Answer(queue.find(original)) } ?: return unguarded()
-        return answer.frame?.let { guarded(it) }
+        return if (answer.frame == null) null else guarded()
     }
 
     /** See [FrameQueue.delete]. */
-    suspend fun delete(number: Long) = queue.delete(number)
+    suspend fun delete(original: File) = queue.delete(original)
 
     override fun close() = gate.close()
 

@@ -38,18 +38,22 @@ private typealias Measure = (File, Recipe, threads: Int, run: Int) -> List<Pair<
  *         [-e benchGrain true] [-e benchRuns 1] [-e benchThreads 3]
  *         com.camapp.probe.test/androidx.test.runner.AndroidJUnitRunner
  *
+ * A look that is named more than once in benchLooks still runs only once, where it comes up first.
+ *
  * Each render makes one line of key=value pairs, both in the output of that command and in the log
  * under ClicadaBench. Equal checksums mean equal pixels, and the number of threads must never change
  * them. A render that fails has an error on its line instead of measurements. The others still go
  * ahead, and the test fails at the end.
  *
  * To time all that it takes until a scan is kept, and not only the render, add the name of that test. It makes at
- * least two runs, as the first of each look and mode comes before anything about it is known and the others don't:
+ * least two runs of each case, which is a file in a look and mode, and says pass=first or pass=repeat:
  *
  *     -e class com.camapp.probe.render.RenderBenchmarkTest#benchmarksEachStageOfAScan
  *
- * Looks and modes share some of what is kept, and so do both tests, which run one after the other without a name. So
- * ask for a single look and this test alone if its first run has to be as cold as it gets.
+ * That is only the order of the runs, and not whether caches were empty. Those last as long as the process, so a first
+ * pass can find what earlier files, looks, modes or tests left there, and a repeat can miss what was dropped since.
+ * For a first pass with as little kept as possible, ask for this test alone with one file, one look and benchGrain
+ * false. With grain, the smooth case always goes before it.
  */
 class RenderBenchmarkTest {
     @get:Rule val folder = TemporaryFolder()
@@ -108,11 +112,11 @@ class RenderBenchmarkTest {
         benchmark(Plan.of(smooth(), folder.root, leastRuns = 2), ::measureStages) { lines += it }
 
         val runs = lines.map(::fields)
-        assertEquals(listOf("cold", "warm"), runs.map { it["caches"] })
+        assertEquals(listOf("first", "repeat"), runs.map { it["pass"] })
         for (run in runs) {
             assertEquals(
                 listOf(
-                    "device", "api", "file", "look", "mode", "threads", "run", "caches",
+                    "device", "api", "file", "look", "mode", "threads", "run", "pass",
                     "size", "renderMs", "checksum", "finishMs", "writeMs", "jpegKiB",
                     "javaKiBBefore", "javaKiBAfter", "nativeKiBBefore", "nativeKiBAfter",
                     "thermalBefore", "thermalAfter",
@@ -129,6 +133,30 @@ class RenderBenchmarkTest {
         }
         assertEquals(runs[0]["checksum"], runs[1]["checksum"])
         assertEquals(runs[0]["jpegKiB"], runs[1]["jpegKiB"])
+    }
+
+    @Test fun tellsTheFirstPassOfEachCaseFromItsRepeats() {
+        // Grain needs a long photo. This is as long as a whole frame, but only four pixels high to be quick.
+        val across = 51
+        val chart = ChartDng.encode(orientation = 1, across = across) {
+            put(Tag.DEFAULT_CROP_SIZE, longs(ChartDng.CROP_WIDTH * across, 4))
+        }
+        for (name in listOf("a.dng", "b.dng")) folder.newFile(name).writeBytes(chart)
+        // A look that is asked for twice is still one case.
+        val arguments = bundle("benchLooks" to "Neutral,Tungsten,Neutral", "benchGrain" to "true", "benchRuns" to "3")
+        val lines = mutableListOf<String>()
+        benchmark(Plan.of(arguments, folder.root, leastRuns = 2), ::measureStages) { lines += it }
+
+        // Neutral has no grain, so each file has three cases.
+        val expected = listOf("a.dng", "b.dng").flatMap { file ->
+            listOf("Neutral smooth", "Tungsten smooth", "Tungsten grain").flatMap { case ->
+                listOf("1 first", "2 repeat", "3 repeat").map { "$file $case $it" }
+            }
+        }
+        val passes = lines.map(::fields).map { run ->
+            listOf("file", "look", "mode", "run", "pass").joinToString(" ") { run[it].orEmpty() }
+        }
+        assertEquals(expected, passes)
     }
 
     @Test fun carriesOnAfterARenderFailsButStillFails() {
@@ -253,7 +281,7 @@ class RenderBenchmarkTest {
         val (javaBefore, nativeBefore) = heapsKiB()
         val stages = timeStages(file, recipe, threads)
         val (javaAfter, nativeAfter) = heapsKiB()
-        return listOf("caches" to if (run == 1) "cold" else "warm") + stages + listOf(
+        return listOf("pass" to if (run == 1) "first" else "repeat") + stages + listOf(
             "javaKiBBefore" to javaBefore,
             "javaKiBAfter" to javaAfter,
             "nativeKiBBefore" to nativeBefore,
@@ -329,7 +357,7 @@ class RenderBenchmarkTest {
             fun of(arguments: Bundle, originals: File, leastRuns: Int = 1) = Plan(
                 files = files(originals, arguments.getString("benchFile")),
                 looks = arguments.getString("benchLooks", "Tungsten,Daylight,Super16")
-                    .split(',').map { look(it.trim()) },
+                    .split(',').map { look(it.trim()) }.distinct(),
                 grains = if (arguments.flag("benchGrain", default = true)) listOf(false, true) else listOf(false),
                 runs = runs(arguments.getString("benchRuns", "1")).coerceAtLeast(leastRuns),
                 threads = threads(arguments.getString("benchThreads", "${NeutralRenderer.DEFAULT_THREADS}")),

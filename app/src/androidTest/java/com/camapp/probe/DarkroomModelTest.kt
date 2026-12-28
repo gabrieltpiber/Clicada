@@ -811,7 +811,7 @@ internal class DarkroomModelTest : QueuedDarkroom() {
     private fun queuedRecipe(): String = queuedFrame().recipe
 
     private fun requeue(recipe: Recipe) = runBlocking {
-        queue.develop(queue.frames.first().single().number, recipe.format())
+        queue.develop(queue.frames.first().single().original, recipe.format())
     }
 
     private fun awaitScan(recipe: Recipe): Scan.Ready {
