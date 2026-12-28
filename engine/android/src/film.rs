@@ -7,7 +7,7 @@ use clicada_engine::dng::Area;
 use clicada_engine::film::{Average, Cut, Develop, Film, Look, Print};
 use clicada_engine::grain::Developer;
 use clicada_engine::grain::clouds::CloudDeveloper;
-use clicada_engine::kit::{Body, Kit, Optic};
+use clicada_engine::kit::{Aspect, Body, Kit, Optic};
 use clicada_engine::stock::N500T;
 use jni_sys::{jfloat, jint};
 
@@ -100,10 +100,10 @@ pub fn look(id: jint) -> Result<Option<Look>, Failure> {
     Look::ALL.get(place).copied().map(Some).ok_or(UNKNOWN)
 }
 
-/// The kit with these numbers of CameraKit.kt: the places of its body and its lens in [`Body::ALL`] and
-/// [`Optic::ALL`], counted from 1, and its focal length. A photo without a kit has 0 for a body, and the
-/// others don't matter.
-pub fn kit([body, optic, focal_mm]: [jint; 3]) -> Result<Option<Kit>, Failure> {
+/// The kit with these numbers of CameraKit.kt: the places of its body, its lens and its aspect in
+/// [`Body::ALL`], [`Optic::ALL`] and [`Aspect::ALL`], counted from 1, with its focal length before the last. A
+/// photo without a kit has 0 for a body, and the others don't matter.
+pub fn kit([body, optic, focal_mm, aspect]: [jint; 4]) -> Result<Option<Kit>, Failure> {
     const UNKNOWN: Failure = Failure::Misused(c"The engine doesn't know this camera kit.");
     if body == 0 {
         return Ok(None);
@@ -111,8 +111,9 @@ pub fn kit([body, optic, focal_mm]: [jint; 3]) -> Result<Option<Kit>, Failure> {
     let place = |id: jint| usize::try_from(id).ok()?.checked_sub(1);
     let body = place(body).and_then(|at| Body::ALL.get(at)).ok_or(UNKNOWN)?;
     let optic = place(optic).and_then(|at| Optic::ALL.get(at)).ok_or(UNKNOWN)?;
+    let aspect = place(aspect).and_then(|at| Aspect::ALL.get(at)).ok_or(UNKNOWN)?;
     let focal_mm = u32::try_from(focal_mm).map_err(|_| UNKNOWN)?;
-    Ok(Some(Kit::new(*body, *optic, focal_mm)?))
+    Ok(Some(Kit::new(*body, *optic, focal_mm, *aspect)?))
 }
 
 /// The recipe for the [`look`] with this `id`, with the numbers of Adjustments.kt. The neutral scan has

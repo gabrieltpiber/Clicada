@@ -1,6 +1,7 @@
 package com.camapp.probe
 
 import androidx.compose.ui.geometry.Offset
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.FilmBody
 import org.junit.Assert.assertEquals
@@ -19,42 +20,54 @@ class FramingTest {
         if (aspect >= picture) 1 / zoom to picture / aspect / zoom else aspect / picture / zoom to 1 / zoom
 
     @Test fun framesWhatTheEngineCrops() {
-        for (body in FilmBody.entries) for (focal in CameraKit.FOCALS) for (landscape in listOf(true, false)) {
-            val framing = Framing.of(CameraKit(body, focalMm = focal), landscape, turned = false)
-            val photo = if (landscape) 4f / 3 else 3f / 4
+        for (aspect in Aspect.entries) for (focal in CameraKit.FOCALS) for (landscape in listOf(true, false)) {
+            val framing = Framing.of(CameraKit(focalMm = focal, aspect = aspect), landscape, turned = false, SENSOR)
+            val photo = if (landscape) SENSOR else 1 / SENSOR
             val layout = layout(framing)
             val shown = layout.picture(photo)
             val (across, down) = crop(framing.aspect, photo, focal / 35f)
-            assertEquals("$body at $focal", across, layout.frame.width / shown.width, 1e-4f)
-            assertEquals("$body at $focal", down, layout.frame.height / shown.height, 1e-4f)
+            assertEquals("$aspect at $focal", across, layout.frame.width / shown.width, 1e-4f)
+            assertEquals("$aspect at $focal", down, layout.frame.height / shown.height, 1e-4f)
             assertEquals(photo, shown.width / shown.height, 1e-4f)
         }
     }
 
+    /** The frame and the picture behind it are the same then, on a sensor of any shape. */
+    @Test fun theFullSensorIsAllInTheFrame() {
+        for (sensor in listOf(SENSOR, 3f / 2, 16f / 9)) for (body in FilmBody.entries) {
+            for (landscape in listOf(true, false)) for (turned in listOf(true, false)) {
+                val layout = layout(Framing.of(CameraKit(body), landscape, turned, sensor))
+                val shown = layout.picture(if (landscape != turned) sensor else 1 / sensor)
+                assertEquals(shown.width, layout.frame.width, 1e-2f)
+                assertEquals(shown.height, layout.frame.height, 1e-2f)
+            }
+        }
+    }
+
     @Test fun theFrameIsAsLargeAsFitsInTheMiddle() {
-        for (body in FilmBody.entries) for (landscape in listOf(true, false)) {
-            val framing = Framing.of(CameraKit(body), landscape, turned = false)
+        for (aspect in Aspect.entries) for (landscape in listOf(true, false)) {
+            val framing = Framing.of(CameraKit(aspect = aspect), landscape, turned = false, SENSOR)
             val frame = layout(framing).frame
             assertEquals(framing.aspect, frame.width / frame.height, 1e-4f)
-            assertEquals(Offset(180f, 210f), frame.center)
+            assertEquals(0f, (frame.center - Offset(180f, 210f)).getDistance(), 1e-3f)
             val gaps = listOf(frame.left, frame.top)
             assertEquals(margin, gaps.min(), 1e-3f)
         }
     }
 
     @Test fun zoomingMovesOnlyThePicture() {
-        val wide = layout(Framing.of(CameraKit(), landscape = false, turned = false))
-        val long = layout(Framing.of(CameraKit(focalMm = 70), landscape = false, turned = false))
+        val wide = layout(Framing.of(CameraKit(), landscape = false, turned = false, SENSOR))
+        val long = layout(Framing.of(CameraKit(focalMm = 70), landscape = false, turned = false, SENSOR))
         assertEquals(wide.frame, long.frame)
         assertEquals(wide.picture(.75f).width * 2, long.picture(.75f).width, 1e-3f)
     }
 
     /** As with a phone held sideways while its screen doesn't rotate. */
     @Test fun aTurnedPhotoLiesOnItsSide() {
-        val half = CameraKit(FilmBody.HalfFrame)
-        assertEquals(3f / 4, Framing.of(half, landscape = true, turned = false).aspect, 1e-6f)
-        assertEquals(4f / 3, Framing.of(half, landscape = true, turned = true).aspect, 1e-6f)
-        assertEquals(2f / 3, Framing.of(CameraKit(), landscape = true, turned = true).aspect, 1e-6f)
+        val classic = CameraKit(aspect = Aspect.ThreeTwo)
+        assertEquals(3f / 2, Framing.of(classic, landscape = true, turned = false, SENSOR).aspect, 1e-6f)
+        assertEquals(2f / 3, Framing.of(classic, landscape = true, turned = true, SENSOR).aspect, 1e-6f)
+        assertEquals(3f / 4, Framing.of(CameraKit(), landscape = true, turned = true, SENSOR).aspect, 1e-6f)
     }
 
     @Test fun survivesAFinderWithoutRoom() {
@@ -105,5 +118,10 @@ class FramingTest {
         assertEquals("0.5 s", shutterLabel(500_000_000))
         assertEquals("1/16000", shutterLabel(10_000))
         assertEquals("1/16000", shutterLabel(0))
+    }
+
+    private companion object {
+        /** That of an S23, like of most phones. */
+        const val SENSOR = 4f / 3
     }
 }

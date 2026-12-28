@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -47,10 +48,12 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.Optic
 import kotlin.math.roundToInt
@@ -74,6 +77,7 @@ internal class FinderReadout(
     val grid: Boolean,
     val comparing: Boolean,
     val focalMm: Int,
+    val aspect: Aspect,
     val reading: ExposureReading?,
     /** What to say instead of a picture, or null once there is one. */
     val waiting: String?,
@@ -90,6 +94,7 @@ internal fun FinderOverlay(
     readout: FinderReadout,
     shut: Boolean,
     chooseFocal: (Int) -> Unit,
+    chooseAspect: (Aspect) -> Unit,
     showReport: () -> Unit,
 ) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val density = LocalDensity.current
@@ -110,30 +115,41 @@ internal fun FinderOverlay(
     // runs through them.
     val lift = with(density) { WORDS.toPx() }.let { if (frame.top >= it) it else 0f }
     FixedLettering(1.2f) {
-        val narrow = with(density) { frame.width.toDp() } < 230.dp
+        val room = with(density) { frame.width.toDp() }
         Box(
             Modifier
                 .offset { IntOffset(frame.left.roundToInt(), (frame.top - lift).roundToInt()) }
-                .size(with(density) { frame.width.toDp() }, with(density) { (frame.height + 2 * lift).toDp() })
-                .padding(horizontal = if (narrow) 6.dp else 10.dp, vertical = if (lift > 0) 0.dp else 6.dp),
-        ) { FinderWords(readout, chooseFocal, showReport, narrow) }
+                .size(room, with(density) { (frame.height + 2 * lift).toDp() })
+                .padding(horizontal = if (room < NARROW) 6.dp else 10.dp, vertical = if (lift > 0) 0.dp else 6.dp),
+        ) { FinderWords(readout, chooseFocal, chooseAspect, showReport, room) }
     }
 }
 
 /** The height of a line of words in the finder, and the least width of a button there. */
 private val WORDS = 48.dp
 
-/** In a [narrow] frame, such as an upright one on a phone that lies on its side, only what matters most has room. */
+/** A frame below this width has no room for two groups of words in one line. */
+private val NARROW = 230.dp
+
+/** From this width on, the aperture has room beside everything else. */
+private val ROOMY = 300.dp
+
+/**
+ * [room] is the width of the frame. In a narrow one, such as an upright one on a phone that lies on its side, only what
+ * matters most is there, and the words on the left and on the right don't share a line.
+ */
 @Composable
 private fun BoxScope.FinderWords(
     readout: FinderReadout,
     chooseFocal: (Int) -> Unit,
+    chooseAspect: (Aspect) -> Unit,
     showReport: () -> Unit,
-    narrow: Boolean,
+    room: Dp,
 ) {
-    // In a narrow frame, the lenses take up the whole line above it.
-    val below = if (narrow) WORDS else 0.dp
-    Box(Modifier.align(Alignment.TopStart).padding(start = 6.dp, top = below).heightIn(min = WORDS), Alignment.Center) {
+    val narrow = room < NARROW
+    // In a narrow frame, the lenses take up the whole first line, and the exposure the whole last one.
+    val inward = if (narrow) WORDS else 0.dp
+    Box(Modifier.align(Alignment.TopStart).padding(start = 6.dp, top = inward).heightIn(min = WORDS), Alignment.Center) {
         val locked = readout.locked
         val state = if (locked != null) "${locked.replaceFirstChar(Char::uppercase)} locked" else "Single autofocus"
         FinderText(
@@ -158,7 +174,7 @@ private fun BoxScope.FinderWords(
             Modifier
                 .align(Alignment.BottomCenter)
                 .wrapContentWidth(unbounded = true)
-                .padding(bottom = 58.dp)
+                .padding(bottom = 58.dp + inward)
                 .background(Color(0xD6080808), shape)
                 .border(1.dp, TactilePalette.orangeGlow.copy(alpha = .75f), shape)
                 .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -166,7 +182,38 @@ private fun BoxScope.FinderWords(
             size = 14.sp,
         )
     }
-    Telemetry(readout.reading, narrow, Modifier.align(Alignment.BottomStart), showReport)
+    // The exposure gives way if both have to share a line that is too short for them.
+    val beside = if (narrow) 0.dp else WORDS
+    Telemetry(readout.reading, narrow, room >= ROOMY, Modifier.align(Alignment.BottomStart).padding(end = beside), showReport)
+    AspectButton(readout.aspect, Modifier.align(Alignment.BottomEnd).padding(bottom = inward), chooseAspect)
+}
+
+/** What the frame is cut to, engraved in a small frame. A tap changes it to the next one. */
+@Composable
+private fun AspectButton(aspect: Aspect, modifier: Modifier, choose: (Aspect) -> Unit) {
+    val view = LocalView.current
+    Box(
+        modifier
+            .size(WORDS)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClickLabel = "Change to ${aspect.next.label}", role = Role.Button) {
+                view.tick()
+                choose(aspect.next)
+            }
+            .semantics {
+                contentDescription = "Frame crop: ${aspect.label}"
+                liveRegion = LiveRegionMode.Polite
+            },
+        Alignment.Center,
+    ) {
+        val cut = aspect != Aspect.Full
+        Box(
+            Modifier
+                .size(40.dp, 24.dp)
+                .border(1.dp, if (cut) TactilePalette.orangeGlow else Color(0xA6FFFFFF), RoundedCornerShape(3.dp)),
+            Alignment.Center,
+        ) { FinderText(aspect.label, Color.White, size = 13.sp, weight = if (cut) FontWeight.SemiBold else FontWeight.Normal) }
+    }
 }
 
 @Composable
@@ -187,7 +234,13 @@ private fun FocalButton(focal: Int, chosen: Boolean, choose: () -> Unit) = Box(
 
 /** How the camera exposes right now, as far as it tells. A tap on it opens the report about the sensor. */
 @Composable
-private fun Telemetry(reading: ExposureReading?, narrow: Boolean, modifier: Modifier, showReport: () -> Unit) = Row(
+private fun Telemetry(
+    reading: ExposureReading?,
+    narrow: Boolean,
+    roomy: Boolean,
+    modifier: Modifier,
+    showReport: () -> Unit,
+) = Row(
     modifier
         .sizeIn(minWidth = WORDS, minHeight = WORDS)
         .clip(RoundedCornerShape(6.dp))
@@ -198,7 +251,7 @@ private fun Telemetry(reading: ExposureReading?, narrow: Boolean, modifier: Modi
 ) {
     if (reading != null) {
         FinderText(shutterLabel(reading.nanos), Color.White, size = if (narrow) 16.sp else 20.sp, weight = FontWeight.Light)
-        reading.aperture?.takeUnless { narrow }?.let { FinderText("f/%.1f".format(it), Color.White, size = 13.sp) }
+        reading.aperture?.takeIf { roomy }?.let { FinderText("f/%.1f".format(it), Color.White, size = 13.sp) }
         FinderText("ISO ${reading.iso}", Color.White, size = 13.sp)
     }
     // The mark of the report, which is there even if the camera tells nothing.

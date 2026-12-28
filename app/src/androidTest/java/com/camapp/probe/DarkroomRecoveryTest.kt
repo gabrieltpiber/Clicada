@@ -10,7 +10,9 @@ import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.RecipeNotes
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.render.Adjustments
+import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.ChartDng
+import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Look
 import java.io.File
 import java.io.FilterOutputStream
@@ -419,6 +421,42 @@ internal class DarkroomRecoveryTest : QueuedDarkroom() {
             val published = arrayOf(jpegName(entry.negative, scan.recipe))
             assertEquals(1, app.contentResolver.delete(photos, "${Media.DISPLAY_NAME} = ?", published))
         }
+    }
+
+    /** Before there were aspects, the body alone decided what a scan was cut to, and its recipe named none. */
+    @Test fun aScanFromBeforeThereWereAspectsOnlyShowsWithoutItsOriginal() {
+        val recipe = Recipe(Look.Silver, kit = CameraKit(FilmBody.HalfFrame))
+        val earlier = recipe.format().removeSuffix("\naspect=Full")
+        assertNotEquals(recipe.format(), earlier)
+        fun plant(entry: QueueFrame): QueueFrame {
+            runBlocking { queue.keepScan(entry.original, earlier, entry.scan!!.jpeg.readBytes()) }
+            return await { frame(1)?.takeIf { it.scan?.recipe == earlier } }
+        }
+
+        // With the original, it makes way for a new one.
+        val old = plant(developed(recipe = recipe))
+        val before = renders.get()
+        onMain { model.open(old) }
+        await { model.frame?.scan as? Scan.Ready }
+        assertEquals(before + 1, renders.get())
+        val redeveloped = await { frame(1)?.takeIf { it.scan?.recipe == recipe.format() } }
+        onMain { model.closeFrame() }
+
+        // Without it, there won't be another.
+        val left = plant(redeveloped)
+        val jpeg = left.scan!!.jpeg.readBytes()
+        loseOriginal(left)
+        model = darkroom()
+        val entry = await { frame(1)?.takeIf { it.originalMissing } }
+        onMain { model.open(entry) }
+        val scan = await { model.frame?.scan as? Scan.Ready }
+        assertArrayEquals(jpeg, scan.jpeg)
+        assertEquals(recipe, scan.recipe)
+        assertEquals(before + 1, renders.get())
+
+        // Nor may it pass for a new one, in case the original comes back. Closing waits for what was to be kept.
+        closeDarkrooms()
+        assertEquals(earlier, runBlocking { queue.find(entry.original) }?.scan?.recipe)
     }
 
     /** The queue itself only notices on a restart. */

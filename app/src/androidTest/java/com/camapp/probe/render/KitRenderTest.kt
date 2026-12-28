@@ -15,28 +15,38 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-/** Takes camera kits through the real engine. Its own tests look closer at every format and lens. */
+/** Takes camera kits through the real engine. Its own tests look closer at every format, aspect and lens. */
 class KitRenderTest {
     @get:Rule val folder = TemporaryFolder()
 
     /** The chart is 240 x 144 as stored. */
     @Test fun seesWhatItsFrameHasRoomFor() {
         val sizes = mapOf(
-            FilmBody.Super16 to listOf(240 to 144, 144 to 86),
-            FilmBody.HalfFrame to listOf(108 to 144, 144 to 192),
-            FilmBody.FullFrame to listOf(216 to 144, 144 to 216),
-            FilmBody.MediumFormat to listOf(144 to 144, 144 to 144),
+            Aspect.Full to listOf(240 to 144, 144 to 240),
+            Aspect.ThreeTwo to listOf(216 to 144, 144 to 216),
+            Aspect.FourFive to listOf(180 to 144, 144 to 180),
+            Aspect.Square to listOf(144 to 144, 144 to 144),
+            Aspect.Wide to listOf(240 to 135, 135 to 240),
         )
         for ((at, orientation) in listOf(1, 6).withIndex()) {
             val file = write(chart(orientation))
-            for (look in listOf(Look.Neutral, Look.Daylight)) for (body in FilmBody.entries) {
-                for (focalMm in CameraKit.FOCALS) {
-                    val scan = NeutralRenderer.render(file, look, kit = CameraKit(body, focalMm = focalMm))
-                    val (width, height) = sizes.getValue(body)[at]
+            for (look in listOf(Look.Neutral, Look.Daylight)) for (aspect in Aspect.entries) {
+                for ((focalMm, body) in CameraKit.FOCALS zip FilmBody.entries) {
+                    val scan = NeutralRenderer.render(file, look, kit = CameraKit(body, focalMm = focalMm, aspect = aspect))
+                    val (width, height) = sizes.getValue(aspect)[at]
                     val expected = width * 35 / focalMm to height * 35 / focalMm
-                    assertEquals("$look, $body, $focalMm mm", expected, scan.width to scan.height)
+                    assertEquals("$look, $aspect on $body, $focalMm mm", expected, scan.width to scan.height)
                 }
             }
+        }
+    }
+
+    /** Whatever the film is, it only changes the grain. */
+    @Test fun everyFilmSeesTheWholePhoto() {
+        val file = write(chart(orientation = 6))
+        val whole = NeutralRenderer.render(file, Look.Neutral)
+        for (body in FilmBody.entries) {
+            assertTrue("$body", whole.sameAs(NeutralRenderer.render(file, Look.Neutral, kit = CameraKit(body))))
         }
     }
 
@@ -45,7 +55,7 @@ class KitRenderTest {
         val file = write(chart(orientation = 1))
         for (look in listOf(Look.Neutral, Look.Daylight)) {
             val scans = Optic.entries.associateWith {
-                NeutralRenderer.render(file, look, kit = CameraKit(FilmBody.MediumFormat, it))
+                NeutralRenderer.render(file, look, kit = CameraKit(FilmBody.MediumFormat, it, aspect = Aspect.Square))
             }
             val standard = scans.getValue(Optic.Standard)
             val whole = NeutralRenderer.render(file, look)
@@ -66,7 +76,7 @@ class KitRenderTest {
     @Test fun showsTheSameInAPartOfTheScan() {
         val file = write(chart(orientation = 6))
         for (look in listOf(Look.Neutral, Look.NightCity)) for (optic in Optic.entries) {
-            val recipe = Recipe(look, kit = CameraKit(FilmBody.HalfFrame, optic, focalMm = 50))
+            val recipe = Recipe(look, kit = CameraKit(FilmBody.HalfFrame, optic, focalMm = 50, Aspect.FourFive))
             val whole = NeutralRenderer.render(file, look, kit = recipe.kit)
             for ((left, top) in listOf(0 to 0, 30 to 41, whole.width - 33 to whole.height - 29)) {
                 val region = Region(left, top, 33, 29)
@@ -81,7 +91,7 @@ class KitRenderTest {
     @Test fun savesWhatItShows() {
         val file = write(chart(orientation = 1))
         for (look in listOf(Look.Neutral, Look.Silver)) {
-            val recipe = Recipe(look, kit = CameraKit(FilmBody.MediumFormat, Optic.PlasticGlass, focalMm = 70))
+            val recipe = Recipe(look, kit = CameraKit(FilmBody.MediumFormat, Optic.PlasticGlass, focalMm = 70, Aspect.Square))
             val scan = renderScan(file, recipe, checkActive = {})
             assertEquals("$look", 72 to 72, scan.width to scan.height)
             assertArrayEquals("$look", renderJpeg(file, recipe, checkActive = {}), scan.jpeg)
@@ -96,9 +106,12 @@ class KitRenderTest {
     @Test fun growsTheSameCrystalsOnTheGpuAndInAPart() {
         val file = write(ChartDng.encode(orientation = 1, across = 13, down = 21))
         val usable = NeutralRenderer.grainsOnGpu()
-        val sizes = mapOf(FilmBody.HalfFrame to (756 to 1008), FilmBody.MediumFormat to (1008 to 1008))
-        for ((body, size) in sizes) {
-            val kit = CameraKit(body)
+        val sizes = mapOf(
+            CameraKit(FilmBody.HalfFrame) to (1040 to 1008),
+            CameraKit(FilmBody.MediumFormat, aspect = Aspect.Square) to (1008 to 1008),
+        )
+        for ((kit, size) in sizes) {
+            val body = kit.body
             // Around the middle of the chart, where all patches meet. A whole scan would take far too long.
             val around = Region(size.first / 2 - 20, size.second / 2 - 18, width = 40, height = 36)
             val inside = Region(left = 9, top = 7, width = 21, height = 17)

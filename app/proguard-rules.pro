@@ -7,8 +7,8 @@
 }
 
 # Saved by the name of their constants, and looked up by it again. A later version has to find what this one saved.
-#   Look, GrainTexture, FilmBody, Optic   Recipe.kt: recipes in the database, its backup, notes and saved UI state.
-#                                         NewPhotoLook.kt: what new photos start with.
+#   Look, GrainTexture, FilmBody, Optic,  Recipe.kt: recipes in the database, its backup, notes and saved UI state.
+#   Aspect                                The same in Recipe.kt, and NewPhotoLook.kt: what new photos start with.
 #   GrainBackend                          BackendStore.kt: how each did on this phone.
 #   Stage                                 QueueDatabase.kt: a column that Room fills, and queries compare with.
 #   FrameSnapshot.State                   QueueBackup.kt: the copy of the queue beside the database.
@@ -18,6 +18,7 @@
     com.camapp.probe.render.GrainTexture,
     com.camapp.probe.render.FilmBody,
     com.camapp.probe.render.Optic,
+    com.camapp.probe.render.Aspect,
     com.camapp.probe.render.GrainBackend,
     com.camapp.probe.queue.Stage,
     com.camapp.probe.queue.FrameSnapshot$State,

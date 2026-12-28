@@ -234,7 +234,8 @@ class MainActivity : ComponentActivity() {
         // The photo turns with the phone, even while the screen doesn't.
         val landscape = camera?.let { captureRotation(it.orientation, quadrant) % 180 == 0 } ?: wide
         val turned = (quadrant - screenQuadrant(LocalView.current.display?.rotation)) % 180 != 0
-        val framing = Framing.of(kit, landscape, turned)
+        val sensorAspect = camera?.sensorAspect ?: CameraKit.SENSOR_ASPECT
+        val framing = Framing.of(kit, landscape, turned, sensorAspect)
         val optics = opticMix(if (peeking) Optic.Standard else kit.optic)
 
         val nextNumber by darkroom.nextFrameNumber.collectAsState()
@@ -321,20 +322,22 @@ class MainActivity : ComponentActivity() {
                                             onReading = { reading = it },
                                             onRefusal = { refusal = it })
                                     }
-                                    val readout = FinderReadout(camera.lockable.takeIf { locked }, grid, peeking, kit.focalMm, reading,
+                                    val readout = FinderReadout(camera.lockable.takeIf { locked }, grid, peeking, kit.focalMm, kit.aspect, reading,
                                         "Opening camera…".takeIf { status == CameraStatus.Opening })
                                     FinderOverlay(framing, optics, readout, shut,
                                         chooseFocal = { darkroom.chooseCameraKit(kit.copy(focalMm = it)) },
+                                        chooseAspect = { darkroom.chooseCameraKit(kit.copy(aspect = it)) },
                                         showReport = { info = true })
                                 }
                             }
                         }
                     }
                 }
-                sheet?.let { KitSheets(it, kit, newLook, wide, landscape, close = { sheet = null }) }
+                sheet?.let { KitSheets(it, kit, newLook, wide, landscape, sensorAspect, close = { sheet = null }) }
             }
             // It works without the camera too, as imports start with this film.
-            EquipmentRail(kit.body, kit.optic, newLook ?: factoryLook, sheet, printMode = false, landscape,
+            EquipmentRail(kit.body, kit.aspect, kit.optic, newLook ?: factoryLook, sheet, printMode = false, landscape,
+                sensorAspect,
                 enabled = newLook != null,
                 onSelectSheet = {
                     peeking = false
@@ -345,14 +348,28 @@ class MainActivity : ComponentActivity() {
         if (info) SensorDialog(profile) { info = false }
     }
 
-    /** The open [sheet] of the camera. A choice closes it, and only counts for photos from then on. */
+    /**
+     * The open [sheet] of the camera. A choice only counts for photos from then on, and closes it, but
+     * for that of an aspect.
+     */
     @Composable
-    private fun KitSheets(sheet: KitSheet, kit: CameraKit, look: Look?, wide: Boolean, landscape: Boolean, close: () -> Unit) {
+    private fun KitSheets(
+        sheet: KitSheet,
+        kit: CameraKit,
+        look: Look?,
+        wide: Boolean,
+        landscape: Boolean,
+        sensorAspect: Float,
+        close: () -> Unit,
+    ) {
         when (sheet) {
-            KitSheet.Body -> BodyChooserSheet(kit.body, "Frame shape and grain", landscape, {
-                darkroom.chooseCameraKit(kit.copy(body = it))
-                close()
-            }, close)
+            KitSheet.Body -> BodyChooserSheet(kit.body, kit.aspect, "Grain scale and frame", landscape, sensorAspect,
+                onChooseBody = {
+                    darkroom.chooseCameraKit(kit.copy(body = it))
+                    close()
+                },
+                onChooseAspect = { darkroom.chooseCameraKit(kit.copy(aspect = it)) },
+                onClose = close)
             KitSheet.Lens -> LensChooserSheet(kit.optic, "How the glass draws light", landscape, {
                 darkroom.chooseCameraKit(kit.copy(optic = it))
                 close()

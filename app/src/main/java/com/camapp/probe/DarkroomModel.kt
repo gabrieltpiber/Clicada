@@ -12,6 +12,7 @@ import com.camapp.probe.Negatives.Negative
 import com.camapp.probe.queue.FrameQueue
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.render.Adjustments
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.BackendStore
 import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.FilmBody
@@ -498,7 +499,10 @@ internal class DarkroomModel(
     /** Prints the open frame as if through [optic]. The rest of its kit stays, and so does the [cameraKit]. */
     fun chooseOptic(optic: Optic) = reviseKit { it.copy(optic = optic) }
 
-    /** A photo without a kit counts as taken with the usual one. It only gets one, and its crop, if that changes. */
+    /** Cuts the print of the open frame to [aspect]. The rest of its kit stays, and so does the [cameraKit]. */
+    fun chooseAspect(aspect: Aspect) = reviseKit { it.copy(aspect = aspect) }
+
+    /** A photo without a kit counts as taken with the usual one. It only gets one if that changes. */
     private fun reviseKit(change: (CameraKit) -> CameraKit) = revise {
         val kit = it.kit ?: CameraKit()
         val next = change(kit)

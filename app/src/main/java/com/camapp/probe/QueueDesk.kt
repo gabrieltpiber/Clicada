@@ -156,14 +156,23 @@ internal class QueueDesk(
      * should have the recipe already, and a photo that has got another one since is left alone.
      *
      * Whatever is asked for later, such as [dropGrain], also comes later. See [FrameQueue.keepScan].
+     *
+     * An old scan that only counts because its original is gone stays as it is, with the text that it has. In today's
+     * words it would pass for a scan of today, should the original come back. See [CachedScan.isOf].
      */
     suspend fun keep(original: File, recipe: Recipe, jpeg: ByteArray, lookIsKnown: Boolean): Kept =
         recipeChanges.withLock {
             // Off the main thread, but only once locked, or calls could overtake each other.
             withContext(Dispatchers.IO) {
                 val queued = recipe.queued.format()
+                val made = recipe.format()
                 unlessStorageFails {
-                    queue.keepScan(original, queued, jpeg, madeWith = recipe.format(), onlyIfCurrent = lookIsKnown)
+                    val scan = queue.find(original)?.scan
+                    if (scan != null && scan.recipe != made && scan.isOf(recipe, originalGone = !original.isFile)) {
+                        Kept.Scan
+                    } else {
+                        queue.keepScan(original, queued, jpeg, madeWith = made, onlyIfCurrent = lookIsKnown)
+                    }
                 } ?: Kept.Nothing
             }
         }
@@ -202,15 +211,14 @@ internal class QueueDesk(
     }
 
     /**
-     * The scan that the queue already has of [original] with exactly this [recipe]. If that turns out to
+     * The scan that the queue already has of [original] with this [recipe], see [CachedScan.isOf]. If that turns out to
      * be damaged, the queue makes another one later, with the recipe it has for the photo.
      */
     suspend fun cachedScan(original: File, recipe: Recipe): Scan.Ready? = unlessStorageFails {
-        val wanted = recipe.format()
         var damaged: CachedScan? = null
         val ready = queue.withScan(original) { scan ->
             try {
-                if (scan.recipe == wanted) decodeScan(recipe, scan.jpeg.readBytes()) else null
+                if (scan.isOf(recipe, originalGone = !original.isFile)) decodeScan(recipe, scan.jpeg.readBytes()) else null
             } catch (_: IOException) { // Including what ImageDecoder throws.
                 damaged = scan
                 null
@@ -257,6 +265,14 @@ internal class QueueDesk(
         }
     }
 }
+
+/**
+ * Whether this scan can stand for [recipe]. That takes the very same text, as what an earlier version wrote can mean
+ * something else by now: its scan may be cut in another way, see [CameraKit.format][format]. But with the
+ * [originalGone], nobody can make a better one, so then it is enough that the text still reads as [recipe].
+ */
+internal fun CachedScan.isOf(recipe: Recipe, originalGone: Boolean): Boolean =
+    this.recipe == recipe.format() || originalGone && Recipe.parse(this.recipe) == recipe
 
 /** What a queue with working storage says. Without a [frame], the photo was deleted or is about to be. */
 private class Answer(val frame: QueueFrame?)

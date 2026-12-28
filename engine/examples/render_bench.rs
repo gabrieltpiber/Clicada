@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use clicada_engine::dng::Area;
 use clicada_engine::film::{Average, Cut, Develop, Film, Look, Print};
 use clicada_engine::grain::Developer;
-use clicada_engine::kit::{Body, Kit, Optic};
+use clicada_engine::kit::{Aspect, Body, Kit, Optic};
 use clicada_engine::stock::N500T;
 
 use file::{TestDng, gain_map, longs, opcode_list, shorts, tag};
@@ -43,7 +43,7 @@ struct Case {
     grain: bool,
     area: Area,
     /// Its frame is developed whole, whatever `area` says.
-    kit: Option<(Body, Optic)>,
+    kit: Option<(Body, Optic, Aspect)>,
 }
 
 const WHOLE: Area = Area { left: 0, top: 0, width: WIDTH, height: HEIGHT };
@@ -64,17 +64,24 @@ const CASES: [Case; 17] = [
     Case { name: "super16-corner", look: Look::Super16, grain: true, area: CORNER, kit: None },
     Case { name: "daylight-whole", look: Look::Daylight, grain: true, area: WHOLE, kit: None },
     Case { name: "super16-whole", look: Look::Super16, grain: true, area: WHOLE, kit: None },
-    with_kit("kit-standard", Body::FullFrame, Optic::Standard, false),
-    with_kit("kit-soft", Body::FullFrame, Optic::SoftFocus, false),
-    with_kit("kit-vintage", Body::FullFrame, Optic::VintageCompact, false),
-    with_kit("kit-plastic", Body::FullFrame, Optic::PlasticGlass, false),
-    with_kit("kit-35mm-grain", Body::FullFrame, Optic::Standard, true),
-    with_kit("kit-half-grain", Body::HalfFrame, Optic::Standard, true),
-    with_kit("kit-medium-grain", Body::MediumFormat, Optic::Standard, true),
+    with_kit("kit-standard", Body::FullFrame, Optic::Standard, Aspect::ThreeTwo, false),
+    with_kit("kit-soft", Body::FullFrame, Optic::SoftFocus, Aspect::ThreeTwo, false),
+    with_kit("kit-vintage", Body::FullFrame, Optic::VintageCompact, Aspect::ThreeTwo, false),
+    with_kit("kit-plastic", Body::FullFrame, Optic::PlasticGlass, Aspect::ThreeTwo, false),
+    with_kit("kit-35mm-grain", Body::FullFrame, Optic::Standard, Aspect::ThreeTwo, true),
+    // Uncropped on purpose: this times the grain of half-frame film over the whole photo.
+    with_kit("kit-half-grain", Body::HalfFrame, Optic::Standard, Aspect::Full, true),
+    with_kit("kit-medium-grain", Body::MediumFormat, Optic::Standard, Aspect::Square, true),
 ];
 
-const fn with_kit(name: &'static str, body: Body, optic: Optic, grain: bool) -> Case {
-    Case { name, look: Look::Daylight, grain, area: WHOLE, kit: Some((body, optic)) }
+const fn with_kit(
+    name: &'static str,
+    body: Body,
+    optic: Optic,
+    aspect: Aspect,
+    grain: bool,
+) -> Case {
+    Case { name, look: Look::Daylight, grain, area: WHOLE, kit: Some((body, optic, aspect)) }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -124,7 +131,8 @@ fn measure(file: &File, case: &Case, threads: usize, rounds: usize) -> Result<()
 
 /// The bands of a render, one after another.
 fn render(file: &File, case: &Case, threads: usize) -> clicada_engine::Result<Vec<u8>> {
-    let kit = case.kit.map(|(body, optic)| Kit::new(body, optic, 35)).transpose()?;
+    let kit =
+        case.kit.map(|(body, optic, aspect)| Kit::new(body, optic, 35, aspect)).transpose()?;
     let film = Film::open_with_kit(file, 0.0, case.look, 0, 1.0, 0.0, kit)?;
     let area = if kit.is_some() { film.frame() } else { case.area };
     if case.grain {

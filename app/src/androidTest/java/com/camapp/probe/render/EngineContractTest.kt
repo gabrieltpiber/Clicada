@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
+import android.os.ParcelFileDescriptor
 import com.camapp.probe.render.NeutralRenderer.MAX_BYTES
 import com.camapp.probe.render.NeutralRenderer.MAX_PIXELS
 import com.camapp.probe.render.NeutralRenderer.MAX_SIDE
@@ -13,6 +14,7 @@ import com.camapp.probe.render.NeutralRenderer.MIN_GRAIN_SIDE
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
+import java.lang.reflect.InvocationTargetException
 import java.nio.ByteBuffer
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
@@ -82,6 +84,60 @@ class EngineContractTest {
     }
 
     private val strip by lazy { write(ChartDng.encode(orientation = 1, across = 51, down = 5)) }
+
+    /** Each aspect leaves its own size of the 240 x 144 chart, so two that trade places can't pass for one another. */
+    @Test fun bothKnowTheSameAspects() {
+        val file = write(ChartDng.encode(orientation = 1, across = 3, down = 3))
+        val sizes = listOf(
+            Aspect.Full to (240 to 144),
+            Aspect.ThreeTwo to (216 to 144),
+            Aspect.FourFive to (180 to 144),
+            Aspect.Square to (144 to 144),
+            Aspect.Wide to (240 to 135),
+        )
+        assertEquals(Aspect.entries.toList(), sizes.map { it.first })
+        for (look in listOf(Look.Neutral, Look.Daylight)) for (body in 1..FilmBody.entries.size) {
+            sizes.forEachIndexed { place, (aspect, size) ->
+                assertEquals("$look, $aspect on $body", size, measure(file, look, body, aspect = place + 1))
+            }
+            for (aspect in listOf(0, -1, Aspect.entries.size + 1, Int.MIN_VALUE, Int.MAX_VALUE)) {
+                val refusal = assertThrows("$look, $aspect on $body", IllegalStateException::class.java) {
+                    measure(file, look, body, aspect = aspect)
+                }
+                assertEquals("The engine doesn't know this camera kit.", refusal.message)
+            }
+        }
+    }
+
+    /** Without a body there is no kit, whatever the other numbers are. */
+    @Test fun noBodyMeansNoKit() {
+        val file = write(ChartDng.encode(orientation = 1, across = 3, down = 3))
+        for (look in listOf(Look.Neutral, Look.Daylight)) {
+            assertEquals(240 to 144, measure(file, look, body = 0, optic = 0, focalMm = 0, aspect = 0))
+            assertEquals(240 to 144, measure(file, look, body = 0, optic = -1, focalMm = 1, aspect = -1))
+        }
+    }
+
+    /** What the engine measures. It is asked past Kotlin's own [CameraKit], which can't have a number that is wrong. */
+    private fun measure(file: File, look: Look, body: Int, optic: Int = 1, focalMm: Int = 35, aspect: Int): Pair<Int, Int> {
+        val int = Int::class.javaPrimitiveType
+        val float = Float::class.javaPrimitiveType
+        val native = NeutralRenderer::class.java.getDeclaredMethod(
+            "measure", int, int, float, int, float, float, int, int, int, int, Boolean::class.javaPrimitiveType,
+        ).apply { isAccessible = true }
+        val size = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { dng ->
+            with(Adjustments()) {
+                try {
+                    native.invoke(
+                        NeutralRenderer, dng.fd, look.id, stops, kelvin, glow, lift, body, optic, focalMm, aspect, false,
+                    ) as Long
+                } catch (e: InvocationTargetException) {
+                    throw e.targetException
+                }
+            }
+        }
+        return (size ushr 32).toInt() to size.toInt()
+    }
 
     @Test fun bothTakeAsManyThreads() {
         assertEquals(NeutralRenderer.maxThreads(), MAX_THREADS)

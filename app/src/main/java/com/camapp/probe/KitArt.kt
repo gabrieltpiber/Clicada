@@ -35,7 +35,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.dp
-import com.camapp.probe.render.CameraKit
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.Optic
@@ -66,7 +66,10 @@ private fun DrawScope.drawLines(art: LineArt, color: Color) {
     scale(zoom, Offset.Zero) { drawPath(art.path, color, style = Stroke(1.6.dp.toPx() / zoom)) }
 }
 
-/** The picture area on the film in millimetres. [landscape] is as in [CameraKit.frameAspect]. */
+/**
+ * The picture area on the film in millimetres, as cameras for it had it. That is only to compare the films, and not what a
+ * photo is cut to. [landscape] is as in [Aspect.ratio].
+ */
 internal fun FilmBody.millimetres(landscape: Boolean): Size = when (this) {
     FilmBody.Super16 -> Size(12.5f, 7.4f)
     FilmBody.HalfFrame -> Size(18f, 24f)
@@ -74,12 +77,35 @@ internal fun FilmBody.millimetres(landscape: Boolean): Size = when (this) {
     FilmBody.MediumFormat -> Size(56f, 56f)
 }
 
-/** The shape of a body's pictures between the corner marks of a finder. */
+/**
+ * The shape that pictures are cut to between the corner marks of a finder. Here and below, [landscape] and
+ * [sensorAspect] are as in [Aspect.ratio].
+ */
 @Composable
-internal fun BodyIcon(body: FilmBody, landscape: Boolean, color: Color, modifier: Modifier = Modifier) = Canvas(modifier) {
+internal fun BodyIcon(
+    aspect: Aspect,
+    landscape: Boolean,
+    sensorAspect: Float,
+    color: Color,
+    modifier: Modifier = Modifier,
+) = Canvas(modifier) {
     drawLines(finderCorners, color)
-    val film = body.millimetres(landscape)
-    val picture = film * (size.minDimension * .69f / film.maxDimension)
+    drawFrame(aspect.ratio(landscape, sensorAspect), color, size.minDimension * .69f)
+}
+
+/** The outline of a picture alone, on as little room as it is given. */
+@Composable
+internal fun AspectIcon(
+    aspect: Aspect,
+    landscape: Boolean,
+    sensorAspect: Float,
+    color: Color,
+    modifier: Modifier = Modifier,
+) = Canvas(modifier) { drawFrame(aspect.ratio(landscape, sensorAspect), color, size.minDimension - 1.6.dp.toPx()) }
+
+/** The outline of a picture with this [ratio] of width to height, inside a square with this [side] in the middle. */
+private fun DrawScope.drawFrame(ratio: Float, color: Color, side: Float) {
+    val picture = fit(ratio, Size(side, side))
     drawRect(color, center - picture.center, picture, style = Stroke(1.6.dp.toPx()))
 }
 
@@ -126,9 +152,15 @@ private val FilmBody.grain: Pair<Float, Float>
         FilmBody.MediumFormat -> .5f to .04f
     }
 
-/** A piece of film with a picture on it, and with the perforation that its format has. */
+/** A piece of film with the grain and the perforation of its format, and with a picture on it that is cut to [aspect]. */
 @Composable
-internal fun FilmStripArt(body: FilmBody, landscape: Boolean, modifier: Modifier = Modifier) = Canvas(modifier) {
+internal fun FilmStripArt(
+    body: FilmBody,
+    aspect: Aspect,
+    landscape: Boolean,
+    sensorAspect: Float,
+    modifier: Modifier = Modifier,
+) = Canvas(modifier) {
     drawRect(Color(0xFF2A1C14))
     val hole = Size(7.dp.toPx(), 6.dp.toPx())
     val edge = 4.dp.toPx()
@@ -149,8 +181,7 @@ internal fun FilmStripArt(body: FilmBody, landscape: Boolean, modifier: Modifier
     val top = if (rows.size == 2) margin else edge
     val room = Rect(edge * 2, top, size.width - edge * 2, size.height - if (rows.isEmpty()) edge else margin)
     if (room.width <= 0 || room.height <= 0) return@Canvas
-    val film = body.millimetres(landscape)
-    val picture = film * minOf(room.width / film.width, room.height / film.height)
+    val picture = fit(aspect.ratio(landscape, sensorAspect), room.size)
     val corner = room.center - picture.center
     inset(corner.x, corner.y, size.width - corner.x - picture.width, size.height - corner.y - picture.height) {
         clipRect { drawScene(Look.Neutral.character) }

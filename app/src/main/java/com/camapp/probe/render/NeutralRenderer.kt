@@ -154,7 +154,7 @@ internal object NeutralRenderer {
                 fun developOn(wanted: GrainBackend): GrainBackend = with(adjustments) {
                     val developedOn = developRegion(
                         dng.fd, bitmap, look.id, stops, kelvin, glow, lift,
-                        kit.bodyId, kit.opticId, kit.focal, grain.id, seed,
+                        kit.bodyId, kit.opticId, kit.focal, kit.aspectId, grain.id, seed,
                         part.left, part.top, part.width, part.height, threads,
                         wanted.ordinal, backend != null, checkActive,
                         progress = { onProgress(it.high, it.low) },
@@ -189,13 +189,14 @@ internal object NeutralRenderer {
         kit: CameraKit?,
         grain: Boolean,
     ): Long = with(adjustments) {
-        measure(fd, look.id, stops, kelvin, glow, lift, kit.bodyId, kit.opticId, kit.focal, grain)
+        measure(fd, look.id, stops, kelvin, glow, lift, kit.bodyId, kit.opticId, kit.focal, kit.aspectId, grain)
     }
 
-    // The places of a body and a lens in `ALL` of engine/src/kit.rs, counted from 1. No kit is all zeros.
+    // The places of a body, a lens and an aspect in `ALL` of engine/src/kit.rs, counted from 1. No kit is all zeros.
     private val CameraKit?.bodyId get() = if (this == null) 0 else body.ordinal + 1
     private val CameraKit?.opticId get() = if (this == null) 0 else optic.ordinal + 1
     private val CameraKit?.focal get() = this?.focalMm ?: 0
+    private val CameraKit?.aspectId get() = if (this == null) 0 else aspect.ordinal + 1
 
     /** No grain is 0. */
     private val GrainTexture?.id get() = if (this == null) 0 else ordinal + 1
@@ -206,7 +207,7 @@ internal object NeutralRenderer {
 
     // engine/android/src/lib.rs implements these. It relies on the file staying open and on nobody
     // else using or recycling the bitmap until they return. The numbers from stops to lift are those of [Adjustments], and
-    // those from body to focalMm come from a [CameraKit], or are 0 without one.
+    // those from body to aspect come from a [CameraKit], or are 0 without one.
 
     /** The engine's own [MAX_THREADS]. */
     external fun maxThreads(): Int
@@ -258,6 +259,7 @@ internal object NeutralRenderer {
         body: Int,
         optic: Int,
         focalMm: Int,
+        aspect: Int,
         grain: Boolean,
     ): Long
 
@@ -279,6 +281,7 @@ internal object NeutralRenderer {
         body: Int,
         optic: Int,
         focalMm: Int,
+        aspect: Int,
         grain: Int,
         seed: Long,
         left: Int,

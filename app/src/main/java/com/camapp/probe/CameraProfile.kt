@@ -7,6 +7,7 @@ import android.hardware.camera2.CameraManager
 import android.util.Size
 import com.camapp.probe.render.NeutralRenderer.MAX_PIXELS
 import com.camapp.probe.render.NeutralRenderer.MAX_SIDE
+import com.camapp.probe.render.sensorAspectOf
 import kotlin.math.abs
 
 internal data class CameraProfile(
@@ -17,6 +18,12 @@ internal data class CameraProfile(
     val report: String,
 ) {
     val orientation = requireNotNull(info[C.SENSOR_ORIENTATION])
+    /**
+     * The shape of what is captured, for [Aspect.ratio][com.camapp.probe.render.Aspect.ratio] and all that draws a
+     * frame. It is that of [raw], as the photo is made of that and the [preview] may only come close to it. Without
+     * RAW there are no photos, and the preview is all there is to go by.
+     */
+    val sensorAspect = (raw ?: preview).let { sensorAspectOf(it.width, it.height) }
     val exposureRange = info[C.CONTROL_AE_COMPENSATION_RANGE]?.let { it.lower..it.upper } ?: 0..0
     val exposureStep = info[C.CONTROL_AE_COMPENSATION_STEP]?.toFloat() ?: 0f
 

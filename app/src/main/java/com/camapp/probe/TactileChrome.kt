@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Look
 import com.camapp.probe.render.Optic
@@ -255,17 +256,19 @@ private val wideRail = 680.dp
 /**
  * The kit in use, and the way to change it. A tap on a part asks for its [KitSheet]. The lens can also be held to
  * see the picture without it, unless this is about a print ([printMode]) or a sheet is open. That calls
- * [onPeekChange] with true, and with false once the hold ends, whatever ends it. [landscape] is whether the photo
- * is at least as wide as high.
+ * [onPeekChange] with true, and with false once the hold ends, whatever ends it. [landscape] and [sensorAspect]
+ * are as in [Aspect.ratio].
  */
 @Composable
 internal fun EquipmentRail(
     body: FilmBody,
+    aspect: Aspect,
     optic: Optic,
     look: Look,
     openSheet: KitSheet?,
     printMode: Boolean,
     landscape: Boolean,
+    sensorAspect: Float,
     enabled: Boolean = true,
     onSelectSheet: (KitSheet) -> Unit,
     peeking: Boolean = false,
@@ -290,8 +293,9 @@ internal fun EquipmentRail(
                 },
         ) {
             val slot = Modifier.weight(1f)
-            RailSlot(name(KitSheet.Body), body.label, tint, wide, enabled, openSheet == KitSheet.Body,
-                { onSelectSheet(KitSheet.Body) }, slot) { BodyIcon(body, landscape, tint, it) }
+            // With large lettering "Medium Format · 16:9" takes three lines, and the aspect mustn't be what gets lost.
+            RailSlot(name(KitSheet.Body), body.labelWith(aspect), tint, wide, enabled, openSheet == KitSheet.Body,
+                { onSelectSheet(KitSheet.Body) }, slot, lines = 3) { BodyIcon(aspect, landscape, sensorAspect, tint, it) }
             RailSlot(name(KitSheet.Lens), optic.label, tint, wide, enabled, openSheet == KitSheet.Lens,
                 { onSelectSheet(KitSheet.Lens) },
                 slot.holdToCompare(comparable && enabled, peeking, onPeekChange),
@@ -347,7 +351,10 @@ private fun Modifier.holdToCompare(enabled: Boolean, held: Boolean, onChange: (B
     }
 }
 
-/** One part of the kit. The [cue] says what holding it does, and is lit while it is [held]. */
+/**
+ * One part of the kit. Its [value] can take up so many [lines]. The [cue] says what holding it does, and is lit while
+ * it is [held].
+ */
 @Composable
 private fun RailSlot(
     label: String,
@@ -358,6 +365,7 @@ private fun RailSlot(
     open: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
+    lines: Int = 1,
     cue: String? = null,
     held: Boolean = false,
     icon: @Composable (Modifier) -> Unit,
@@ -374,7 +382,7 @@ private fun RailSlot(
     }
     val chosen: @Composable () -> Unit = {
         Text(value, color = TactilePalette.paper, fontSize = if (wide) 17.sp else 14.sp, lineHeight = 20.sp,
-            fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            fontWeight = FontWeight.Medium, maxLines = lines, overflow = TextOverflow.Ellipsis)
     }
     Box(
         modifier

@@ -3,6 +3,7 @@ package com.camapp.probe
 import android.net.Uri
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.render.Adjustments
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.ChartDng
 import com.camapp.probe.render.FilmBody
@@ -26,8 +27,9 @@ internal class DarkroomPrintTest : QueuedDarkroom() {
             model.adjust(tuned)
             model.chooseBody(FilmBody.MediumFormat)
             model.chooseOptic(Optic.PlasticGlass)
+            model.chooseAspect(Aspect.Square)
         }
-        val edited = Recipe(Look.Silver, adjustments = tuned, kit = CameraKit(FilmBody.MediumFormat, Optic.PlasticGlass, 70))
+        val edited = Recipe(Look.Silver, adjustments = tuned, kit = CameraKit(FilmBody.MediumFormat, Optic.PlasticGlass, 70, Aspect.Square))
         awaitScan(edited)
         awaitQueued(edited)
         onMain {
@@ -124,7 +126,7 @@ internal class DarkroomPrintTest : QueuedDarkroom() {
         }
     }
 
-    @Test fun aPhotoWithoutAKitIsOnlyCroppedOnceItsKitChanges() {
+    @Test fun aPhotoWithoutAKitOnlyGetsOneOnceThatChanges() {
         val plain = Recipe(Look.Ochre)
         open(plain)
         onMain {
@@ -133,11 +135,14 @@ internal class DarkroomPrintTest : QueuedDarkroom() {
             // What it counts as already.
             model.chooseBody(CameraKit().body)
             model.chooseOptic(CameraKit().optic)
+            model.chooseAspect(CameraKit().aspect)
         }
         val edited = Recipe(Look.Silver, adjustments = tuned)
         awaitScan(edited)
         onMain { model.chooseBody(FilmBody.Super16) }
         awaitScan(edited.copy(kit = CameraKit(FilmBody.Super16)))
+        onMain { model.chooseAspect(Aspect.Wide) }
+        awaitScan(edited.copy(kit = CameraKit(FilmBody.Super16, aspect = Aspect.Wide)))
         onMain { model.resetPrint() }
         awaitScan(plain)
     }

@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -42,9 +43,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import com.camapp.probe.queue.QueueFrame
+import com.camapp.probe.render.Aspect
 import com.camapp.probe.render.CameraKit
-import com.camapp.probe.render.FilmBody
 import com.camapp.probe.render.Look
+import com.camapp.probe.render.sensorAspectOf
 
 /** Browses the private originals and opens one at a time. Needs no camera access. */
 @Composable
@@ -73,9 +75,17 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
     var adjusting by rememberSaveable { mutableStateOf(false) }
     var parameter by rememberSaveable { mutableStateOf(Parameter.Exposure) }
     var sheet by rememberSaveable(negative.file.name) { mutableStateOf<KitSheet?>(null) }
-    // The shape of the photo itself, for the drawing of the one body that turns with it.
+    // The shape of the photo itself, for the drawings of what it is cut to. Each scan on screen tells what it can, and
+    // the rest stays as it was. A photo that opens as a square counts as wide until it shows as anything else: the queue
+    // has no other scan of it, and only the DNG would tell, which is not to be read here.
     var wide by rememberSaveable(negative.file.name) { mutableStateOf(true) }
-    frame.shown?.wideNegative?.let { SideEffect { wide = it } }
+    var sensorAspect by rememberSaveable(negative.file.name) { mutableFloatStateOf(CameraKit.SENSOR_ASPECT) }
+    frame.shown?.let { scan ->
+        SideEffect {
+            scan.wideNegative?.let { wide = it }
+            scan.sensorAspect?.let { sensorAspect = it }
+        }
+    }
     var fullscreen by rememberSaveable(negative.file.name) { mutableStateOf(false) }
     val inspection = model.inspector.view
     val choosing = sheet.takeUnless { missing }
@@ -106,7 +116,7 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
             if (choosing != null) {
                 val photo = entry?.let { "Photo ${it.label}" } ?: "This photo"
                 val subtitle = if (landscape) "$photo. The camera stays as it is." else photo
-                PrintSheet(model, choosing, recipe, subtitle, wide, close)
+                PrintSheet(model, choosing, recipe, subtitle, wide, sensorAspect, close)
             } else {
                 Bench(
                     header = {
@@ -170,11 +180,13 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
         }
         EquipmentRail(
             recipe.usedKit.body,
+            recipe.usedKit.aspect,
             recipe.usedKit.optic,
             recipe.look,
             choosing,
             printMode = true,
             landscape = wide,
+            sensorAspect = sensorAspect,
             enabled = !missing,
             onSelectSheet = { sheet = if (sheet == it) null else it },
         )
@@ -189,11 +201,15 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
 private val Recipe.usedKit get() = kit ?: CameraKit()
 
 /**
- * Whether the photo that this was made of is at least as wide as high. Null if that can't be told, as the body
- * always crops to the same shape.
+ * Whether the photo that this was made of is at least as wide as high. Null if that can't be told, as a square is the
+ * one shape that doesn't turn with the photo.
  */
 private val Scan.Ready.wideNegative: Boolean?
-    get() = if (recipe.usedKit.body == FilmBody.FullFrame) width >= height else null
+    get() = if (recipe.usedKit.aspect != Aspect.Square) width >= height else null
+
+/** The shape of the photo that this was made of, as in [Aspect.ratio]. Null if this was cut to another one. */
+private val Scan.Ready.sensorAspect: Float?
+    get() = if (recipe.usedKit.aspect == Aspect.Full) sensorAspectOf(width, height) else null
 
 /** Leads to the photo [next] to the open one. The chevron points down, so it takes a turn by [degrees]. */
 @Composable
@@ -201,7 +217,10 @@ private fun RowScope.Turn(label: String, degrees: Float, next: QueueFrame?, open
     IconButton({ next?.let(open) }, enabled = next != null) { Icon(chevron, label, Modifier.rotate(degrees)) }
 }
 
-/** What there is to choose from for the open photo, in place of all but the rail. A choice closes it. */
+/**
+ * What there is to choose from for the open photo, in place of all but the rail. A choice closes it, but for that of an
+ * aspect. The photo behind it changes at once either way.
+ */
 @Composable
 private fun PrintSheet(
     model: DarkroomModel,
@@ -209,14 +228,18 @@ private fun PrintSheet(
     recipe: Recipe,
     subtitle: String,
     wide: Boolean,
+    sensorAspect: Float,
     close: () -> Unit,
 ) {
     val area = Modifier.fillMaxSize()
     when (sheet) {
-        KitSheet.Body -> BodyChooserSheet(recipe.usedKit.body, subtitle, wide, {
-            close()
-            model.chooseBody(it)
-        }, close, area)
+        KitSheet.Body -> BodyChooserSheet(recipe.usedKit.body, recipe.usedKit.aspect, subtitle, wide, sensorAspect,
+            onChooseBody = {
+                close()
+                model.chooseBody(it)
+            },
+            onChooseAspect = { model.chooseAspect(it) },
+            onClose = close, area)
         KitSheet.Lens -> LensChooserSheet(recipe.usedKit.optic, subtitle, wide, {
             close()
             model.chooseOptic(it)
