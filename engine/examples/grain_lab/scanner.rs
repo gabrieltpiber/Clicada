@@ -2,8 +2,8 @@
 
 use std::result;
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Develop, Latent};
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Develop, Latent};
 
 use crate::blur::Blur;
 use crate::tiles::share;

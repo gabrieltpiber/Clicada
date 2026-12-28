@@ -5,10 +5,10 @@ use std::panic::resume_unwind;
 use std::sync::Arc;
 use std::{ptr, thread};
 
-use camapp_engine::cache::Cache;
-use camapp_engine::grain::clouds::gpu::{self as clouds, UNIFORM_WORDS};
-use camapp_engine::grain::clouds::spirv::freeze;
-use camapp_engine::{Error, Result};
+use clicada_engine::cache::Cache;
+use clicada_engine::grain::clouds::gpu::{self as clouds, UNIFORM_WORDS};
+use clicada_engine::grain::clouds::spirv::freeze;
+use clicada_engine::{Error, Result};
 
 use super::vulkan::{self as vk, Handle, Next, Tag};
 
@@ -39,7 +39,7 @@ impl Shaders {
 /// SPIR-V that Gradle compiles from the shaders in `src/grain` of the engine.
 macro_rules! shader {
     ($name:literal) => {
-        include_bytes!(concat!(env!("CAMAPP_SHADERS"), "/", $name, ".spv"))
+        include_bytes!(concat!(env!("CLICADA_SHADERS"), "/", $name, ".spv"))
     };
 }
 
@@ -446,9 +446,9 @@ impl Drop for Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use camapp_engine::grain::clouds::Clouds;
-    use camapp_engine::grain::{HALF_FRAME_COARSENESS, MEDIUM_COARSENESS, SUPER16_COARSENESS};
-    use camapp_engine::stock::N500T;
+    use clicada_engine::grain::clouds::Clouds;
+    use clicada_engine::grain::{HALF_FRAME_COARSENESS, MEDIUM_COARSENESS, SUPER16_COARSENESS};
+    use clicada_engine::stock::N500T;
 
     /// Instructions of SPIR-V that a driver would still have to specialize: `OpSpecConstantTrue` to
     /// `OpSpecConstantOp`, and `OpDecorate` with a `SpecId`.

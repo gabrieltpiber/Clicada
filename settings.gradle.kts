@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "CamApp"
+rootProject.name = "Clicada"
 include(":app")
