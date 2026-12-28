@@ -137,7 +137,7 @@ internal object ChartDng {
             Tag.CFA_PATTERN to bytes(0, 1, 1, 2),
             Tag.DNG_VERSION to bytes(1, 4, 0, 0),
             Tag.DNG_BACKWARD_VERSION to bytes(1, 1, 0, 0),
-            Tag.UNIQUE_CAMERA_MODEL to ascii("CamApp test chart"),
+            Tag.UNIQUE_CAMERA_MODEL to ascii("Clicada test chart"),
             Tag.CFA_PLANE_COLOR to bytes(0, 1, 2),
             Tag.CFA_LAYOUT to shorts(1),
             Tag.BLACK_LEVEL_REPEAT_DIM to shorts(2, 2),
@@ -178,7 +178,7 @@ internal object ChartDng {
             } else {
                 putInt(overflowAt)
                 field.value.copyInto(array(), overflowAt)
-                overflowAt += field.value.size
+                overflowAt += field.value.size + field.value.size % 2 // Values start at even offsets.
             }
         }
         putInt(0) // No further directory.

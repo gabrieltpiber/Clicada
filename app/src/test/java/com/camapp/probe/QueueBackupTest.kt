@@ -38,6 +38,12 @@ class QueueBackupTest {
         assertEquals(listOf(file.name), file.parentFile!!.list()!!.toList())
     }
 
+    /** The header keeps the old name of the app, or no backup from before the rename could be read. */
+    @Test fun keepsTheHeaderFromBeforeTheRename() {
+        backup.write(snapshot)
+        assertEquals("CamApp queue 1", file.readLines().first())
+    }
+
     @Test fun writesOnlyWhatHasChanged() {
         var writes = 0
         syncDirectory = { writes++ }
