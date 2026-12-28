@@ -449,9 +449,40 @@ mod tests {
         }
     }
 
+    /// The irradiation of Daylight starts at the lamp itself and fades before the ring of halation is
+    /// over. Both are warm, and neither gains or loses light.
+    #[test]
+    fn hugs_a_point_of_light_by_day() {
+        const SIZE: [usize; 2] = [2000, 401];
+        const POINT: [usize; 2] = [1001, 201];
+        const LIGHT: f32 = 1e6;
+        let point = |x, y| (if [x, y] == POINT { [LIGHT; 3] } else { [0.0; 3] }, false);
+        let (picture, _) = spread_in((Look::Daylight, 1.0), SIZE, 0..SIZE[1], 64, 2, point);
+        // By distance in pixels of 18 um, on the lamp's own row.
+        let rows =
+            [0, 1, 2].map(|layer: usize| &picture[layer][POINT[1] * SIZE[0]..][POINT[0]..SIZE[0]]);
+        for (layer, row) in picture.iter().zip(rows) {
+            let all = total(layer) / f64::from(LIGHT);
+            assert!((all - 1.0).abs() < 1e-4, "light was gained or lost: {all}");
+            // No gap between the lamp and the ring, unlike in Tungsten.
+            assert!(row[2..12].is_sorted_by(|near, far| near > far), "{:?}", &row[2..12]);
+            // Strongest next to the lamp, weaker in the ring, and weaker still past the irradiation.
+            assert!(row[4] > row[16] * 3.0 && row[16] > row[25] && row[25] > row[40]);
+            assert!(row[40] > 0.0);
+            assert!(row[1000 / 18 + 1..].iter().all(|&light| light == 0.0));
+        }
+        for away in [4, 16, 25] {
+            let [red, green, blue] = rows.map(|row| row[away]);
+            assert!(red > green * 1.2 && green > blue * 1.2, "{red} {green} {blue} at {away}");
+        }
+        // Next to the lamp it is paler than in the ring, where hardly any blue gets to.
+        let [near, ring] = [4, 25].map(|away| rows[2][away] / rows[0][away]);
+        assert!(near > ring * 2.0, "{near} and {ring}");
+    }
+
     #[test]
     fn leaves_evenly_lit_film_alone() {
-        for (look, size) in [Look::Tungsten, Look::NightCity]
+        for (look, size) in [Look::Tungsten, Look::NightCity, Look::Daylight]
             .into_iter()
             .flat_map(|look| [[1, 1], [2, 3], [90, 40], [1300, 70]].map(|size| (look, size)))
         {
@@ -574,7 +605,7 @@ mod tests {
 
     /// The same bits for any part of a frame, step and number of threads. The sizes cover frames
     /// narrower than the glow, cells of one to nine pixels, and cells cut by every border. Night City
-    /// has two glows that reach differently far, and at strength 0 there is none.
+    /// and Daylight have two glows that reach differently far, and at strength 0 there is none.
     #[test]
     fn does_not_depend_on_how_the_frame_is_divided() {
         let noise = |x: usize, y: usize| {
@@ -587,7 +618,12 @@ mod tests {
         };
         let sizes =
             [[1, 1], [3, 2], [40, 61], [113, 90], [7, 700], [1001, 160], [160, 1003], [2003, 131]];
-        let looks = [(Look::Tungsten, 1.0), (Look::NightCity, 1.0), (Look::NightCity, 0.0)];
+        let looks = [
+            (Look::Tungsten, 1.0),
+            (Look::NightCity, 1.0),
+            (Look::NightCity, 0.0),
+            (Look::Daylight, 1.0),
+        ];
         for (look, size @ [width, height]) in
             looks.into_iter().flat_map(|look| sizes.map(|size| (look, size)))
         {
