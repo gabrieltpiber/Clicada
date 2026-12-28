@@ -38,21 +38,23 @@ private val recipeChanges = Mutex()
  * The darkroom's side of the [queue]: keeps its worker running and speaks of originals instead of
  * numbers. Works in [scope], which has to be on the main thread. New originals go through [intake],
  * which outlives this. What storage gets in the way of, and nothing else tells the user, goes to
- * [onTrouble]. [render] has to call its last parameter after each band, which rests if the phone is warm.
+ * [onTrouble]. [render] gets the threads to take, and has to call its last parameter after each band, which
+ * rests if the phone is warm.
  */
 internal class QueueDesk(
     private val queue: FrameQueue,
     private val intake: Intake,
     phone: Phone,
     private val scope: CoroutineScope,
-    render: suspend (File, Recipe, onProgress: (done: Int, total: Int) -> Unit) -> ByteArray,
+    render: suspend (File, Recipe, threads: Int, onProgress: (done: Int, total: Int) -> Unit) -> ByteArray,
     private val onTrouble: (String) -> Unit,
 ) : AutoCloseable {
     private val gate = ResourceGate(phone)
     private val editorOpen = MutableStateFlow(false)
-    private val worker = DevelopmentWorker(queue, gate, editorOpen) { frame ->
+    private val cameraOpen = MutableStateFlow(false)
+    private val worker = DevelopmentWorker(queue, gate, editorOpen, cameraOpen) { frame, threads ->
         val recipe = requireNotNull(Recipe.parse(frame.recipe)) { "clicada no longer knows the look of this photo." }
-        render(frame.original, recipe, gate.state::restBetweenBands)
+        render(frame.original, recipe, threads, gate.state::restBetweenBands)
     }
 
     /** The strip, newest first, or null until it has been read. */
@@ -85,6 +87,11 @@ internal class QueueDesk(
     /** The queue holds still while a photo is open, as that one renders too. */
     fun setEditing(editing: Boolean) {
         editorOpen.value = editing
+    }
+
+    /** The queue goes on while the camera is open, but takes no more threads than on a warm phone. */
+    fun setCameraOpen(open: Boolean) {
+        cameraOpen.value = open
     }
 
     fun setPaused(paused: Boolean) = change { queue.setPaused(paused) }

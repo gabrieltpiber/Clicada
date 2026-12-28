@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::tiff::{Directory, Source, Tag};
-use crate::error::{Result, collect, ensure, refuse, zeroed};
+use crate::error::{Result, collect, ensure, refuse};
 
 const OPTIONAL: i32 = 1;
 const GAIN_MAP: i32 = 9;
@@ -164,8 +164,6 @@ pub struct GainMap {
     gains: Vec<f32>,
     /// For each affected column, the grid column before it and how far it lies towards the next.
     sites: Vec<(usize, f32)>,
-    /// The grid interpolated to the current row. The last gain is repeated to close the final cell.
-    line: Vec<f32>,
 }
 
 impl GainMap {
@@ -215,12 +213,17 @@ impl GainMap {
             columns: columns.points,
             gains,
             sites,
-            line: zeroed(columns.points + 1)?,
         })
     }
 
+    /// How much scratch [`apply`](Self::apply) needs: a row of the grid, whose last gain is repeated to
+    /// close the final cell.
+    pub fn line(&self) -> usize {
+        self.columns + 1
+    }
+
     /// Multiplies the affected sites of active row `y` in `row`, clipping at white.
-    pub fn apply(&mut self, y: usize, row: &mut [f32]) {
+    pub fn apply(&self, y: usize, scratch: &mut [f32], row: &mut [f32]) {
         let affected = &self.affected_rows;
         if !affected.contains(&y) || !(y - affected.start).is_multiple_of(self.row_pitch) {
             return;
@@ -230,16 +233,18 @@ impl GainMap {
         let above = position as usize;
         let below = (above + 1).min(self.rows.points - 1);
         let towards = (position - above as f64) as f32;
+        // The grid interpolated to this row.
+        let line = &mut scratch[..self.line()];
         let gains = |line: usize| &self.gains[line * self.columns..][..self.columns];
-        for ((gain, above), below) in self.line.iter_mut().zip(gains(above)).zip(gains(below)) {
+        for ((gain, above), below) in line.iter_mut().zip(gains(above)).zip(gains(below)) {
             *gain = above * (1.0 - towards) + below * towards;
         }
-        self.line[self.columns] = self.line[self.columns - 1];
+        line[self.columns] = line[self.columns - 1];
 
         let affected = row.iter_mut().skip(self.left).step_by(self.column_pitch);
         for (light, &(before, fraction)) in affected.zip(&self.sites) {
-            let start = self.line[before];
-            let gain = start + (self.line[before + 1] - start) * fraction;
+            let start = line[before];
+            let gain = start + (line[before + 1] - start) * fraction;
             // A huge gain could turn light below black infinite, and a later map that into NaN.
             *light = (*light * gain).clamp(f32::MIN, 1.0);
         }

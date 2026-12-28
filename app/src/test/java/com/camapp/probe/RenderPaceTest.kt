@@ -16,6 +16,15 @@ class RenderPaceTest {
         assertEquals(3, EditorPace(phone, {}).threads)
     }
 
+    @Test fun theQueueTakesFewerThreadsOnAWarmPhoneOrBesideTheCamera() {
+        assertEquals(5, phone.value.queueThreads(cameraOpen = false))
+        assertEquals(3, phone.value.queueThreads(cameraOpen = true))
+        for (heat in Heat.entries - Heat.Normal) {
+            heat(heat)
+            for (open in listOf(false, true)) assertEquals("$heat", 3, phone.value.queueThreads(open))
+        }
+    }
+
     @Test fun stopsOnceThePhoneIsTooWarm() {
         val pace = EditorPace(phone, {})
         heat(Heat.Warm)

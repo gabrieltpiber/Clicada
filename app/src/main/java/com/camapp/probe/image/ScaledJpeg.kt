@@ -15,12 +15,15 @@ internal fun decodeScaledJpeg(jpeg: ByteArray, maxEdge: Float, software: Boolean
     var full = Size(0, 0)
     val scaled = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(jpeg))) { decoder, info, _ ->
         full = info.size
-        val scale = minOf(1f, maxEdge / maxOf(full.width, full.height))
         if (software) decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        decoder.setTargetSize(
-            (full.width * scale).roundToInt().coerceAtLeast(1),
-            (full.height * scale).roundToInt().coerceAtLeast(1),
-        )
+        val target = full.within(maxEdge)
+        decoder.setTargetSize(target.width, target.height)
     }
     return full to scaled
+}
+
+/** This size, or the one it has once it is scaled down to [maxEdge] pixels on the long side. */
+internal fun Size.within(maxEdge: Float): Size {
+    val scale = minOf(1f, maxEdge / maxOf(width, height))
+    return Size((width * scale).roundToInt().coerceAtLeast(1), (height * scale).roundToInt().coerceAtLeast(1))
 }

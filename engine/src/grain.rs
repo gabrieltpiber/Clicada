@@ -13,13 +13,13 @@ mod philox;
 mod reference;
 mod tables;
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::sync::{Arc, Mutex};
 
+use crate::cache::Cache;
 use crate::dng::MAX_SIDE;
 use crate::error::Result;
 use crate::stock::{self, CrystalClass, SLABS, Stock};
+use crate::workers::share_until;
 use block::Block;
 pub use film::Region;
 use film::{CELL, SAMPLES, Scale};
@@ -75,8 +75,13 @@ pub struct Grain {
     frame: Region,
     key: [u32; 2],
     scale: Scale,
-    layers: [LayerTables; 3],
+    layers: Arc<[LayerTables; 3]>,
 }
+
+/// The tables for the stock and the long side of the frame. They take longer to work out than the
+/// grain of a small region. For a photo of 12 MP they hold 3 MB, or 6 MB with the grain of Super 16,
+/// so two of them are enough to go back and forth between a fine and a coarse look.
+static TABLES: Cache<(Stock, u32), [LayerTables; 3], 2> = Cache::new();
 
 struct LayerTables {
     classes: [ClassTables; 3],
@@ -100,23 +105,9 @@ impl Grain {
     pub fn new(stock: &Stock, seed: u64, width: u32, height: u32) -> Result<Self> {
         let sides = 1..=MAX_SIDE;
         assert!(sides.contains(&width) && sides.contains(&height), "no film of {width} x {height}");
-        let scale = Scale::new(width.max(height));
-        let class = |class: &CrystalClass, slabs| -> Result<ClassTables> {
-            Ok(ClassTables {
-                slabs,
-                counts: Counts::new(class.crystals * CELL * CELL),
-                development: Development::new(class)?,
-                stamps: Stamps::new(class.radius, scale)?,
-            })
-        };
-        let layer = |emulsion: &stock::Emulsion| -> Result<LayerTables> {
-            let [fast, medium, slow] = &emulsion.classes;
-            let classes =
-                [class(fast, SLABS[0])?, class(medium, SLABS[1])?, class(slow, SLABS[2])?];
-            Ok(LayerTables { classes, transmittance: Transmittance::new(emulsion) })
-        };
-        let [red, green, blue] = &stock.layers;
-        let layers = [layer(red)?, layer(green)?, layer(blue)?];
+        let long_side = width.max(height);
+        let scale = Scale::new(long_side);
+        let layers = TABLES.get((*stock, long_side), || LayerTables::of(stock, scale))?;
         let key = [seed as u32, (seed >> 32) as u32];
         Ok(Self { frame: Region { x: 0, y: 0, width, height }, key, scale, layers })
     }
@@ -144,6 +135,26 @@ impl Grain {
 }
 
 impl LayerTables {
+    /// The tables of the red, green and blue layer.
+    fn of(stock: &Stock, scale: Scale) -> Result<[Self; 3]> {
+        let class = |class: &CrystalClass, slabs| -> Result<ClassTables> {
+            Ok(ClassTables {
+                slabs,
+                counts: Counts::new(class.crystals * CELL * CELL),
+                development: Development::new(class)?,
+                stamps: Stamps::new(class.radius, scale)?,
+            })
+        };
+        let layer = |emulsion: &stock::Emulsion| -> Result<LayerTables> {
+            let [fast, medium, slow] = &emulsion.classes;
+            let classes =
+                [class(fast, SLABS[0])?, class(medium, SLABS[1])?, class(slow, SLABS[2])?];
+            Ok(LayerTables { classes, transmittance: Transmittance::new(emulsion) })
+        };
+        let [red, green, blue] = &stock.layers;
+        Ok([layer(red)?, layer(green)?, layer(blue)?])
+    }
+
     /// How far outside a region a crystal can lie and still leave dye inside, in pixels.
     fn reach(&self) -> u32 {
         let samples = self.classes.iter().map(|class| class.stamps.reach()).max();
@@ -245,80 +256,39 @@ impl<'a> Developer<'a> {
         }
 
         check_active()?;
-        let blocks: usize = [region.width, region.height]
-            .map(|side| side.div_ceil(Block::SIDE) as usize)
-            .iter()
-            .product();
-        let count = N * blocks;
+        let [across, down] = [region.width, region.height].map(|side| side.div_ceil(Block::SIDE));
+        let blocks = (across * down) as usize;
         let layers = layers.map(|(layer, latent, sums)| (layer, latent, Mutex::new(sums)));
-        let jobs = layers.iter().flat_map(|layer| blocks_of(region).map(move |core| (layer, core)));
-        let jobs = Mutex::new(jobs);
-        let stopped = AtomicBool::new(false);
-        // Develops the next block and tells if there was one left to do.
-        let develop_next = |block: &mut Block| {
-            if stopped.load(Ordering::Relaxed) {
-                return false;
-            }
-            let next = jobs.lock().unwrap().next();
-            let Some(((layer, latent, sums), core)) = next else { return false };
-            block.develop(*layer, latent, core);
-            let width = region.width as usize;
-            let first = (core.y - region.y) as usize * width + (core.x - region.x) as usize;
-            let mut sums = sums.lock().unwrap();
-            let rows = sums[first..].chunks_mut(width).take(core.height as usize);
-            for (row, developed) in rows.zip(block.rows()) {
-                let width = core.width as usize;
-                row[..width].copy_from_slice(&developed[..width]);
-            }
-            true
-        };
-
-        let (own, helpers) = self.blocks.split_first_mut().expect("at least one thread");
-        let helpers = helpers.iter_mut().take(count - 1);
-        let mut develop_own = || -> std::result::Result<(), E> {
-            while develop_next(own) {
-                check_active()?;
-            }
-            Ok(())
-        };
-        if helpers.len() == 0 {
-            return develop_own();
-        }
-        thread::scope(|scope| {
-            for block in helpers {
-                let help = || {
-                    let _stop = StopOthers(&stopped);
-                    while develop_next(block) {}
-                };
-                // If the system cannot start a thread, the others do its share.
-                let _ = thread::Builder::new().spawn_scoped(scope, help);
-            }
-            let _stop = StopOthers(&stopped);
-            develop_own()
-        })
+        let jobs = (0..N * blocks).map(|at| (&layers[at / blocks], block_of(region, at % blocks)));
+        share_until(
+            &mut self.blocks,
+            jobs,
+            |block, ((layer, latent, sums), core)| {
+                block.develop(*layer, latent, core);
+                let width = region.width as usize;
+                let first = (core.y - region.y) as usize * width + (core.x - region.x) as usize;
+                let mut sums = sums.lock().unwrap();
+                let rows = sums[first..].chunks_mut(width).take(core.height as usize);
+                for (row, developed) in rows.zip(block.rows()) {
+                    let width = core.width as usize;
+                    row[..width].copy_from_slice(&developed[..width]);
+                }
+            },
+            check_active,
+        )
     }
 }
 
-/// Stops every thread when one leaves, whether it was cancelled, panicked or found no block left.
-struct StopOthers<'a>(&'a AtomicBool);
-
-impl Drop for StopOthers<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+/// The block at `index` when a region is cut into blocks, row by row.
+fn block_of(region: Region, index: usize) -> Region {
+    let across = region.width.div_ceil(Block::SIDE);
+    let [x, y] = [index as u32 % across, index as u32 / across].map(|at| at * Block::SIDE);
+    Region {
+        x: region.x + x,
+        y: region.y + y,
+        width: Block::SIDE.min(region.width - x),
+        height: Block::SIDE.min(region.height - y),
     }
-}
-
-/// Cuts a region into blocks, row by row.
-fn blocks_of(region: Region) -> impl Iterator<Item = Region> {
-    let starts = |size: u32| (0..size).step_by(Block::SIDE as usize);
-    starts(region.height).flat_map(move |y| {
-        starts(region.width).map(move |x| Region {
-            x: region.x + x,
-            y: region.y + y,
-            width: Block::SIDE.min(region.width - x),
-            height: Block::SIDE.min(region.height - y),
-        })
-    })
 }
 
 #[cfg(test)]
@@ -378,6 +348,26 @@ mod tests {
             sums
         });
         assert!(alone == several);
+    }
+
+    /// Whatever the seed, and whether the camera was held upright.
+    #[test]
+    fn shares_tables_between_photos_that_look_alike() {
+        let layers = |seed, stock: &Stock, width, height| {
+            Grain::new(stock, seed, width, height).unwrap().layers
+        };
+        // Other tests can use the cache in between, though not every time.
+        let shared = |seed| {
+            let [once, again] = [(3017, 2000), (2000, 3017)]
+                .map(|(width, height)| layers(seed + u64::from(width), &N500T, width, height));
+            Arc::ptr_eq(&once, &again)
+        };
+        assert!((0..100).any(shared));
+
+        let usual = layers(1, &N500T, 3017, 2000);
+        for other in [layers(1, &N500T, 3018, 2000), layers(1, &N500T.coarser(2.0), 3017, 2000)] {
+            assert!(!Arc::ptr_eq(&usual, &other));
+        }
     }
 
     #[test]

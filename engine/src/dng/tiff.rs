@@ -2,7 +2,11 @@
 
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
+#[cfg(not(unix))]
+use std::io::{Read, Seek, SeekFrom};
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 
 use crate::error::{Result, collect, ensure, refuse, zeroed};
 
@@ -88,6 +92,14 @@ impl Source for &File {
         Ok(self.metadata()?.len())
     }
 
+    /// Takes a single system call, and leaves the file's position alone.
+    #[cfg(unix)]
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        self.read_exact_at(buffer, offset)
+    }
+
+    /// Moves the file's position, so nobody else may use the file meanwhile.
+    #[cfg(not(unix))]
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
         let mut file = *self;
         file.seek(SeekFrom::Start(offset))?;

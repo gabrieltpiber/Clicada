@@ -177,7 +177,8 @@ internal abstract class QueuedDarkroom {
 
     /**
      * Opens a darkroom that is closed again after the test. [develop] and [developPart] are all that most tests need
-     * of a render. One that also needs the threads and the progress of the darkroom replaces [renderScan] instead.
+     * of a render. One that also needs the threads and the progress of the darkroom replaces [renderWhole] instead,
+     * and [renderOpen] too if the open photo is to get its preview in another way than from its JPEG.
      * [atOnce] comes right after opening it, before anything that this began can have a result.
      */
     protected fun darkroom(
@@ -191,9 +192,12 @@ internal abstract class QueuedDarkroom {
         negatives: Negatives = Negatives(originals, roomToDevelop = queue::hasRoomNow),
         openImport: (Uri) -> InputStream? = app.contentResolver::openInputStream,
         stallMillis: Long = AWAIT_MILLIS,
-        renderScan: RenderScan = { file, recipe, checkActive, threads, onProgress ->
+        renderWhole: RenderJpeg = { file, recipe, checkActive, threads, onProgress ->
             paces += Pace(threads, onProgress)
             develop(file, recipe, checkActive)
+        },
+        renderOpen: RenderScan = { file, recipe, checkActive, threads, onProgress ->
+            decodeScan(recipe, renderWhole(file, recipe, checkActive, threads, onProgress))
         },
         atOnce: DarkroomModel.() -> Unit = {},
         openExport: (Uri) -> OutputStream? = app.contentResolver::openToReplace,
@@ -203,8 +207,8 @@ internal abstract class QueuedDarkroom {
             developPart(file, recipe, region, checkActive)
         }
         DarkroomModel(
-            app, saved, queue, phone, renderScan, openExport, publish, cleanPending, intake, renderPart, isPublished,
-            savedLook, negatives, openImport, stallMillis,
+            app, saved, queue, phone, renderWhole, renderOpen, openExport, publish, cleanPending, intake, renderPart,
+            isPublished, savedLook, negatives, openImport, stallMillis,
         ).also {
             darkrooms += it
             it.atOnce()
