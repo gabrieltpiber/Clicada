@@ -24,10 +24,10 @@ use std::error::Error;
 use std::fs::{self, File};
 use std::time::{Duration, Instant};
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Average, Cut, Develop, Film, Look, Print};
-use camapp_engine::grain::Developer;
-use camapp_engine::stock::N500T;
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Average, Cut, Develop, Film, Look, Print};
+use clicada_engine::grain::Developer;
+use clicada_engine::stock::N500T;
 
 use file::{TestDng, gain_map, longs, opcode_list, shorts, tag};
 
@@ -109,7 +109,7 @@ fn measure(file: &File, case: &Case, threads: usize, rounds: usize) -> Result<()
 }
 
 /// The bands of a render, one after another.
-fn render(file: &File, case: &Case, threads: usize) -> camapp_engine::Result<Vec<u8>> {
+fn render(file: &File, case: &Case, threads: usize) -> clicada_engine::Result<Vec<u8>> {
     let film = Film::open_with_look(file, 0.0, case.look)?;
     if case.grain {
         let grain = film.grain(&N500T, 0x0123_4567_89ab_cdef)?;
@@ -124,7 +124,7 @@ fn develop(
     area: Area,
     threads: usize,
     developer: &mut impl Develop,
-) -> camapp_engine::Result<Vec<u8>> {
+) -> clicada_engine::Result<Vec<u8>> {
     let print = Print::new(&N500T)?;
     let mut picture = Vec::with_capacity(area.width * area.height * 4);
     let cut = Cut { area, band_rows: BAND_ROWS, threads };
@@ -132,7 +132,7 @@ fn develop(
         &cut,
         developer,
         &print,
-        || Ok::<_, camapp_engine::Error>(()),
+        || Ok::<_, clicada_engine::Error>(()),
         |band| {
             picture.extend_from_slice(band.pixels.as_flattened());
             Ok(())

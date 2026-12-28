@@ -292,7 +292,7 @@ internal class DarkroomModel(
             origin = null,
             Task.Delete,
             // Neither notice has the number, as another photo can have that by now.
-            failure = { "The photo couldn't be deleted completely. CamApp will try again." },
+            failure = { "The photo couldn't be deleted completely. clicada will try again." },
         ) {
             try {
                 // Waits for a render of the photo that has only just been dropped, as that has borrowed the original.
@@ -517,6 +517,7 @@ internal class DarkroomModel(
             PublishResult.Published ->
                 "${scan.recipe.label} JPEG of ${negative.label} saved to the $GALLERY_FOLDER album in Gallery."
             PublishResult.AlreadyThere -> "Already in the $GALLERY_FOLDER album in Gallery."
+            PublishResult.InOldAlbum -> "Already in the $OLD_GALLERY_FOLDER album in Gallery."
         }
     }
 
@@ -547,7 +548,7 @@ internal fun queueOf(app: Application): FrameQueue =
     FrameQueue.of(app, Recipe().format(), Recipes(File(app.noBackupFilesDir, "recipes")))
 
 private fun lookNotSaved(look: Look) = Notice(
-    "New photos start as ${look.label} only until CamApp restarts. Check free storage, then choose it again.",
+    "New photos start as ${look.label} only until clicada restarts. Check free storage, then choose it again.",
     failed = true,
 )
 

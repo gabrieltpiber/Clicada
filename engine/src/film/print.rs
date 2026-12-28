@@ -1,6 +1,6 @@
 //! Scans the developed negative and prints it as sRGB.
 //!
-//! The print is CamApp's own starting look. It has not been compared with scans or prints of real
+//! The print is clicada's own starting look. It has not been compared with scans or prints of real
 //! film.
 
 use std::array;

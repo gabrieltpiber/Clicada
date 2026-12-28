@@ -3,7 +3,7 @@
 use std::fs::{self, File};
 use std::path::Path;
 
-use camapp_engine::dng::{Area, Dng, Source};
+use clicada_engine::dng::{Area, Dng, Source};
 
 use crate::file::*;
 
