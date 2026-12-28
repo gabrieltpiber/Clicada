@@ -36,7 +36,7 @@ internal class Frame(val negative: Negative, val recipe: Recipe, val scan: Scan,
     /** The photo to look at, if any. After a failure there is none, as the failure takes its place. */
     val shown: Scan.Ready? get() = finished.takeIf { scan !is Scan.Failed }
 
-    /** Whether all of it is being developed crystal by crystal, which takes far longer than anything else. */
+    /** Whether all of it is being developed with grain, which takes longer than anything else. */
     val growingGrain: Boolean get() = scan is Scan.Developing && recipe.grain
 }
 

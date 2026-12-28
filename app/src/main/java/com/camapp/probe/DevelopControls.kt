@@ -297,7 +297,7 @@ private fun ResetKey(enabled: Boolean, reset: () -> Unit, modifier: Modifier) {
     }
 }
 
-/** Whether the film has [grain]. [running] tells whether crystals are being developed right now. */
+/** Whether the film has [grain]. [running] tells whether it is being developed right now. */
 @Composable
 private fun GrainSwitch(grain: Boolean, running: Boolean, setGrain: (Boolean) -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
@@ -311,7 +311,7 @@ private fun GrainSwitch(grain: Boolean, running: Boolean, setGrain: (Boolean) ->
         Column(Modifier.weight(1f)) {
             Text("Film grain", style = MaterialTheme.typography.titleSmall)
             Text(
-                if (running) "Turn it off to stop" else "Can take minutes",
+                if (running) "Turn it off to stop" else "Simulated film grain",
                 color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -328,15 +328,10 @@ private fun GrainSwitch(grain: Boolean, running: Boolean, setGrain: (Boolean) ->
 @Composable
 private fun TextureChoice(texture: GrainTexture, choose: (GrainTexture) -> Unit) {
     Row(Modifier.fillMaxWidth().selectableGroup(), Arrangement.spacedBy(8.dp)) {
-        for (each in GrainTexture.entries) {
+        // What grain starts with comes first, whatever the order that the engine knows them by.
+        for ((each, label) in listOf(GrainTexture.Clouds to "Soft clouds", GrainTexture.Crystals to "Crystals")) {
             Option(each == texture, { choose(each) }, Modifier.weight(1f)) {
-                Text(
-                    when (each) {
-                        GrainTexture.Crystals -> "Crystals"
-                        GrainTexture.Clouds -> "Soft clouds"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                )
+                Text(label, style = MaterialTheme.typography.labelLarge)
             }
         }
     }

@@ -10,7 +10,7 @@ import org.junit.Test
 /** Going back to what an open photo looked like before takes no render, and the queue still hears of it. */
 internal class RecentLooksTest : QueuedDarkroom() {
     private val daylight = Recipe()
-    private val grainy = Recipe(grain = true)
+    private val grainy = Recipe().grainy
     private val silver = Recipe(Look.Silver)
 
     @Test fun goingBackToALookTakesNoRender() {

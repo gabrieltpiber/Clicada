@@ -224,16 +224,16 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
     }
 
     /** The queue keeps scans by their recipe, so it mustn't take one texture for the other. */
-    @Test fun softGrainIsKeptAndComesBackUntilItIsTurnedOff() {
+    @Test fun crystalsAreKeptAndComeBackUntilGrainIsTurnedOff() {
         val entry = developed()
         developGrain(entry)
         awaitKept(grainy)
-        onMain { model.setGrainTexture(GrainTexture.Clouds) }
-        val clouds = awaitScan(soft)
-        val kept = awaitKept(soft)
+        onMain { model.setGrainTexture(GrainTexture.Crystals) }
+        val scan = awaitScan(crystals)
+        val kept = awaitKept(crystals)
         assertEquals(Recipe().format() to Stage.Ready, kept.run { recipe to stage })
-        assertArrayEquals(clouds.jpeg, kept.scan!!.jpeg.readBytes())
-        assertEquals("Crystals were taken for clouds", 3, renders.get())
+        assertArrayEquals(scan.jpeg, kept.scan!!.jpeg.readBytes())
+        assertEquals("Clouds were taken for crystals", 3, renders.get())
 
         for (restart in listOf(false, true)) {
             if (restart) {
@@ -247,7 +247,7 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
             }
             SystemClock.sleep(300) // Long enough for the queue to start, if it was going to.
             onMain { model.open(entry) }
-            assertArrayEquals(clouds.jpeg, awaitScan(soft).jpeg)
+            assertArrayEquals(scan.jpeg, awaitScan(crystals).jpeg)
         }
         assertEquals(3, renders.get())
 
@@ -264,12 +264,12 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
     }
 
     /** No smooth render ever ends here until the app has restarted. */
-    @Test fun turningSoftGrainOffCountsBeforeThePhotoIsSmooth() {
+    @Test fun turningCrystalsOffCountsBeforeThePhotoIsSmooth() {
         val entry = developed()
         developGrain(entry)
-        onMain { model.setGrainTexture(GrainTexture.Clouds) }
-        awaitScan(soft)
-        awaitKept(soft)
+        onMain { model.setGrainTexture(GrainTexture.Crystals) }
+        awaitScan(crystals)
+        awaitKept(crystals)
         stuck = entry.original
         onMain {
             model.setGrain(false)
@@ -389,7 +389,7 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         stuck = entry.original
         onMain {
             model.choose(Look.Silver)
-            assertEquals(Recipe(Look.Silver, grain = true), model.frame?.recipe)
+            assertEquals(Recipe(Look.Silver).grainy, model.frame?.recipe)
             model.setGrain(false)
             model.closeFrame()
             model.open(entry)
@@ -663,8 +663,8 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         awaitStage(1, Stage.Waiting)
     }
 
-    private val grainy = Recipe(grain = true)
-    private val soft = grainy.copy(texture = GrainTexture.Clouds)
+    private val grainy = Recipe().grainy
+    private val crystals = grainy.copy(texture = GrainTexture.Crystals)
 
     /** From now on, the queue can't take a scan with grain, but anything else. */
     private fun breakGrain() = database.openHelper.writableDatabase.execSQL(

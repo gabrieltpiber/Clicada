@@ -89,7 +89,7 @@ internal fun missingNote(savable: Boolean): String =
 /** What to say while the photo to look at isn't there yet. */
 internal fun patienceNote(missing: Boolean, grain: Boolean): String = when {
     missing -> "The original is no longer on this phone. Looking for the finished scan."
-    grain -> "This can take minutes. Turn grain off or close the photo to stop."
+    grain -> "You can turn grain off or close the photo to stop."
     else -> "You can export the original while you wait."
 }
 
