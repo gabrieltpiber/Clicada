@@ -3,12 +3,12 @@
 use std::cell::Cell;
 use std::{panic, result};
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Average, CLEAR, Cut, Develop, Film, LampRecord, Latent, Look, Print};
-use camapp_engine::grain::Developer;
-use camapp_engine::neutral::Neutral;
-use camapp_engine::stock::N500T;
-use camapp_engine::{Error, Result};
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Average, CLEAR, Cut, Develop, Film, LampRecord, Latent, Look, Print};
+use clicada_engine::grain::Developer;
+use clicada_engine::neutral::Neutral;
+use clicada_engine::stock::N500T;
+use clicada_engine::{Error, Result};
 
 use crate::file::*;
 use crate::light::*;
@@ -176,7 +176,7 @@ pub fn scan(
     print: &Print,
 ) -> Result<(Scan, LampRecord)> {
     let mut scan = Scan::empty(film.size(cut.area));
-    let place = |band: camapp_engine::film::Band| -> Tried {
+    let place = |band: clicada_engine::film::Band| -> Tried {
         scan.place(&band);
         Ok(())
     };

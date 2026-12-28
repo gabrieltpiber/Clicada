@@ -1,12 +1,12 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# CamApp
+# Clicada
 
-CamApp is an Android RAW camera with a film darkroom inside. Shoot by day or by night, keep the negative, and choose the film afterwards.
+Clicada is an Android RAW camera with a film darkroom inside. Shoot by day or by night, keep the negative, and choose the film afterwards.
 
 Imagine a portrait outside a late-night diner. The light through the window warms the face, the street falls into cooler shadows, and a soft red glow spills just beyond the neon lettering. You can still read the sign. Our first film was made for that picture. The next morning, the same roll can hold a walk in the sun with natural colours and open shadows.
 
-Everything develops on the phone, without an account or an upload. CamApp is an early prototype, and this page describes what it does today.
+Everything develops on the phone, without an account or an upload. Clicada is an early prototype, and this page describes what it does today.
 
 ## The looks
 
@@ -31,7 +31,7 @@ Each film look is a development recipe. The films all start from the same simula
 
 The recipes are our own designs. The names describe a mood, and none reproduces an exact process or a film you can buy.
 
-Ortho takes the place of **Black Sun**, which you can no longer pick. A photo already saved in Black Sun stays in it, and you can still compare, adjust and export it. CamApp asks before it switches such a photo to another look, because there is no way back.
+Ortho takes the place of **Black Sun**, which you can no longer pick. A photo already saved in Black Sun stays in it, and you can still compare, adjust and export it. Clicada asks before it switches such a photo to another look, because there is no way back.
 
 ## From shot to print
 
@@ -40,9 +40,9 @@ Ortho takes the place of **Black Sun**, which you can no longer pick. A photo al
 **Watch the roll develop.** **Darkroom** holds every photo, marked **Waiting**, **Developing**, **Ready**, **Failed** or **Missing**. New photos develop one at a time, as Tungsten to begin with. **Import DNG** adds a file stored on the phone, and works without camera access.
 
 - **Pause all** stops the queue until you tap **Resume**, even if you restart the app.
-- The queue also pauses when you leave CamApp, open a photo, run low on memory or let the phone get too hot. It carries on by itself afterwards, but if memory keeps running out it waits for you to tap **Retry**. In extreme heat the camera closes too, and **Reopen camera** appears once the phone has cooled.
+- The queue also pauses when you leave Clicada, open a photo, run low on memory or let the phone get too hot. It carries on by itself afterwards, but if memory keeps running out it waits for you to tap **Retry**. In extreme heat the camera closes too, and **Reopen camera** appears once the phone has cooled.
 - **Failed** means a photo couldn’t be developed, but its original is still there. The roll says what went wrong and offers **Retry**.
-- **Missing** means CamApp can’t find the original any more, so the photo can’t be developed again or exported as a DNG. If a finished scan is left, you can still open it and save the JPEG.
+- **Missing** means Clicada can’t find the original any more, so the photo can’t be developed again or exported as a DNG. If a finished scan is left, you can still open it and save the JPEG.
 - **Delete** asks first, then removes the original and its scan for good. Copies you saved elsewhere stay.
 
 **Choose a film.** Open a photo and pick a look from the row, or tap **All** to see every look with a short description. **Adjust** sets **Exposure**, **Balance**, **Glow** and **Shadows**, and the photo develops again when you let go of the slider. Your adjustments follow you from film to film, but choosing Neutral drops them. Each photo reopens with its last look and adjustments.
@@ -51,23 +51,23 @@ Ortho takes the place of **Black Sun**, which you can no longer pick. A photo al
 
 **Look into the grain.** The films are smooth at first. **Crystal grain** develops the whole photo crystal by crystal, which can take minutes. To see grain sooner, switch from **Frame** to **Grain**: a microscope develops only a 256 × 256 pixel square. **Detail** shows a 512 × 512 square of the photo as it is. Tap the small overview or use the arrows to move from a bright window to a deep shadow, and tap **Neutral render** to see the same spot without film.
 
-**Take it with you.** **Save JPEG** puts the full-size photo in the CamApp album in Gallery, with its look in the file name, such as `_Tungsten` or `_Cyberpunk_Grain_Adjusted`. **Export DNG** copies the untouched original wherever you choose, including its metadata and any location in it.
+**Take it with you.** **Save JPEG** puts the full-size photo in the Clicada album in Gallery, with its look in the file name, such as `_Tungsten` or `_Cyberpunk_Grain_Adjusted`. The app used to be called CamApp, and JPEGs you saved back then stay in the CamApp album. **Export DNG** copies the untouched original wherever you choose, including its metadata and any location in it.
 
 > [!IMPORTANT]
-> Originals live only inside CamApp, and **uninstalling CamApp deletes them**. CamApp opts out of Android’s backup and device transfer. Other transfer tools may behave differently, so don’t count on one to move your photos or to leave them out. Export the originals you want to keep.
+> Originals live only inside Clicada, and **uninstalling Clicada deletes them**. Clicada opts out of Android’s backup and device transfer. Other transfer tools may behave differently, so don’t count on one to move your photos or to leave them out. Export the originals you want to keep.
 >
-> Saved JPEGs and exported DNGs are ordinary files outside CamApp. Your gallery or cloud app may sync them.
+> Saved JPEGs and exported DNGs are ordinary files outside Clicada. Your gallery or cloud app may sync them.
 
 ## What to know first
 
-**Phones.** CamApp needs a 64-bit phone with Android 10 or later. The only permission it asks for is the camera. It uses a rear camera with Bayer RAW of up to 16 megapixels, without flash or a choice of lens. Without such a camera you may still get a preview, and the darkroom works.
+**Phones.** Clicada needs a 64-bit phone with Android 10 or later. The only permission it asks for is the camera. It uses a rear camera with Bayer RAW of up to 16 megapixels, without flash or a choice of lens. Without such a camera you may still get a preview, and the darkroom works.
 
 The Samsung Galaxy S23 is our first physical test target, but we have no results from one to share yet. Treat its camera support, speed and heat as unknown.
 
-**DNG files.** CamApp reads the kind of DNG that Android’s Camera2 writes: uncompressed 16-bit Bayer, stored in strips, up to 96 MiB and 16 megapixels. It turns down the rest and says why:
+**DNG files.** Clicada reads the kind of DNG that Android’s Camera2 writes: uncompressed 16-bit Bayer, stored in strips, up to 96 MiB and 16 megapixels. It turns down the rest and says why:
 
 - Compressed, tiled and LinearRaw DNGs aren’t supported. Many camera apps and converters write those, so a `.dng` extension alone doesn’t mean a file will open. An embedded preview is never used in place of the RAW data.
-- The file needs an as-shot neutral and a forward matrix for each calibration. Film also needs a colour matrix. With a single calibration, Neutral can work without a colour matrix. With two, both lights must be standard illuminants and each needs a colour matrix, even for Neutral. CamApp rejects three-light calibrations and camera calibration matrices that mix channels.
+- The file needs an as-shot neutral and a forward matrix for each calibration. Film also needs a colour matrix. With a single calibration, Neutral can work without a colour matrix. With two, both lights must be standard illuminants and each needs a colour matrix, even for Neutral. Clicada rejects three-light calibrations and camera calibration matrices that mix channels.
 - Black and white levels, gain maps, white balance and baseline exposure are applied. Optional corrections such as lens distortion and hot pixels are skipped, so both can show. A file that requires any other correction is turned down. Tone curves and other profile looks are ignored.
 
 **Developing.**
