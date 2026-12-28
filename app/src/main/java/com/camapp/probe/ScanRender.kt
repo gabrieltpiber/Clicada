@@ -100,7 +100,9 @@ internal fun renderRegion(
     threads: Int = NeutralRenderer.DEFAULT_THREADS,
     onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
 ): Bitmap = with(recipe) {
-    NeutralRenderer.renderRegion(file, look, grain, adjustments, region, threads, onProgress, checkActive)
+    NeutralRenderer.renderRegion(
+        file, look, grain, adjustments, region, threads, onProgress = onProgress, checkActive = checkActive,
+    )
 }
 
 /** Previews a [jpeg] that was made with [recipe] before. */
@@ -115,7 +117,9 @@ private fun renderWhole(
     checkActive: () -> Unit,
     threads: Int,
     onProgress: (done: Int, total: Int) -> Unit,
-): Bitmap = with(recipe) { NeutralRenderer.render(file, look, grain, adjustments, threads, onProgress, checkActive) }
+): Bitmap = with(recipe) {
+    NeutralRenderer.render(file, look, grain, adjustments, threads, onProgress = onProgress, checkActive = checkActive)
+}
 
 /** The JPEG of [full], still to be copied out. */
 private fun compress(full: Bitmap) =

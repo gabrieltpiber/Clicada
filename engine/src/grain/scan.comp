@@ -1,0 +1,138 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// The second of two passes of the crystal grain kernel: stacks the 16 slabs that `slab.comp`
+// developed for a layer and adds up the transmittance of each pixel's samples.
+//
+// One workgroup takes a tile of 16 x 16 pixels, one invocation for each pixel. How many slabs cover
+// each sample stays in registers, as bit planes. The upper and the lower half of a pixel take
+// turns, so that only one set of planes is live.
+//
+// The constants here must match the ones in `slab.comp` and `grain/gpu.rs`.
+
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) readonly restrict buffer Tables { uint tables[]; };
+layout(std430, set = 0, binding = 1) readonly restrict buffer Input { uint given[]; };
+layout(std430, set = 0, binding = 2) writeonly restrict buffer Output { uint sums[]; };
+layout(std430, set = 0, binding = 3) readonly restrict buffer SlabBits { uint slab_bits[]; };
+
+layout(push_constant) uniform Push { uint layer; } pc;
+
+const uint TILE = 16;
+const uint SLABS = 16;
+
+// Words of `tables`.
+const uint AT_CLASSES = 8;
+const uint CLASS_WORDS = 32;
+const uint AT_THROUGH = AT_CLASSES + 9 * CLASS_WORDS;
+
+// Words of `given`.
+const uint AT_SIZE = 0;
+
+// Transmittance by how many slabs cover a sample.
+shared uint through[256];
+
+// Two rows of this pixel's dye in a slab, two words each. The rows are `stride` words apart.
+uvec4 read_dye(uint at, uint stride) {
+    return uvec4(
+        slab_bits[at], slab_bits[at + 1], slab_bits[at + stride], slab_bits[at + stride + 1]);
+}
+
+// Slow slabs count from 0 to 10, in the low four planes. The carry takes the place of the dye.
+void stack_slow(inout uvec4 planes[6], uvec4 dye) {
+#define CARRY(bit)                                                                                 \
+    planes[bit] ^= dye;                                                                            \
+    dye &= ~planes[bit];
+    CARRY(0)
+    CARRY(1)
+    CARRY(2)
+    planes[3] ^= dye;
+}
+
+// Each medium slab adds 11, which is 001011, so that all counts of both classes fit in six planes.
+void stack_medium(inout uvec4 planes[6], uvec4 dye) {
+    // Only samples with dye can carry. That makes a full adder at bits 1 and 3 this short.
+    uvec4 carry = planes[0] & dye;
+    planes[0] ^= dye;
+    uvec4 next = (planes[1] & dye) | carry;
+    planes[1] ^= dye ^ carry;
+    carry = planes[2] & next;
+    planes[2] ^= next;
+    next = (planes[3] & dye) | carry;
+    planes[3] ^= dye ^ carry;
+    carry = planes[4] & next;
+    planes[4] ^= next;
+    planes[5] ^= carry;
+}
+
+uint see_through(uint codes) {
+    return through[codes & 0xFFu] + through[(codes >> 8) & 0xFFu]
+        + through[(codes >> 16) & 0xFFu] + through[codes >> 24];
+}
+
+uint see_through(uvec4 codes) {
+    return see_through(codes.x) + see_through(codes.y) + see_through(codes.z)
+        + see_through(codes.w);
+}
+
+// The transmittance of 128 samples. Eight bits of each one, two of them the fast slabs, become a
+// byte by transposing 8 x 8 bit squares.
+uint scan(uvec4 planes[6], uvec4 g, uvec4 h) {
+    uvec4 a = planes[0], b = planes[1], c = planes[2], d = planes[3], e = planes[4], f = planes[5];
+    uvec4 swap;
+#define SWAP(low, high, distance, mask)                                                            \
+    swap = ((low >> distance) ^ high) & mask;                                                      \
+    high ^= swap;                                                                                  \
+    low ^= swap << distance;
+    SWAP(a, e, 4, 0x0F0F0F0Fu)
+    SWAP(b, f, 4, 0x0F0F0F0Fu)
+    SWAP(c, g, 4, 0x0F0F0F0Fu)
+    SWAP(d, h, 4, 0x0F0F0F0Fu)
+    SWAP(a, c, 2, 0x33333333u)
+    SWAP(b, d, 2, 0x33333333u)
+    SWAP(e, g, 2, 0x33333333u)
+    SWAP(f, h, 2, 0x33333333u)
+    SWAP(a, b, 1, 0x55555555u)
+    SWAP(c, d, 1, 0x55555555u)
+    SWAP(e, f, 1, 0x55555555u)
+    SWAP(g, h, 1, 0x55555555u)
+    return see_through(a) + see_through(b) + see_through(c) + see_through(d) + see_through(e)
+        + see_through(f) + see_through(g) + see_through(h);
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    uvec2 size = uvec2(given[AT_SIZE], given[AT_SIZE + 1]);
+    through[lane] = tables[AT_THROUGH + pc.layer * 256 + lane];
+    barrier();
+
+    uvec2 pixel = gl_WorkGroupID.xy * TILE + uvec2(lane & 15, lane >> 4);
+    if (any(greaterThanEqual(pixel, size))) return;
+
+    // A pixel has 2 x 4 words of 8 x 4 samples, and a slab holds its words row by row.
+    uint stride = size.x * 2;
+    uint slab_words = stride * size.y * 4;
+    // Where the medium and the slow slabs start. These come from the tables, so that the compiler
+    // cannot know how often the loops below run. It could otherwise unroll them whole and load many
+    // slabs at once, which costs registers.
+    uint classes = AT_CLASSES + pc.layer * 3 * CLASS_WORDS;
+    uint medium = tables[classes + CLASS_WORDS];
+    uint slow = tables[classes + 2 * CLASS_WORDS];
+    uint sum = 0;
+    [[dont_unroll]] for (uint part = 0; part < 2; part++) {
+        uint at = (pixel.y * 4 + part * 2) * stride + pixel.x * 2;
+        // The indices are all constant, so the compiler can keep the planes in registers.
+        uvec4 planes[6] =
+            uvec4[6](uvec4(0), uvec4(0), uvec4(0), uvec4(0), uvec4(0), uvec4(0));
+        // Slow slabs, then medium and fast ones. The order lets the counts fit in six planes until
+        // the end. One slab at a time keeps the dye of only one in registers.
+        [[dont_unroll]] for (uint slab = slow; slab < SLABS; slab++) {
+            stack_slow(planes, read_dye(at + slab * slab_words, stride));
+        }
+        [[dont_unroll]] for (uint slab = medium; slab < slow; slab++) {
+            stack_medium(planes, read_dye(at + slab * slab_words, stride));
+        }
+        sum += scan(planes, read_dye(at, stride), read_dye(at + slab_words, stride));
+    }
+    sums[(pc.layer * size.y + pixel.y) * size.x + pixel.x] = sum;
+}

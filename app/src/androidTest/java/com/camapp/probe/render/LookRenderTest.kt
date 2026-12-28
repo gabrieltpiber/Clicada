@@ -346,9 +346,10 @@ class LookRenderTest {
             Triple(sliver, Look.Tungsten, true),
             Triple(sliver, Look.Super16, true),
         )) {
-            val expected = NeutralRenderer.render(file, look, grain, ADJUSTED)
+            val expected = NeutralRenderer.render(file, look, grain, ADJUSTED, gpu = false)
             for (threads in listOf(1, 3, 5)) {
-                val scan = NeutralRenderer.render(file, look, grain, ADJUSTED, threads)
+                // The GPU would develop the crystals without them.
+                val scan = NeutralRenderer.render(file, look, grain, ADJUSTED, threads, gpu = false)
                 assertTrue("$look on $threads threads, grain: $grain", scan.sameAs(expected))
             }
         }
@@ -367,7 +368,10 @@ class LookRenderTest {
         for ((orientation, region) in listOf(1 to Region(2000, 10, 16, 130), 6 to Region(10, 2000, 130, 16))) {
             val file = write(ChartDng.encode(orientation, across = LONG, down = LARGER))
             assertReports("grain in orientation $orientation", bands = 3) {
-                NeutralRenderer.renderRegion(file, Look.Tungsten, grain = true, region = region, onProgress = it)
+                // The GPU has smaller bands.
+                NeutralRenderer.renderRegion(
+                    file, Look.Tungsten, grain = true, region = region, gpu = false, onProgress = it,
+                )
             }
         }
     }
@@ -409,7 +413,10 @@ class LookRenderTest {
         val reason = CancellationException()
         var checks = 0
         val thrown = assertThrows("Went on after check $last", CancellationException::class.java) {
-            NeutralRenderer.render(file, look, grain, adjustments) { if (++checks == last) throw reason }
+            // GpuGrainTest gives up on the GPU.
+            NeutralRenderer.render(file, look, grain, adjustments, gpu = false) {
+                if (++checks == last) throw reason
+            }
         }
         assertSame(reason, thrown)
         assertEquals(last, checks)
