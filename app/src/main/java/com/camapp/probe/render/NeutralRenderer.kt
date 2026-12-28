@@ -40,7 +40,7 @@ internal object NeutralRenderer {
     }
 
     init {
-        System.loadLibrary("camapp_engine_android")
+        System.loadLibrary("clicada_engine_android")
     }
 
     /**

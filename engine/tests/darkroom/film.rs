@@ -4,14 +4,14 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::{io, panic, result};
 
-use camapp_engine::dng::{Area, Source};
-use camapp_engine::film::{
+use clicada_engine::dng::{Area, Source};
+use clicada_engine::film::{
     AS_SHOT, Average, CLEAR, Cut, Develop, Film, LampRecord, Latent, Look, Print,
 };
-use camapp_engine::grain::Developer;
-use camapp_engine::neutral::Neutral;
-use camapp_engine::stock::N500T;
-use camapp_engine::{Error, Result};
+use clicada_engine::grain::Developer;
+use clicada_engine::neutral::Neutral;
+use clicada_engine::stock::N500T;
+use clicada_engine::{Error, Result};
 
 use crate::file::*;
 use crate::light::*;
@@ -241,7 +241,7 @@ pub fn scan(
 ) -> Result<(Scan, LampRecord)> {
     let mut scan = Scan::empty(film.size(cut.area));
     let mut bands = 0;
-    let place = |band: camapp_engine::film::Band| -> Tried {
+    let place = |band: clicada_engine::film::Band| -> Tried {
         bands += 1;
         scan.place(&band);
         Ok(())
@@ -569,7 +569,7 @@ fn prints_the_same_from_a_developer_that_finishes_later() {
         let expected = scan(&mut film, &cut, &mut now, &print).unwrap().0.pixels;
         for most in [0, 2, 4] {
             let mut placed = 0;
-            let place = |_: camapp_engine::film::Band| -> Tried {
+            let place = |_: clicada_engine::film::Band| -> Tried {
                 placed += 1;
                 if placed > most { Err(Error::Refused("Enough.".into())) } else { Ok(()) }
             };

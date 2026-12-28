@@ -16,9 +16,9 @@ mod reading;
 mod refusals;
 mod regions;
 
-use camapp_engine::Result;
-use camapp_engine::dng::Source;
-use camapp_engine::neutral::{Band, Neutral, Pixel};
+use clicada_engine::Result;
+use clicada_engine::dng::Source;
+use clicada_engine::neutral::{Band, Neutral, Pixel};
 
 /// A finished picture, row by row.
 struct Scan {
@@ -48,7 +48,7 @@ fn develop<S: Source>(neutral: &mut Neutral<S>) -> Result<Scan> {
     let mut scan = Scan::empty(neutral.size());
     neutral.develop(|band| {
         scan.place(&band);
-        Ok::<_, camapp_engine::Error>(())
+        Ok::<_, clicada_engine::Error>(())
     })?;
     assert!(scan.pixels.iter().all(|pixel| pixel[3] == 255), "bands leave a gap");
     Ok(scan)
