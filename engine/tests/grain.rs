@@ -4,8 +4,8 @@
 use std::f64::consts::TAU;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use camapp_engine::grain::{Developer, Grain, Latent, Layer, Region};
-use camapp_engine::stock::N500T;
+use clicada_engine::grain::{Developer, Grain, Latent, Layer, Region};
+use clicada_engine::stock::N500T;
 
 const LAYERS: [Layer; 3] = [Layer::Red, Layer::Green, Layer::Blue];
 const GREY: u16 = 16 * 2048;

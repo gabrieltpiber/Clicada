@@ -12,5 +12,5 @@ unsafe extern "C" {
 pub fn log(message: &str) {
     let message = CString::new(message).unwrap_or_default();
     // SAFETY: both strings end in a zero and outlive the call.
-    unsafe { __android_log_write(INFO, c"CamAppEngine".as_ptr(), message.as_ptr()) };
+    unsafe { __android_log_write(INFO, c"ClicadaEngine".as_ptr(), message.as_ptr()) };
 }

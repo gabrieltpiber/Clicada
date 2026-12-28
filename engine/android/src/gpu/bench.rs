@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{mem, ptr};
 
-use camapp_engine::Result;
-use camapp_engine::grain::gpu::{DYE_WORDS, Packed, SCAN_SIDE, Stamping};
+use clicada_engine::Result;
+use clicada_engine::grain::gpu::{DYE_WORDS, Packed, SCAN_SIDE, Stamping};
 
 use super::buffer::{Buffer, Use};
 use super::device::{BINDINGS, Gpu, Push, check, made};

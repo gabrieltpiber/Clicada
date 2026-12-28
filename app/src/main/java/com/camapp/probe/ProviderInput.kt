@@ -74,7 +74,7 @@ internal class ProviderInput(
         if (closed) throw IOException("Closed.")
         if (provider == null) {
             started = System.nanoTime()
-            provider = thread(isDaemon = true, name = "CamApp-Import") { fetch() }
+            provider = thread(isDaemon = true, name = "Clicada-Import") { fetch() }
             if (closed) provider?.interrupt() // Whoever closed this may have come too early to do that.
         }
         val left = limitMillis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
@@ -149,6 +149,6 @@ internal class ProviderInput(
         if (ended) return
         provider?.interrupt()
         // Not even this is sure to return.
-        source?.let { thread(isDaemon = true, name = "CamApp-Import-Close") { runCatching { it.close() } } }
+        source?.let { thread(isDaemon = true, name = "Clicada-Import-Close") { runCatching { it.close() } } }
     }
 }
