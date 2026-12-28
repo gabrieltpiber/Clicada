@@ -83,7 +83,7 @@ internal fun Roll(model: DarkroomModel, scroll: LazyGridState, close: () -> Unit
             model.trouble?.let { StatusText(it.text, it.failed, MaterialTheme.typography.bodyMedium) }
             StatusLine(
                 model.status,
-                hint = "Originals live only in CamApp and are deleted if you uninstall it. Export the ones you want to keep.",
+                hint = "Originals live only in clicada and are deleted if you uninstall it. Export the ones you want to keep.",
             )
             Button(
                 { picker.launchOr(arrayOf("*/*"), model::pickerMissing) },
@@ -163,7 +163,7 @@ private fun DeleteDialog(frame: QueueFrame, dismiss: () -> Unit, delete: () -> U
     onDismissRequest = dismiss,
     title = { Text("Delete photo ${frame.label}?") },
     text = {
-        Text("This removes the original and its scan from CamApp for good. Copies you saved outside CamApp will stay.")
+        Text("This removes the original and its scan from clicada for good. Copies you saved outside clicada will stay.")
     },
     confirmButton = { TextButton(delete) { Text("Delete") } },
     dismissButton = { TextButton(dismiss) { Text("Cancel") } },

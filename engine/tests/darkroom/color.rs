@@ -2,7 +2,7 @@
 
 use std::array;
 
-use camapp_engine::dng::Dng;
+use clicada_engine::dng::Dng;
 
 use crate::file::{TestDng, decimals, shorts, tag, text};
 use crate::light::*;

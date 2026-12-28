@@ -14,8 +14,8 @@ use std::fs::File;
 use std::mem::ManuallyDrop;
 use std::os::fd::FromRawFd;
 
-use camapp_engine::dng::Area;
-use camapp_engine::neutral::Neutral;
+use clicada_engine::dng::Area;
+use clicada_engine::neutral::Neutral;
 use jni_sys::{JNI_FALSE, JNIEnv, jboolean, jfloat, jint, jlong, jobject};
 
 use bitmap::Bitmap;
