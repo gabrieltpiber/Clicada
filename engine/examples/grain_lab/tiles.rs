@@ -4,8 +4,8 @@ use std::result;
 use std::sync::Mutex;
 use std::thread;
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Develop, Latent};
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Develop, Latent};
 
 /// Develops small squares of one layer.
 pub trait Kernel: Sync {

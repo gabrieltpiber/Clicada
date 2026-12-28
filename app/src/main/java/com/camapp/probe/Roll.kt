@@ -55,7 +55,7 @@ import com.camapp.probe.queue.Stage
 import kotlin.math.roundToInt
 
 private const val KEEPING_HINT =
-    "Originals live only in CamApp and are deleted if you uninstall it. Export the ones you want to keep."
+    "Originals live only in Clicada and are deleted if you uninstall it. Export the ones you want to keep."
 
 /**
  * The contact sheet: every frame, newest first, and what its queue is up to. There is nothing here that changes the
@@ -270,7 +270,7 @@ private fun DeleteDialog(frame: QueueFrame, dismiss: () -> Unit, delete: () -> U
     onDismissRequest = dismiss,
     title = { Text("Delete photo ${frame.label}?") },
     text = {
-        Text("This removes the original and its scan from CamApp for good. Copies you saved outside CamApp will stay.")
+        Text("This removes the original and its scan from Clicada for good. Copies you saved outside Clicada will stay.")
     },
     confirmButton = { TextButton(delete) { Text("Delete") } },
     dismissButton = { TextButton(dismiss) { Text("Cancel") } },

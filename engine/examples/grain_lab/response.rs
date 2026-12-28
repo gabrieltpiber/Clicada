@@ -2,7 +2,7 @@
 
 use std::f64::consts::{LN_2, LN_10, PI};
 
-use camapp_engine::stock::{CrystalClass, Emulsion, N500T, SLABS};
+use clicada_engine::stock::{CrystalClass, Emulsion, N500T, SLABS};
 
 /// Exposure is looked up in sixteenths of a stop, from 16 stops under grey to 16 above it.
 pub const LEVELS: usize = 512 + 1;

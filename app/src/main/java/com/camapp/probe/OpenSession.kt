@@ -393,9 +393,9 @@ internal class OpenSession(
 }
 
 private fun lookNotKept() =
-    Notice("CamApp couldn't remember the look of this photo. Check free storage.", failed = true)
+    Notice("Clicada couldn't remember the look of this photo. Check free storage.", failed = true)
 
 private fun grainNotKept() = Notice(
-    "CamApp couldn't keep this photo with its grain. Save the JPEG before you close it, or free up storage and come back.",
+    "Clicada couldn't keep this photo with its grain. Save the JPEG before you close it, or free up storage and come back.",
     failed = true,
 )

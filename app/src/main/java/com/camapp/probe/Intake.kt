@@ -24,7 +24,7 @@ internal enum class CaptureProblem(val text: String) {
     Lost("A photo was lost because the camera closed before it arrived. Take it again."),
     NotSaved("A photo couldn't be saved. Check free storage and take it again."),
     LookNotNoted(
-        "CamApp couldn't store a note of the look of your last photo. Check that it has the right one, and free up storage.",
+        "Clicada couldn't store a note of the look of your last photo. Check that it has the right one, and free up storage.",
     ),
 }
 

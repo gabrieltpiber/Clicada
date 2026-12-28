@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{mem, ptr, slice};
 
-use camapp_engine::cache::Cache;
-use camapp_engine::grain::clouds::gpu::{CONSTANTS, PROGRAMS, Program, SHADER, UNIFORM_WORDS};
-use camapp_engine::{Error, Result};
+use clicada_engine::cache::Cache;
+use clicada_engine::grain::clouds::gpu::{CONSTANTS, PROGRAMS, Program, SHADER, UNIFORM_WORDS};
+use clicada_engine::{Error, Result};
 
 use super::device::{BINDINGS, FORMATS, MOST_LANES};
 use super::egl;

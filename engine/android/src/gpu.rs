@@ -18,12 +18,12 @@ use std::result;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Develop, Latent};
-use camapp_engine::grain::clouds::{Clouds, Exposure};
-use camapp_engine::grain::gpu::{DYE_WORDS, Input, Packed, SCAN_SIDE, Stamping};
-use camapp_engine::grain::{Grain, Region};
-use camapp_engine::{Error, Result};
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Develop, Latent};
+use clicada_engine::grain::clouds::{Clouds, Exposure};
+use clicada_engine::grain::gpu::{DYE_WORDS, Input, Packed, SCAN_SIDE, Stamping};
+use clicada_engine::grain::{Grain, Region};
+use clicada_engine::{Error, Result};
 
 use crate::log::log;
 use bench::VulkanBench;
@@ -281,7 +281,7 @@ impl GpuDeveloper {
             }
             Kernel::Clouds(clouds, exposure) => {
                 exposure.fill(clouds, latent.layers(), area);
-                let run = |it: camapp_engine::grain::clouds::gpu::Dispatch| Work::Run {
+                let run = |it: clicada_engine::grain::clouds::gpu::Dispatch| Work::Run {
                     program: it.program,
                     push: [it.layer, it.first_row],
                     groups: it.groups,

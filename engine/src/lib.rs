@@ -1,4 +1,4 @@
-//! CamApp's photographic engine: the pixel work behind the darkroom.
+//! Clicada's photographic engine: the pixel work behind the darkroom.
 
 pub mod cache;
 mod demosaic;

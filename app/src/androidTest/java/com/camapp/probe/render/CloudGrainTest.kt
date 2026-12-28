@@ -18,7 +18,7 @@ import org.junit.rules.TemporaryFolder
 
 /**
  * Compares clouds from every GPU backend that passes its trial with those from the processor. The app never uses the
- * others, and an emulator may have none. The log has what each one is worth, under CamAppClouds.
+ * others, and an emulator may have none. The log has what each one is worth, under ClicadaClouds.
  */
 class CloudGrainTest {
     @get:Rule val folder = TemporaryFolder()
@@ -112,7 +112,7 @@ class CloudGrainTest {
         val scan = NeutralRenderer.renderRegion(
             file, Look.Super16, grain = true, region = region, texture = GrainTexture.Clouds, onDeveloped = { chosen = it },
         )
-        Log.i("CamAppClouds", "$chosen was chosen")
+        Log.i("ClicadaClouds", "$chosen was chosen")
         assertTrue("$chosen", chosen == GrainBackend.Processor || chosen in gpus)
         assertTrue(scan.sameAs(render(file, Look.Super16, region, GrainBackend.Processor)))
     }
@@ -150,7 +150,7 @@ class CloudGrainTest {
         val paces: Map<GrainBackend, Long> by lazy {
             GrainBackend.entries.associateWith { backend ->
                 NeutralRenderer.probeClouds(backend.ordinal, NeutralRenderer.DEFAULT_THREADS) {}
-                    .also { Log.i("CamAppClouds", "$backend takes $it us for a megapixel") }
+                    .also { Log.i("ClicadaClouds", "$backend takes $it us for a megapixel") }
             }
         }
 
