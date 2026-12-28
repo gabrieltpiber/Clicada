@@ -1,6 +1,7 @@
 //! Shares work between threads.
 
 use std::convert::Infallible;
+use std::panic::resume_unwind;
 use std::result;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,16 +51,25 @@ pub fn share_until<W: Send, T, E>(
         return work_here();
     }
     thread::scope(|scope| {
+        let mut started = Vec::new();
         for helper in helpers {
             let help = || {
                 let _stop = StopOthers(&stopped);
                 while work_next(helper) {}
             };
             // If the system can't start a thread, the others do its share.
-            let _ = thread::Builder::new().spawn_scoped(scope, help);
+            started.extend(thread::Builder::new().spawn_scoped(scope, help));
         }
-        let _stop = StopOthers(&stopped);
-        work_here()
+        let result = {
+            let _stop = StopOthers(&stopped);
+            work_here()
+        };
+        // The scope would wait for them too, but Android 17 leaks 5 KB for each thread that nobody joins.
+        // A photo takes hundreds of them.
+        for helper in started {
+            helper.join().unwrap_or_else(|panic| resume_unwind(panic));
+        }
+        result
     })
 }
 

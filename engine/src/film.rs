@@ -80,6 +80,9 @@ const LIFT: RangeInclusive<f32> = -2.0..=2.0;
 /// A developer sees the frame in the sensor's orientation. What it makes of a pixel may depend on
 /// the pixel's place in the frame and on the codes within its [margin](Self::margin), but not on
 /// which area it was asked for.
+///
+/// One that works on its own while the film gets the next area ready implements [`begin`](Self::begin)
+/// and [`finish`](Self::finish) too.
 pub trait Develop {
     /// How far outside an area of `frame`, in pixels, light can leave dye inside it. Any number will
     /// do, as the frame ends somewhere.
@@ -104,6 +107,35 @@ pub trait Develop {
         sums: [&mut [u32]; 3],
         check_active: impl FnMut() -> result::Result<(), E>,
     ) -> result::Result<(), E>;
+
+    /// Takes on `area` without waiting for its sums, and returns true. The film asks for those of every
+    /// area with [`finish`](Self::finish), in the order they were begun. It begins at most one more
+    /// before that.
+    ///
+    /// After any failure of [`Film::develop`], even one of its `place`, it never asks for what was begun.
+    /// A developer that takes on areas is then of no more use and has to be dropped.
+    ///
+    /// Returns false to have the area [developed](Self::develop) right away instead, which is what
+    /// happens unless a developer says otherwise. It has to give the same answer for a whole cut.
+    fn begin<E: From<Error>>(
+        &mut self,
+        _latent: &Latent,
+        _area: Area,
+        _check_active: impl FnMut() -> result::Result<(), E>,
+    ) -> result::Result<bool, E> {
+        Ok(false)
+    }
+
+    /// Waits for the sums of the first `area` that was [begun](Self::begin) and not finished, and
+    /// writes them like [`develop`](Self::develop).
+    fn finish<E: From<Error>>(
+        &mut self,
+        _area: Area,
+        _sums: [&mut [u32]; 3],
+        _check_active: impl FnMut() -> result::Result<(), E>,
+    ) -> result::Result<(), E> {
+        unreachable!("this developer never begins an area")
+    }
 }
 
 /// How to go through a frame. None of it changes a pixel.
@@ -252,7 +284,7 @@ impl<S: Source> Film<S> {
     /// and a look can bring papers of its own.
     ///
     /// If `place` or `check_active` fails, no further rows are developed. The film can be developed
-    /// again.
+    /// again, but not with a developer that had [begun](Develop::begin) a band.
     ///
     /// # Panics
     ///
@@ -309,6 +341,22 @@ impl<S: Source> Film<S> {
         let mut sums = [zeroed(count)?, zeroed(count)?, zeroed(count)?];
         let mut lines = zeroed(count)?;
         let mut pixels = zeroed(count)?;
+        // Prints the sums of a band and hands it over.
+        let mut deliver = |sums: &[Vec<u32>; 3], band: Area, workers: &mut [Worker]| {
+            let count = area.width * band.height;
+            let by_row = |layer: usize| sums[layer][..count].chunks(area.width);
+            let printed = lines[..count].chunks_mut(area.width);
+            let printed = printed.zip(by_row(0).zip(by_row(1)).zip(by_row(2)));
+            share(workers, printed, |_, (line, ((red, green), blue))| {
+                print.row([red, green, blue], line);
+            });
+            for (row, line) in lines[..count].chunks(area.width).enumerate() {
+                upright.place(line, row, band.height, &mut pixels[..count]);
+            }
+            place(upright.band(band.top - area.top, band.height, &pixels[..count]))
+        };
+        // The band that the developer works on while the next one is exposed.
+        let mut begun: Option<Area> = None;
         for first in (0..area.height).step_by(band_rows) {
             let rows = band_rows.min(area.height - first);
             let band = Area { top: area.top + first, height: rows, ..area };
@@ -335,23 +383,28 @@ impl<S: Source> Film<S> {
             });
 
             let latent = Latent { area: window, codes: codes.each_ref().map(Run::all) };
-            let count = area.width * rows;
-            let band_sums = sums.each_mut().map(|sums: &mut Vec<u32>| &mut sums[..count]);
-            developer.develop(&latent, band, band_sums, &mut check_active)?;
-
-            let by_row = |layer: usize| sums[layer][..count].chunks(area.width);
-            let printed = lines[..count].chunks_mut(area.width);
-            let printed = printed.zip(by_row(0).zip(by_row(1)).zip(by_row(2)));
-            share(&mut workers, printed, |_, (line, ((red, green), blue))| {
-                print.row([red, green, blue], line);
-            });
-            for (row, line) in lines[..count].chunks(area.width).enumerate() {
-                upright.place(line, row, rows, &mut pixels[..count]);
+            if developer.begin(&latent, band, &mut check_active)? {
+                if let Some(earlier) = begun.replace(band) {
+                    developer.finish(earlier, room_for(&mut sums, earlier), &mut check_active)?;
+                    deliver(&sums, earlier, &mut workers)?;
+                }
+            } else {
+                assert!(begun.is_none(), "the developer has to begin all bands or none");
+                developer.develop(&latent, band, room_for(&mut sums, band), &mut check_active)?;
+                deliver(&sums, band, &mut workers)?;
             }
-            place(upright.band(first, rows, &pixels[..count]))?;
+        }
+        if let Some(last) = begun {
+            developer.finish(last, room_for(&mut sums, last), &mut check_active)?;
+            deliver(&sums, last, &mut workers)?;
         }
         Ok(spread.lamps())
     }
+}
+
+/// One sum in each layer for every pixel of `area`.
+fn room_for(sums: &mut [Vec<u32>; 3], area: Area) -> [&mut [u32]; 3] {
+    sums.each_mut().map(|sums| &mut sums[..area.width * area.height])
 }
 
 /// Memory of one thread.

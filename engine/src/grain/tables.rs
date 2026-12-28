@@ -65,6 +65,11 @@ impl Counts {
         cumulative
     }
 
+    /// The cumulative probabilities of `band`.
+    pub fn in_band(&self, band: u32) -> &[u32] {
+        &self.0[band as usize]
+    }
+
     /// The count in `band` that `draw`, a uniform random word, selects.
     pub fn select(&self, band: u32, draw: u32) -> u32 {
         self.0[band as usize].partition_point(|&cumulative| cumulative <= draw) as u32
@@ -114,6 +119,7 @@ pub struct Stamps {
     size: u32,
     /// Words it takes to hold a row.
     pub parts: usize,
+    pub(super) radius_phases: f64,
     rows: Vec<u64>,
 }
 
@@ -143,7 +149,7 @@ impl Stamps {
                 *bits |= 1 << (column % Self::PART);
             }
         }
-        Ok(Self { before, size, parts: parts as usize, rows })
+        Ok(Self { before, size, parts: parts as usize, radius_phases: radius, rows })
     }
 
     /// The furthest a covered sample can be from the centre's own, in samples, rounded up.

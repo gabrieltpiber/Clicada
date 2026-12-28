@@ -1,6 +1,7 @@
 //! Develops whole negatives on film.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::{io, panic, result};
 
 use clicada_engine::dng::{Area, Source};
@@ -140,6 +141,63 @@ impl Develop for Neighbours {
                     *sum = CLEAR / 16 + (hash >> 5);
                 }
             }
+        }
+        Ok(())
+    }
+}
+
+/// Develops like [`Neighbours`], but hands every area over only when it is asked to finish it.
+struct Later {
+    developer: Neighbours,
+    begun: VecDeque<(Area, [Vec<u32>; 3])>,
+}
+
+impl Later {
+    fn new(developer: Neighbours) -> Self {
+        Self { developer, begun: VecDeque::new() }
+    }
+}
+
+impl Develop for Later {
+    fn margin(&self, frame: Area) -> usize {
+        self.developer.margin(frame)
+    }
+
+    fn develop<E>(
+        &mut self,
+        _latent: &Latent,
+        _area: Area,
+        _sums: [&mut [u32]; 3],
+        _check_active: impl FnMut() -> result::Result<(), E>,
+    ) -> result::Result<(), E> {
+        unreachable!("it always begins areas")
+    }
+
+    fn begin<E: From<Error>>(
+        &mut self,
+        latent: &Latent,
+        area: Area,
+        check_active: impl FnMut() -> result::Result<(), E>,
+    ) -> result::Result<bool, E> {
+        assert!(self.begun.len() < 2, "the film is too far ahead");
+        let mut sums = [(); 3].map(|()| vec![0; area.width * area.height]);
+        let room = sums.each_mut().map(Vec::as_mut_slice);
+        self.developer.develop(latent, area, room, check_active)?;
+        self.begun.push_back((area, sums));
+        Ok(true)
+    }
+
+    fn finish<E: From<Error>>(
+        &mut self,
+        area: Area,
+        sums: [&mut [u32]; 3],
+        mut check_active: impl FnMut() -> result::Result<(), E>,
+    ) -> result::Result<(), E> {
+        check_active()?;
+        let (begun, developed) = self.begun.pop_front().expect("nothing was begun");
+        assert_eq!(begun, area, "finished out of order");
+        for (sums, developed) in sums.into_iter().zip(&developed) {
+            sums.copy_from_slice(developed);
         }
         Ok(())
     }
@@ -479,6 +537,46 @@ fn stops_when_told_to_and_starts_over() {
         let (stopped, checked, placed) = checks_until(most);
         assert!(stopped && checked == most + 1, "went on for {checked} checks after {most}");
         assert!(bands.starts_with(&placed) && placed.iter().all(|&at| at <= most), "{placed:?}");
+    }
+}
+
+/// Whether there is one band, a last one with fewer rows, or a band for each row.
+#[test]
+fn prints_the_same_from_a_developer_that_finishes_later() {
+    let mut dng = negative((60, 200), TUNGSTEN_LIGHT);
+    let print = Print::new(&N500T).unwrap();
+    for orientation in [1, 6, 7] {
+        dng.shot.insert(tag::ORIENTATION, shorts(&[orientation]));
+        let file = dng.encode(noise);
+        let mut film = Film::open(&file[..], 0.0).unwrap();
+        let neighbours = || Neighbours { margin: 2, frame: film.frame() };
+        let (mut now, mut later) = (neighbours(), Later::new(neighbours()));
+        let area = Area { left: 3, top: 5, width: 50, height: 131 };
+        for band_rows in [1, 32, 131, 500] {
+            let cut = Cut { area, band_rows, threads: 2 };
+            let (expected, record) = scan(&mut film, &cut, &mut now, &print).unwrap();
+            let (developed, lamps) = scan(&mut film, &cut, &mut later, &print).unwrap();
+            assert!(developed.pixels == expected.pixels && lamps == record, "{cut:?}");
+            assert!(later.begun.is_empty(), "bands were left over");
+        }
+
+        // Stopped while it waits for a band, between two bands and at the last one.
+        let cut = Cut { area, band_rows: 32, threads: 2 };
+        let expected = scan(&mut film, &cut, &mut now, &print).unwrap().0.pixels;
+        for most in [0, 2, 4] {
+            let mut placed = 0;
+            let place = |_: clicada_engine::film::Band| -> Tried {
+                placed += 1;
+                if placed > most { Err(Error::Refused("Enough.".into())) } else { Ok(()) }
+            };
+            let stopped = film.develop(&cut, &mut later, &print, || Ok(()), place);
+            assert_eq!(stopped.unwrap_err().to_string(), "Enough.");
+            assert_eq!(later.begun.len(), usize::from(most < 4), "after {most} bands");
+            // Whatever it had begun goes with it.
+            later = Later::new(Neighbours { margin: 2, frame: film.frame() });
+            let (again, _) = scan(&mut film, &cut, &mut later, &print).unwrap();
+            assert!(again.pixels == expected, "after {most} bands");
+        }
     }
 }
 
