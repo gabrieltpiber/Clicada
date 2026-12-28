@@ -1,6 +1,6 @@
 //! Reads the light and the metadata of negatives whose every sample is known.
 
-use camapp_engine::dng::{Area, Dng};
+use clicada_engine::dng::{Area, Dng};
 
 use crate::file::*;
 

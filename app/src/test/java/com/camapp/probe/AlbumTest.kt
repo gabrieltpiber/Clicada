@@ -12,6 +12,9 @@ class AlbumTest {
     private class FakeAlbum : Album {
         val photos = sortedMapOf<Long, ByteArray>()
 
+        /** Those from before the app was renamed. */
+        val inOldFolder = mutableSetOf<Long>()
+
         /** What goes wrong when one is read. */
         val failures = mutableMapOf<Long, Exception>()
 
@@ -20,11 +23,13 @@ class AlbumTest {
 
         /** What goes wrong when Gallery is asked for all photos of a size, or whether it still lists one. */
         var sizeFailure: Exception? = null
+        var oldFolderFailure: Exception? = null
         var listFailure: Exception? = null
 
-        override fun ofSize(bytes: Int): List<Long> {
-            sizeFailure?.let { throw it }
-            return photos.filterValues { it.size == bytes }.keys.toList()
+        override fun ofSize(bytes: Int, folder: String): List<Long> {
+            val old = folder == OLD_GALLERY_FOLDER
+            (if (old) oldFolderFailure else sizeFailure)?.let { throw it }
+            return photos.filter { (photo, jpeg) -> jpeg.size == bytes && photo in inOldFolder == old }.keys.toList()
         }
 
         override fun lists(photo: Long): Boolean {
@@ -39,7 +44,8 @@ class AlbumTest {
         }
 
         override fun add(name: String, jpeg: ByteArray) {
-            photos[(photos.keys.maxOrNull() ?: 0L) + 1] = jpeg
+            // Like Gallery, not the id of a deleted photo, as that would still be in [inOldFolder].
+            photos[((photos.keys + inOldFolder).maxOrNull() ?: 0L) + 1] = jpeg
         }
     }
 
@@ -69,7 +75,7 @@ class AlbumTest {
     @Test fun bringsBackADeletedPhoto() {
         save()
         album.photos.clear()
-        assertFalse(album.has(jpeg))
+        assertNull(album.folderOf(jpeg))
         assertEquals(PublishResult.Published, save())
     }
 
@@ -102,11 +108,11 @@ class AlbumTest {
         save()
         val stopped = CancellationException("Closed")
         album.sizeFailure = stopped
-        assertSame(stopped, assertThrows(CancellationException::class.java) { album.has(jpeg) })
+        assertSame(stopped, assertThrows(CancellationException::class.java) { album.folderOf(jpeg) })
         album.sizeFailure = null
         album.failures[1L] = IOException("Busy")
         album.listFailure = stopped
-        assertSame(stopped, assertThrows(CancellationException::class.java) { album.has(jpeg) })
+        assertSame(stopped, assertThrows(CancellationException::class.java) { album.folderOf(jpeg) })
     }
 
     @Test fun addsNothingWhileAPhotoOfThatSizeCannotBeRead() {
@@ -146,12 +152,57 @@ class AlbumTest {
         assertEquals(2, album.photos.size)
     }
 
+    @Test fun aPhotoInTheOldAlbumIsNotAddedAgain() {
+        album.photos[1L] = jpeg
+        album.inOldFolder += 1L
+        repeat(2) { assertEquals(PublishResult.InOldAlbum, save()) }
+        assertEquals(OLD_GALLERY_FOLDER, album.folderOf(jpeg))
+        assertEquals(PublishResult.Published, save(other)) // As large, but not the same.
+        assertEquals(GALLERY_FOLDER, album.folderOf(other))
+        assertEquals(setOf(1L, 2L), album.photos.keys)
+    }
+
+    @Test fun aPhotoInBothAlbumsCountsAsInTheNewOne() {
+        album.photos.putAll(mapOf(1L to jpeg, 2L to jpeg))
+        album.inOldFolder += 1L
+        assertEquals(PublishResult.AlreadyThere, save())
+    }
+
+    @Test fun aPhotoDeletedFromTheOldAlbumComesBackInTheNewOne() {
+        album.photos.putAll(mapOf(1L to jpeg, 2L to other))
+        album.inOldFolder += setOf(1L, 2L)
+        album.vanishing += 1L
+        assertEquals(PublishResult.Published, save())
+        assertEquals(GALLERY_FOLDER, album.folderOf(jpeg))
+        assertEquals(PublishResult.AlreadyThere, save())
+
+        // The other one in the old album is left alone.
+        assertEquals(setOf(2L, 3L), album.photos.keys)
+        assertEquals(OLD_GALLERY_FOLDER, album.folderOf(other))
+    }
+
+    @Test fun addsNothingWhileTheOldAlbumDoesNotAnswer() {
+        for (failure in queryFailures) {
+            album.oldFolderFailure = failure
+            assertUnsure()
+        }
+        album.oldFolderFailure = null
+        assertEquals(PublishResult.Published, save())
+    }
+
+    @Test fun findsThePhotoInTheOldAlbumWhileTheNewOneDoesNotAnswer() {
+        album.photos[1L] = jpeg
+        album.inOldFolder += 1L
+        album.sizeFailure = IOException("Busy")
+        assertEquals(PublishResult.InOldAlbum, save())
+    }
+
     private fun save(photo: ByteArray = jpeg) = album.publish("photo.jpg", photo)
 
     private fun assertUnsure() {
         val before = album.photos.size
         assertThrows(GalleryUnsure::class.java) { save() }
-        assertThrows(GalleryUnsure::class.java) { album.has(jpeg) }
+        assertThrows(GalleryUnsure::class.java) { album.folderOf(jpeg) }
         assertEquals(before, album.photos.size)
     }
 }
