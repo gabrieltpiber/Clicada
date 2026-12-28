@@ -6,7 +6,7 @@ import org.junit.Test
 class LookTest {
     /**
      * The engine knows looks by their id, and saved recipes by their name. The order of the looks must
-     * decide neither. LookRenderTest compares the balance with the engine's own.
+     * decide neither. EngineContractTest compares the ids and the balance with the engine's own.
      */
     @Test fun keepsWhatTheEngineAndSavedRecipesKnowItBy() {
         val known = listOf(

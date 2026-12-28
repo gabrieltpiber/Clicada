@@ -19,7 +19,33 @@ use clicada_engine::neutral::Neutral;
 use jni_sys::{JNI_FALSE, JNIEnv, jboolean, jfloat, jint, jlong, jobject};
 
 use bitmap::Bitmap;
-use java::{Failure, Java};
+use java::{Failure, Java, pack};
+
+/// The most threads that `developRegion` takes.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_maxThreads(
+    _: *mut JNIEnv,
+    _: jobject,
+) -> jint {
+    film::MAX_THREADS as jint
+}
+
+/// The colour temperature that the film of `look`, an id of Look.kt, is balanced for on its own. That is 0
+/// for the neutral scan, which isn't film. Refuses an id that stands for no look.
+///
+/// # Safety
+///
+/// Only for the Java runtime to call, as `NeutralRenderer.balance`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_balance(
+    env: *mut JNIEnv,
+    _: jobject,
+    look: jint,
+) -> jint {
+    // SAFETY: the runtime passes the environment of the thread that is calling.
+    let java = unsafe { Java::new(env) };
+    java.answer(|| Ok(film::look(look)?.map_or(0, |look| look.kelvin() as jint)))
+}
 
 /// Refuses a DNG that can't be developed in `look`, an id of Look.kt, or is too small for film to
 /// have `grain`. The numbers from `stops` to `lift` are those of Adjustments.kt. The neutral scan
@@ -50,7 +76,7 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_measu
             None => Neutral::open(&*dng)?.size(),
             Some(recipe) => film::measure(&dng, &recipe, grain != JNI_FALSE)?,
         };
-        Ok((width as jlong) << 32 | height as jlong)
+        Ok(pack(width, height))
     })
 }
 
@@ -66,8 +92,8 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_measu
 ///
 /// Runs `check_active`, a Runnable, before placing each band of a neutral scan. Film runs it before
 /// each band and row that it reads, and among the crystals. After placing each band, tells
-/// `progress`, a RenderProgress, how many are done and how many there are. Both run on the calling
-/// thread. Whatever they throw ends the development and reaches the caller.
+/// `progress`, a LongConsumer, how many are done in the high half and how many there are in the low one.
+/// Both run on the calling thread. Whatever they throw ends the development and reaches the caller.
 ///
 /// # Safety
 ///
@@ -100,7 +126,7 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
         let dng = unsafe { borrow(dng) }?;
         // SAFETY: Kotlin declares a Runnable.
         let check_active = unsafe { java.runnable(check_active) }?;
-        // SAFETY: Kotlin declares a RenderProgress.
+        // SAFETY: Kotlin declares a LongConsumer.
         let progress = unsafe { java.progress(progress) }?;
         let threads = film::threads(threads)?;
         let region = region([left, top, width, height])?;

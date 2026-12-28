@@ -5,6 +5,8 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics as C
 import android.hardware.camera2.CameraManager
 import android.util.Size
+import com.camapp.probe.render.NeutralRenderer.MAX_PIXELS
+import com.camapp.probe.render.NeutralRenderer.MAX_SIDE
 import kotlin.math.abs
 
 internal data class CameraProfile(
@@ -37,8 +39,8 @@ internal fun CameraManager.probeRear(): CameraProfile {
             C.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB..C.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR
         val supportsRaw = C.REQUEST_AVAILABLE_CAPABILITIES_RAW in caps
         val raw = if (!bayer || !supportsRaw) null else rawSizes.filter {
-            it.width <= 8192 && it.height <= 8192 &&
-                it.width.toLong() * it.height <= 16_000_000
+            it.width <= MAX_SIDE && it.height <= MAX_SIDE &&
+                it.width.toLong() * it.height <= MAX_PIXELS
         }.minByOrNull { abs(it.width * it.height - 12_000_000) }
         val aspect = raw?.let { it.width.toDouble() / it.height } ?: 4.0 / 3
         val previews = map.getOutputSizes(SurfaceTexture::class.java).orEmpty()

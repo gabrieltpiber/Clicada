@@ -9,16 +9,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.security.MessageDigest
-
-/**
- * Hears how many bands of a render are in its bitmap.
- *
- * The engine looks up `com/camapp/probe/render/RenderProgress.onProgress(II)V` by name through JNI. If
- * minification is ever enabled, R8 needs a rule to keep both names.
- */
-internal fun interface RenderProgress {
-    fun onProgress(done: Int, total: Int)
-}
+import java.util.function.LongConsumer
 
 /**
  * Develops a Camera2 DNG into an upright sRGB scan of its default crop, plain or in the [Look] of a
@@ -31,8 +22,21 @@ internal object NeutralRenderer {
     /** Leaves cores for the camera and the screen. */
     const val DEFAULT_THREADS = 3
 
-    /** The most that the engine takes, which has the same number in engine/android/src/film.rs. */
+    // What the engine takes, so that nobody has to ask it first. EngineContractTest compares these with the
+    // engine's own.
+
+    /** The most threads for a [render]. */
     const val MAX_THREADS = 8
+
+    /** Of a whole file. */
+    const val MAX_BYTES = 96L shl 20
+
+    /** Of a mosaic, as its file has it. */
+    const val MAX_SIDE = 8192
+    const val MAX_PIXELS = 16_000_000
+
+    /** The least pixels on the long side of a photo with grain. */
+    const val MIN_GRAIN_SIDE = 1000
 
     private const val SEED_CHUNK_BYTES = 1 shl 20
 
@@ -54,7 +58,7 @@ internal object NeutralRenderer {
 
     /**
      * Renders [look], with every crystal of the film if it is to have [grain]. That takes far longer
-     * and needs a photo of at least 1000 pixels on the long side. The same file always gets the same
+     * and needs a photo of at least [MIN_GRAIN_SIDE] pixels on the long side. The same file always gets the same
      * crystals, whatever the [adjustments]. [Look.Neutral] isn't film, so it never has any and ignores
      * the adjustments.
      *
@@ -111,7 +115,7 @@ internal object NeutralRenderer {
             val hasCrystals = grain && look.film
             // Refuses a photo too small for crystals before the whole file is read for their seed.
             val size = dng.measure(look, adjustments, hasCrystals)
-            val scan = Region(0, 0, width = (size ushr 32).toInt(), height = size.toInt())
+            val scan = Region(0, 0, width = size.high, height = size.low)
             val part = region ?: scan
             // Nor does a region outside the photo need a seed, or a bitmap that could be of any size.
             part.requireFits(scan.width, scan.height)
@@ -121,7 +125,8 @@ internal object NeutralRenderer {
                 with(adjustments) {
                     developRegion(
                         dng.fd, bitmap, look.id, stops, kelvin, glow, lift, hasCrystals, seed,
-                        part.left, part.top, part.width, part.height, threads, checkActive, onProgress,
+                        part.left, part.top, part.width, part.height, threads, checkActive,
+                        progress = { onProgress(it.high, it.low) },
                     )
                 }
             } catch (failure: Throwable) {
@@ -159,8 +164,21 @@ internal object NeutralRenderer {
         return ByteBuffer.wrap(digest.digest()).long
     }
 
+    /** The halves of a long in which the engine passes two numbers at once. */
+    private val Long.high get() = (this ushr 32).toInt()
+    private val Long.low get() = toInt()
+
     // engine/android/src/lib.rs implements these. It relies on the file staying open and on nobody
     // else using the bitmap until they return. The numbers from stops to lift are those of [Adjustments].
+
+    /** The engine's own [MAX_THREADS]. */
+    external fun maxThreads(): Int
+
+    /**
+     * The engine's own [Look.kelvin] for a [Look.id], or 0 if that isn't film. Fails with an
+     * IllegalStateException if it knows no such look.
+     */
+    external fun balance(look: Int): Int
 
     /**
      * The size of the upright scan, with the width in the high half and the height in the low one.
@@ -178,7 +196,8 @@ internal object NeutralRenderer {
 
     /**
      * Fills [bitmap], which has the size of the region from [left] to [height]. [seed] places the
-     * crystals, and only matters with [grain]. Calls back on this thread only.
+     * crystals, and only matters with [grain]. Calls back on this thread only. [progress] gets how many
+     * bands are done in the high half, and how many there are in the low one.
      */
     private external fun developRegion(
         dng: Int,
@@ -196,6 +215,6 @@ internal object NeutralRenderer {
         height: Int,
         threads: Int,
         checkActive: Runnable,
-        progress: RenderProgress,
+        progress: LongConsumer,
     )
 }

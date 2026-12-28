@@ -2,11 +2,11 @@ package com.camapp.probe.render
 
 /** What a negative is developed into. */
 internal enum class Look(
-    /** What engine/android/src/film.rs calls the look, so neither side may change one alone. */
+    /** The place of the look in `Look::ALL` of engine/src/film/look.rs, counted from 1, or 0 for [Neutral]. */
     val id: Int,
     /**
      * The colour temperature of the light that the film is balanced for on its own, or null if it isn't
-     * film. engine/src/film/look.rs has the same numbers.
+     * film. EngineContractTest compares it with the engine's own.
      */
     val kelvin: Int?,
     label: String? = null,

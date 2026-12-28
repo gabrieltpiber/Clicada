@@ -4,13 +4,19 @@ use std::ffi::{CStr, CString};
 use std::panic::{self, AssertUnwindSafe};
 
 use clicada_engine::Error;
-use jni_sys::{JNI_FALSE, JNIEnv, jint, jmethodID, jobject};
+use jni_sys::{JNI_FALSE, JNIEnv, jlong, jmethodID, jobject};
 
 /// Calls a function of the table that every JNI environment points to.
 macro_rules! call {
     ($env:expr, $function:ident $(, $argument:expr)*) => {
         ((**$env).$function.expect(stringify!($function)))($env $(, $argument)*)
     };
+}
+
+/// Two numbers as the one `long` that Java gets, which NeutralRenderer.kt takes apart again. Neither can
+/// be more than an `int` holds, as a frame has at most 8192 pixels a side.
+pub fn pack(high: usize, low: usize) -> jlong {
+    (high as jlong) << 32 | (low as jlong & 0xffff_ffff)
 }
 
 pub enum Failure {
@@ -101,15 +107,14 @@ impl Java {
 
     /// # Safety
     ///
-    /// `object` must be null or a reference to a `RenderProgress` of NeutralRenderer.kt, valid for as
-    /// long as the result.
+    /// `object` must be null or a reference to a `java.util.function.LongConsumer`, valid for as long as
+    /// the result.
     pub unsafe fn progress(&self, object: jobject) -> Result<Progress<'_>, Failure> {
         if object.is_null() {
             return Err(Failure::Misused(c"There is nobody to report to."));
         }
-        let class = c"com/camapp/probe/render/RenderProgress";
-        let on_progress = self.method(class, c"onProgress", c"(II)V")?;
-        Ok(Progress { java: self, object, on_progress })
+        let accept = self.method(c"java/util/function/LongConsumer", c"accept", c"(J)V")?;
+        Ok(Progress { java: self, object, accept })
     }
 
     /// Finds a method of a class or interface. It can be called for as long as there is an object
@@ -148,22 +153,20 @@ impl Runnable<'_> {
     }
 }
 
-/// A `RenderProgress` of NeutralRenderer.kt.
+/// A `java.util.function.LongConsumer` that hears how far a render is.
 pub struct Progress<'a> {
     java: &'a Java,
     object: jobject,
-    on_progress: jmethodID,
+    accept: jmethodID,
 }
 
 impl Progress<'_> {
-    /// Tells Java that `done` bands of `total` are in the bitmap.
+    /// Tells Java that `done` bands of `total` are in the bitmap, with both [packed](pack) in one number.
     pub fn report(&self, done: usize, total: usize) -> Result<(), Failure> {
         let env = self.java.env;
-        // A frame has at most 8192 rows, and no more bands than that.
-        let (done, total) = (done as jint, total as jint);
         // SAFETY: `env` and `object` are valid, nothing is pending because every failure ends the
-        // work, and `on_progress` is a method of this object that takes two ints and returns nothing.
-        unsafe { call!(env, CallVoidMethod, self.object, self.on_progress, done, total) };
+        // work, and `accept` is a method of this object that takes a long and returns nothing.
+        unsafe { call!(env, CallVoidMethod, self.object, self.accept, pack(done, total)) };
         if self.java.has_thrown() { Err(Failure::Thrown) } else { Ok(()) }
     }
 }

@@ -6,6 +6,7 @@ import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.queue.Stage
 import com.camapp.probe.render.ChartDng
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -43,6 +44,35 @@ internal class DarkroomDeletionTest : QueuedDarkroom() {
         SystemClock.sleep(300) // Long enough to start, if it was going to.
         assertEquals(2, renders.get())
         assertFalse(original.exists())
+    }
+
+    @Test fun aDeletionWaitsForTheRenderOfTheOpenPhoto() {
+        val finished = AtomicBoolean()
+        // Deaf to a cancellation, like the engine between two checks.
+        model = darkroom(develop = { file, recipe, _ ->
+            gate.pass()
+            finished.set(file.isFile)
+            render(file, recipe) {}
+        })
+        val original = capture("CAM_1_1.dng")
+        val entry = awaitStage(1, Stage.Waiting)
+        try {
+            onMain { model.open(entry) }
+            gate.awaitArrival()
+            onMain {
+                model.deleteFrame(1)
+                assertNull(model.frame)
+            }
+            SystemClock.sleep(300)
+            assertTrue(original.exists())
+            assertEquals(Task.Delete, onMain { model.status })
+        } finally {
+            gate.open()
+        }
+        assertDeleted("001")
+        assertTrue(finished.get())
+        assertFalse(original.exists())
+        assertNull(onMain { model.frame })
     }
 
     @Test fun aDeletionWaitsForARunningExport() {

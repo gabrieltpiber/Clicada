@@ -30,6 +30,7 @@ import org.junit.rules.TemporaryFolder
 
 private const val TIMEOUT_MILLIS = 30_000L
 private const val WAITING_MILLIS = 300L
+private const val BUSY_MILLIS = 5_000L
 private const val MIB = 1L shl 20
 private const val WARM = "1 warm"
 private const val COOL = "1 cool"
@@ -554,6 +555,36 @@ class FrameQueueTest {
         }
         assertFalse(warm.jpeg.exists())
         assertTrue(app.frame(1).scan!!.jpeg.exists())
+        assertEquals(1, app.scans.listFiles()!!.size)
+    }
+
+    /** What it leaves behind is removed all the same. */
+    @Test fun aReaderThatIsDoneDoesNotWaitForABusyQueue() = test {
+        val app = Run()
+        val original = app.register("CAM_1_1.dng").original
+        app.develop()
+        val busy = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var releasedInTime = false
+        lateinit var change: Deferred<Unit>
+        val old = checkNotNull(app.queue.withScan(1) { scan ->
+            assertEquals(Kept.Scan, app.keep(1, GRAINY))
+            change = async {
+                app.queue.redevelop(original) {
+                    busy.complete(Unit)
+                    // Gives up in the end, or a reader that waits for this would never let the test fail.
+                    releasedInTime = runBlocking { withTimeoutOrNull(BUSY_MILLIS) { release.await() } } != null
+                    null
+                }
+            }
+            busy.await()
+            assertTrue(scan.jpeg.exists())
+            scan
+        })
+        assertFalse(old.jpeg.exists())
+        release.complete(Unit)
+        change.await()
+        assertTrue("The reader waited", releasedInTime)
         assertEquals(1, app.scans.listFiles()!!.size)
     }
 

@@ -7,7 +7,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.camapp.probe.Negatives.Negative
 
 internal sealed interface Scan {
-    data object Developing : Scan
+    /** On its way. Each render has one of its own, so what a dropped one still reports never shows. */
+    class Developing(progress: RenderProgressState? = null) : Scan {
+        /** How far the render is, or null before the first band. */
+        var progress by mutableStateOf(progress)
+    }
+
     class Ready(
         val recipe: Recipe,
         val preview: ImageBitmap,
@@ -18,7 +23,9 @@ internal sealed interface Scan {
         /** Whether Gallery has this very render, as far as the darkroom has found out. */
         var saved by mutableStateOf(false)
     }
-    class Failed(val reason: String) : Scan
+
+    /** The [reason] is for the user, and can be that the original is gone. */
+    class Failed(val reason: String, val originalMissing: Boolean = false) : Scan
 }
 
 /**
@@ -30,7 +37,7 @@ internal class Frame(val negative: Negative, val recipe: Recipe, val scan: Scan,
     val shown: Scan.Ready? get() = finished.takeIf { scan !is Scan.Failed }
 
     /** Whether all of it is being developed crystal by crystal, which takes far longer than anything else. */
-    val growingGrain: Boolean get() = scan == Scan.Developing && recipe.grain
+    val growingGrain: Boolean get() = scan is Scan.Developing && recipe.grain
 }
 
 /** What a screen's status line reports: the task it is running, or how its last one went. */
