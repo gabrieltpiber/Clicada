@@ -144,13 +144,23 @@ internal class DarkroomModel(
 
     private val requests = LastRequests(viewModelScope)
 
+    private val activeRenders = ActiveRenders()
+
+    /**
+     * Whether a render is running right now, for the queue, the open photo or the [inspector]. One that waits
+     * for its turn, isn't allowed to begin or finds its scan ready doesn't count.
+     */
+    val developing: StateFlow<Boolean> get() = activeRenders.any
+
     private val desk = QueueDesk(
         queue,
         intake,
         phone,
         viewModelScope,
         render = { file, recipe, threads, onProgress ->
-            withContext(renders) { render(file, recipe, { ensureActive() }, threads, onProgress) }
+            withContext(renders) {
+                activeRenders.track { render(file, recipe, { ensureActive() }, threads, onProgress) }
+            }
         },
         onTrouble = { tasks.reportTrouble(it) },
     )
@@ -158,10 +168,27 @@ internal class DarkroomModel(
     private val renderer = EditorRenderer(desk, renders)
 
     /** Looks closer at the open photo. Start with [inspect]. */
-    val inspector = GrainInspector(saved, viewModelScope, renderer, renderPart) { frame }
+    val inspector = GrainInspector(
+        saved,
+        viewModelScope,
+        renderer,
+        render = { file, recipe, region, checkActive, threads, onProgress ->
+            activeRenders.track { renderPart(file, recipe, region, checkActive, threads, onProgress) }
+        },
+    ) { frame }
 
     private val tools = EditorTools(
-        viewModelScope, desk, tasks, requests, inspector, renderer, renderOpen, isPublished, keepOpen = ::keepOpen,
+        viewModelScope,
+        desk,
+        tasks,
+        requests,
+        inspector,
+        renderer,
+        render = { file, recipe, checkActive, threads, onProgress ->
+            activeRenders.track { renderOpen(file, recipe, checkActive, threads, onProgress) }
+        },
+        isPublished,
+        keepOpen = ::keepOpen,
     )
 
     /** The roll, newest first, or null until it has been read. */
