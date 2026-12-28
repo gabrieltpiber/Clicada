@@ -12,13 +12,13 @@ pub const SLABS: [usize; 3] = [2, 4, 10];
 const COARSER: RangeInclusive<f64> = 1.0..=8.0;
 
 /// A film stock: one emulsion for each colour layer, in [`Layer`](crate::grain::Layer) order.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stock {
     pub layers: [Emulsion; 3],
 }
 
 /// The dye slabs of one colour layer, from the fastest crystals to the slowest.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Emulsion {
     /// Density of the clear film under the crystals. The scan adds it; the kernel does not.
     pub base: f64,
@@ -26,7 +26,7 @@ pub struct Emulsion {
 }
 
 /// Slabs that share one crystal size and speed.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CrystalClass {
     /// Density of a dye cloud. Overlapping clouds in one slab add nothing to it.
     pub density: f64,

@@ -5,8 +5,10 @@
 
 use std::array;
 use std::f64::consts::{LN_2, LN_10, LOG10_2};
+use std::sync::Arc;
 
 use super::average::transmittance;
+use crate::cache::Cache;
 use crate::error::{Result, zeroed};
 use crate::math::{exp, log2};
 use crate::stock::Stock;
@@ -106,12 +108,22 @@ impl Paper {
     }
 }
 
-/// The sRGB codes of the red, green and blue channel at each step of the negative's density. The
-/// scan of the papers is `lift` stops brighter.
-fn codes(papers: &[Paper; 3], lift: f32) -> Result<Vec<[u8; 3]>> {
+/// The sRGB codes of the red, green and blue channel at each step of the negative's density.
+type Codes = Vec<[u8; 3]>;
+
+/// The latest codes, 48 KiB each: the plain print that every render starts from, and those of the
+/// last few looks and lifts.
+static CODES: Cache<([Paper; 3], f32), Codes, 4> = Cache::new();
+
+/// The codes for a scan of the papers that is `lift` stops brighter.
+fn codes(papers: &[Paper; 3], lift: f32) -> Result<Arc<Codes>> {
+    CODES.get((*papers, lift), || work_out_codes(papers, lift))
+}
+
+fn work_out_codes(papers: &[Paper; 3], lift: f32) -> Result<Codes> {
     let steps = STEPS as f64 / HIGHEST;
     let gain = exp(LN_2 * f64::from(lift));
-    let mut codes: Vec<[u8; 3]> = zeroed(STEPS + 1)?;
+    let mut codes: Codes = zeroed(STEPS + 1)?;
     for (channel, paper) in papers.iter().enumerate() {
         if let Some(same) = papers[..channel].iter().position(|other| other == paper) {
             codes.iter_mut().for_each(|codes| codes[channel] = codes[same]);
@@ -147,7 +159,7 @@ pub struct Print {
     /// The step at which clear film would print.
     clear: [f32; 3],
     /// The sRGB codes at each step.
-    codes: Vec<[u8; 3]>,
+    codes: Arc<Codes>,
     /// To print the same negative in another way.
     stock: Stock,
     /// Whether this is the print that [`new`](Self::new) makes.

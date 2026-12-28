@@ -95,6 +95,9 @@ internal class OpenSession(
     /** The neutral scan of the photo, once there is one. With it, comparing again is instant. */
     private var neutral: Scan.Ready? = null
 
+    /** The films that this photo came out as before, for when the user goes back to one. */
+    private val recent = RecentScans()
+
     /**
      * The recipe that the queue has said it has for the photo, which never has grain. Null as long as an answer
      * is on its way, so that a request never counts on another one that can still fail.
@@ -118,7 +121,11 @@ internal class OpenSession(
         closed = true
         development?.cancel()
         savedCheck?.cancel()
+        recent.clear()
     }
+
+    /** Gives up what only saves a render later. What is on screen stays. */
+    fun trimMemory() = recent.clear()
 
     /** Stops rendering, or carries on. The user may have made room on the phone or changed the album in Gallery. */
     fun setPaused(paused: Boolean) {
@@ -265,16 +272,15 @@ internal class OpenSession(
         val developing = frame.scan as? Scan.Developing ?: return
         val recipe = frame.recipe
         val finished = frame.finished
+        val known = recent[recipe] // Now, as [recent] belongs to this thread.
         development = tools.scope.launch {
             val rendered = tools.renderer.render(
                 negative.file,
                 // From the render's thread to this one. What arrives late is of a scan that nobody looks at.
                 report = { done, total -> launch { developing.progress = RenderProgressState(done, total) } },
-                ready = { tools.desk.cachedScan(negative.file, recipe) },
+                ready = { known?.let { decodeScan(recipe, it) } ?: tools.desk.cachedScan(negative.file, recipe) },
                 make = { original, pace ->
-                    val jpeg = tools.render(original, recipe, pace::checkActive, pace.threads, pace::onProgress)
-                    pace.ensureActive()
-                    decodeScan(recipe, jpeg)
+                    tools.render(original, recipe, pace::checkActive, pace.threads, pace::onProgress)
                 },
             )
             when (rendered) {
@@ -287,6 +293,8 @@ internal class OpenSession(
 
     /** Shows [scan]. Unless it is only for comparison, the photo opens with its recipe from now on. */
     private fun finish(scan: Scan.Ready) {
+        // The last one makes way. If it is the neutral one, it stays in any case.
+        frame.finished?.takeIf { it !== scan && it.recipe.film }?.let { recent.keep(it.recipe, it.jpeg) }
         place(scan.recipe, scan, scan)
         if (!scan.recipe.film) neutral = scan
         if (!comparing) {

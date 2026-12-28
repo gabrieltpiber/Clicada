@@ -2,6 +2,7 @@ package com.camapp.probe.render
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.SystemClock
 import java.io.File
 import java.util.concurrent.CancellationException
 import kotlin.math.roundToInt
@@ -290,6 +291,20 @@ class LookRenderTest {
         assertFalse("There is no grain", grainy.sameAs(smooth))
         assertTrue("The grain changed", grainy.sameAs(render(sliver, Look.Tungsten, grain = true)))
         assertFalse("Both files have one grain", grainy.sameAs(render(copy, Look.Tungsten, grain = true)))
+    }
+
+    @Test fun aFileThatIsWrittenAgainGrowsOtherCrystals() {
+        val first = sliver()
+        val second = first.copyOf().also { it[it.size - 2]++ } // Another file of the same size and picture.
+        val file = write(first)
+        SystemClock.sleep(SETTLED_MILLIS) // From now on, its seed is kept.
+        val grainy = NeutralRenderer.render(file, Look.Tungsten, grain = true)
+        assertTrue("The grain changed", grainy.sameAs(NeutralRenderer.render(file, Look.Tungsten, grain = true)))
+
+        file.writeBytes(second)
+        val rewritten = NeutralRenderer.render(file, Look.Tungsten, grain = true)
+        assertFalse("The grain is of the old file", rewritten.sameAs(grainy))
+        assertTrue("The grain isn't of the new file", rewritten.sameAs(render(second, Look.Tungsten, grain = true)))
     }
 
     @Test fun developsTheSamePixelsOnAnyNumberOfThreads() {

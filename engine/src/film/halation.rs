@@ -9,8 +9,8 @@
 use std::ops::Range;
 
 use super::rows::{Ring, Run, mirror, mirrored};
-use super::workers::share;
 use crate::error::{Result, collect, zeroed};
+use crate::workers::share;
 
 /// Light that glows around every point it comes from.
 pub struct Halo {

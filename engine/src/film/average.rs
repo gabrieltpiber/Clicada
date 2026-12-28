@@ -3,9 +3,11 @@
 
 use std::f64::consts::{LN_10, PI};
 use std::iter;
+use std::sync::Arc;
 
 use super::latent::{Latent, stops};
 use super::{CLEAR, Develop};
+use crate::cache::Cache;
 use crate::dng::Area;
 use crate::error::{Result, collect};
 use crate::math::exp;
@@ -14,8 +16,13 @@ use crate::stock::{Emulsion, SLABS, Stock};
 /// The average of a stock's grain.
 pub struct Average {
     /// For each layer, a pixel's sum by its code.
-    sums: [Vec<u32>; 3],
+    sums: Arc<Sums>,
 }
+
+type Sums = [Vec<u32>; 3];
+
+/// The 768 KiB of the latest stock. There is only one, whatever the look.
+static SUMS: Cache<Stock, Sums, 1> = Cache::new();
 
 impl Average {
     pub fn new(stock: &Stock) -> Result<Self> {
@@ -24,7 +31,8 @@ impl Average {
             collect((0..=u16::MAX).map(|code| sum(code) as u32))
         };
         let [red, green, blue] = &stock.layers;
-        Ok(Self { sums: [layer(red)?, layer(green)?, layer(blue)?] })
+        let sums = SUMS.get(*stock, || Ok([layer(red)?, layer(green)?, layer(blue)?]))?;
+        Ok(Self { sums })
     }
 }
 
@@ -41,7 +49,9 @@ impl Develop for Average {
         _check_active: impl FnMut() -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
         assert_eq!(latent.area, area, "no margin was asked for");
-        for (sums, (codes, table)) in sums.into_iter().zip(latent.codes.iter().zip(&self.sums)) {
+        for (sums, (codes, table)) in
+            sums.into_iter().zip(latent.codes.iter().zip(self.sums.iter()))
+        {
             for (sum, &code) in sums.iter_mut().zip(*codes) {
                 *sum = table[usize::from(code)];
             }

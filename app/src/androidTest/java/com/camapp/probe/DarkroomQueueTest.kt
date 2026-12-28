@@ -2,6 +2,7 @@ package com.camapp.probe
 
 import android.net.Uri
 import android.os.PowerManager.THERMAL_STATUS_CRITICAL
+import android.os.PowerManager.THERMAL_STATUS_MODERATE
 import android.os.PowerManager.THERMAL_STATUS_NONE
 import android.os.PowerManager.THERMAL_STATUS_SEVERE
 import android.os.SystemClock
@@ -273,6 +274,11 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         val entry = developed()
         developGrain(entry)
         awaitKept(grainy)
+        onMain { // So that the editor no longer has the smooth scan from before.
+            model.closeFrame()
+            model.open(entry)
+        }
+        awaitScan(grainy)
         val sql = database.openHelper.writableDatabase
         sql.execSQL("CREATE TRIGGER broken BEFORE UPDATE ON frames BEGIN SELECT RAISE(ABORT, 'Broken'); END")
         stuck = entry.original
@@ -524,6 +530,22 @@ internal class DarkroomQueueTest : QueuedDarkroom() {
         onMain { model.retryQueue() }
         awaitStage(1, Stage.Ready)
         assertNull(onMain { model.queueProblem.value })
+    }
+
+    @Test fun theQueueLeavesCoresForTheCameraAndForAWarmPhone() {
+        show()
+        fun develop(number: Long) {
+            capture("CAM_${number}_1.dng")
+            awaitStage(number, Stage.Ready)
+        }
+        develop(1)
+        onMain { model.setCameraOpen(true) }
+        develop(2)
+        onMain { model.setCameraOpen(false) }
+        develop(3)
+        onMain { phone.thermalStatus = THERMAL_STATUS_MODERATE } // The gate looks before each frame.
+        develop(4)
+        assertEquals(listOf(5, 3, 5, 3), paces.map { it.threads })
     }
 
     @Test fun aClosedDarkroomNoLongerWatchesThePhone() {

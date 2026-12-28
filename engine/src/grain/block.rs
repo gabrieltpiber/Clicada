@@ -1,5 +1,7 @@
 //! The hot loop: develops one small square of a layer.
 
+use std::ops::Range;
+
 use super::film::{PHASES, PIXEL_PHASES, Region, SAMPLES};
 use super::philox::{self, LANES};
 use super::tables::{BANDS, SLAB_WEIGHTS, Stamps, band_floor, band_threshold};
@@ -94,15 +96,24 @@ impl<'a> Block<'a> {
 
     /// Develops the pixels of `core`, which is at most [`Self::SIDE`] pixels wide and high.
     pub fn develop(&mut self, layer: Layer, latent: &Latent, core: Region) {
-        self.covering.fill([[0; WORDS]; 8]);
         let grain = self.grain;
+        // The rows of samples in the core. Nothing reads the dye that lands above or below them.
+        let rows = (core.height * SAMPLES) as usize;
+        let stride = (self.side / WORD_PIXELS) as usize;
+        let above = (self.margin * SAMPLES) as usize * stride;
+        let dyed = above..above + rows * stride;
+        self.covering[..rows].fill([[0; WORDS]; 8]);
+        // The most that the slabs so far can add up to over a sample.
+        let mut most = 0;
         let mut slabs = 0..;
         for (class, weight) in grain.layers[layer as usize].classes.iter().zip(SLAB_WEIGHTS) {
             self.expose(class, latent, core);
             self.find_cells(class, core);
             for slab in slabs.by_ref().take(class.slabs) {
+                self.dye[dyed.clone()].fill(0);
                 self.develop_slab(class, (layer as u32) << 8 | slab << 4);
-                self.stack_slab(weight);
+                most += weight;
+                self.stack_slab(dyed.clone(), weight, most);
             }
         }
         self.scan(layer, core);
@@ -179,10 +190,9 @@ impl<'a> Block<'a> {
             .unwrap_or(0)
     }
 
-    /// Draws every developed crystal of one slab into `dye`.
+    /// Draws every developed crystal of one slab into `dye`, over what is there.
     fn develop_slab(&mut self, class: &ClassTables, identity: u32) {
         let Self { grain, side, limits, cells, corner, dye, .. } = self;
-        dye.fill(0);
         let mut film = Film { stamps: &class.stamps, limits, side: *side, dye };
         let brightest = cells.iter().map(|cell| cell.highest).max().unwrap_or(0);
         let mut run = Run::new(*corner);
@@ -221,17 +231,19 @@ impl<'a> Block<'a> {
         }
     }
 
-    /// Adds the slab in `dye` to the samples it covers.
-    fn stack_slab(&mut self, weight: usize) {
+    /// Adds the slab whose dye is `dyed` to the samples it covers, none of which can then hold over
+    /// `most`.
+    fn stack_slab(&mut self, dyed: Range<usize>, weight: usize, most: usize) {
         let stride = (self.side / WORD_PIXELS) as usize;
-        let above = (self.margin * SAMPLES) as usize * stride;
         let left = (self.margin / WORD_PIXELS) as usize;
-        for (covering, dye) in self.covering.iter_mut().zip(self.dye[above..].chunks(stride)) {
+        // Fast and medium slabs never fill the low four bits, so slow ones start with no carry from
+        // them. The bits from here on are still 0 and stay so.
+        let used = most.ilog2() as usize + 1;
+        for (covering, dye) in self.covering.iter_mut().zip(self.dye[dyed].chunks(stride)) {
             for bit in (0..8).filter(|bit| weight >> bit & 1 == 1) {
                 let mut carry = [0; WORDS];
                 carry.copy_from_slice(&dye[left..left + WORDS]);
-                // Fast and medium slabs share the low four bits, slow slabs have the high four.
-                for sums in &mut covering[bit..bit / 4 * 4 + 4] {
+                for sums in &mut covering[bit..used] {
                     for (sum, carry) in sums.iter_mut().zip(&mut carry) {
                         (*sum, *carry) = (*sum ^ *carry, *sum & *carry);
                     }
