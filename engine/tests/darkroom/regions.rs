@@ -1,12 +1,12 @@
 //! Develops regions of an upright scan on their own. Each must have the very pixels that the whole
 //! scan has there, or a microscope would show another photo.
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Average, Cut, Develop, Film, Look, Print};
-use camapp_engine::grain::Developer;
-use camapp_engine::neutral::{Neutral, Pixel};
-use camapp_engine::stock::N500T;
-use camapp_engine::{Error, Result};
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Average, Cut, Develop, Film, Look, Print};
+use clicada_engine::grain::Developer;
+use clicada_engine::neutral::{Neutral, Pixel};
+use clicada_engine::stock::N500T;
+use clicada_engine::{Error, Result};
 
 use crate::file::*;
 use crate::film::*;
