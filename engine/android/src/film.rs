@@ -2,11 +2,11 @@
 
 use std::fs::File;
 
-use camapp_engine::Error;
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Average, Cut, Develop, Film, Look, Print};
-use camapp_engine::grain::Developer;
-use camapp_engine::stock::N500T;
+use clicada_engine::Error;
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Average, Cut, Develop, Film, Look, Print};
+use clicada_engine::grain::Developer;
+use clicada_engine::stock::N500T;
 use jni_sys::{jfloat, jint};
 
 use crate::bitmap::Bitmap;
@@ -35,7 +35,7 @@ pub struct Recipe {
     look: Look,
     stops: f32,
     /// The balance of the film, 0 for that of the look, or
-    /// [`AS_SHOT`](camapp_engine::film::AS_SHOT) for that of the camera.
+    /// [`AS_SHOT`](clicada_engine::film::AS_SHOT) for that of the camera.
     kelvin: u32,
     glow: f32,
     lift: f32,

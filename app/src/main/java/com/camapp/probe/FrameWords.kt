@@ -62,7 +62,7 @@ internal fun queueNotice(
     paused -> "Development is paused."
     phone.heat >= Heat.DevelopmentHeld -> "Development paused while your phone cools."
     phone.lowMemory -> "Development waits until more memory is free."
-    else -> "Keep CamApp open to develop. Leaving pauses the queue."
+    else -> "Keep clicada open to develop. Leaving pauses the queue."
 }
 
 /** Whether something went wrong with this frame that the user may want to look into. */

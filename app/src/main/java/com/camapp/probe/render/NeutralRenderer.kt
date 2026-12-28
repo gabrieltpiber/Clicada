@@ -35,7 +35,7 @@ internal object NeutralRenderer {
     private val seeds = CrystalSeeds()
 
     init {
-        System.loadLibrary("camapp_engine_android")
+        System.loadLibrary("clicada_engine_android")
     }
 
     /**

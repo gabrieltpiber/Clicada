@@ -12,11 +12,11 @@ use std::result;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Develop, Latent};
-use camapp_engine::grain::gpu::{Input, Packed};
-use camapp_engine::grain::{Grain, Region};
-use camapp_engine::{Error, Result};
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Develop, Latent};
+use clicada_engine::grain::gpu::{Input, Packed};
+use clicada_engine::grain::{Grain, Region};
+use clicada_engine::{Error, Result};
 
 use crate::log::log;
 use bench::{Bench, PLACES, STUCK, Shape};
