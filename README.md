@@ -28,6 +28,10 @@ Each film look is a development recipe. The films all start from the same simula
 | **Instant** | Soft, warm paper and lifted blacks |
 | **Super 16** | Earthy greens and reds. **Film grain** is almost three times as coarse, as on a frame only 12.52 mm wide |
 | **Ortho** | Black and white that prints reds darker and blues lighter than Silver |
+| **Overcast** | Quiet blues and greens, rich shadows and natural skin |
+| **Afternoon** | Amber highlights over deep blacks |
+| **Matinee** | Soft cinema greens, open shadows and gentle highlights |
+| **Two-Strip** | Two colour records instead of three: warm faces against jade leaves and turquoise skies |
 
 The recipes are our own designs. The names describe a mood, and none reproduces an exact process or a film you can buy.
 
