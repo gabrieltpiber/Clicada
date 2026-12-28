@@ -5,8 +5,8 @@
 //! widest. Light then passes each sample through the whole depth of dye over it, and a pixel sums its
 //! samples.
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::CLEAR;
+use clicada_engine::dng::Area;
+use clicada_engine::film::CLEAR;
 
 use crate::blur::Blur;
 use crate::response::{Counts, Crowd, LEVELS, POPULATIONS, Response, Speed, level};

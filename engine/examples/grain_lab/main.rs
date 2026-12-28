@@ -19,10 +19,10 @@ use std::result;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Average, CLEAR, Cut, Develop, Film, Latent, Look, Print};
-use camapp_engine::grain::{Developer, Grain, Layer, Region};
-use camapp_engine::stock::N500T;
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Average, CLEAR, Cut, Develop, Film, Latent, Look, Print};
+use clicada_engine::grain::{Developer, Grain, Layer, Region};
+use clicada_engine::stock::N500T;
 use clouds::Clouds;
 use disks::Disks;
 use picture::{Picture, holds};
@@ -311,7 +311,7 @@ impl Task for DevelopPhoto<'_, '_> {
             &cut,
             &mut timed,
             &print,
-            || Ok::<_, camapp_engine::Error>(()),
+            || Ok::<_, clicada_engine::Error>(()),
             |band| {
                 picture.place(&band);
                 Ok(())
@@ -471,7 +471,7 @@ impl Task for DevelopFlat {
         let latent = Latent { area: held, codes: [&codes; 3] };
         let mut sums = [(); 3].map(|()| vec![0; patch.width * patch.height]);
         let layers = sums.each_mut().map(Vec::as_mut_slice);
-        developer.develop(&latent, patch, layers, || Ok::<_, camapp_engine::Error>(()))?;
+        developer.develop(&latent, patch, layers, || Ok::<_, clicada_engine::Error>(()))?;
         Ok(sums)
     }
 }
@@ -680,7 +680,7 @@ mod tests {
             let latent = Latent { area: held, codes: [&codes; 3] };
             let mut sums = [(); 3].map(|()| vec![0; area.width * area.height]);
             let layers = sums.each_mut().map(Vec::as_mut_slice);
-            developer.develop(&latent, area, layers, || Ok::<_, camapp_engine::Error>(()))?;
+            developer.develop(&latent, area, layers, || Ok::<_, clicada_engine::Error>(()))?;
             Ok(sums)
         }
     }

@@ -13,9 +13,9 @@
 
 use std::time::{Duration, Instant};
 
-use camapp_engine::Error;
-use camapp_engine::grain::{Developer, Grain, Latent, Layer, Region};
-use camapp_engine::stock::{Emulsion, N500T, SLABS};
+use clicada_engine::Error;
+use clicada_engine::grain::{Developer, Grain, Latent, Layer, Region};
+use clicada_engine::stock::{Emulsion, N500T, SLABS};
 #[cfg(not(target_os = "android"))]
 use cpu_time::ProcessTime;
 #[cfg(target_os = "android")]

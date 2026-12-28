@@ -2,7 +2,7 @@
 
 use std::{ptr, slice};
 
-use camapp_engine::{Error, Result};
+use clicada_engine::{Error, Result};
 
 use super::device::{Gpu, check, made};
 use super::vulkan::{self as vk, Handle, Next, Tag};
