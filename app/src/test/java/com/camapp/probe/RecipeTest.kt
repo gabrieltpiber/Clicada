@@ -93,6 +93,8 @@ class RecipeTest {
     @Test fun readsWhatEarlierVersionsWrote() {
         val written = "look=Silver\ngrain=true\nstops=-0.5\nkelvin=3200\nglow=2.0\nlift=1.0"
         assertEquals(Recipe(Look.Silver, grain = true, Adjustments(-.5f, 3200, 2f, 1f)), Recipe.parse(written))
+        assertEquals(GrainTexture.Crystals, Recipe.parse(written)?.texture)
+        assertEquals(written, Recipe.parse(written)?.format())
         assertEquals(Recipe(Look.Midnight), Recipe.parse("look=Midnight"))
     }
 
@@ -159,6 +161,17 @@ class RecipeTest {
         assertNull(Recipe.parse("look=Silver\ngrain=true\ntexture=Sand"))
         val negative = Negative(File("CAM_1_1.dng"), modified = 1, size = 1)
         assertEquals("CAM_1_1_Silver_Soft Grain.jpg", jpegName(negative, clouds))
+    }
+
+    @Test fun getsSoftCloudsUnlessItHasGrain() {
+        val kit = CameraKit(FilmBody.Super16)
+        val clouds = Recipe(Look.Silver, grain = true, tuned, kit, GrainTexture.Clouds)
+        assertEquals(clouds, Recipe(Look.Silver, adjustments = tuned, kit = kit).grainy)
+        assertEquals(clouds, clouds.grainy)
+        val crystals = clouds.copy(texture = GrainTexture.Crystals)
+        assertEquals(crystals, crystals.grainy)
+        assertEquals(clouds, crystals.smooth.grainy)
+        assertEquals(Recipe(Look.Neutral), Recipe(Look.Neutral).grainy)
     }
 
     @Test fun losesItsTextureWithItsGrain() {

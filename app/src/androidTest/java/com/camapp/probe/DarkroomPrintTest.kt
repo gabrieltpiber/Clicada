@@ -48,7 +48,7 @@ internal class DarkroomPrintTest : QueuedDarkroom() {
     @Test fun grainKeepsTheKitUntilThePrintIsReset() {
         open(taken)
         onMain { model.setGrain(true) }
-        val grainy = awaitScan(taken.copy(grain = true))
+        val grainy = awaitScan(taken.grainy)
         await { frame(1)?.takeIf { it.scan?.recipe == grainy.recipe.format() } }
         assertEquals(taken.format(), onMain { frame(1)?.recipe })
 

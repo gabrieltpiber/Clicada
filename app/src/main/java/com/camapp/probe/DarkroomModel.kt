@@ -481,8 +481,8 @@ internal class DarkroomModel(
      */
     fun choose(look: Look) = revise { it.revised(look = look) }
 
-    /** Turns grain on or off in the open frame. Does nothing to a neutral render. */
-    fun setGrain(on: Boolean) = revise { it.revised(grain = on) }
+    /** Turns grain on or off in the open frame, see [Recipe.grainy]. Does nothing to a neutral render. */
+    fun setGrain(on: Boolean) = revise { if (on) it.grainy else it.smooth }
 
     /** Has the grain of the open frame made in another way. Does nothing if it has none. */
     fun setGrainTexture(texture: GrainTexture) = revise { it.revised(texture = texture) }

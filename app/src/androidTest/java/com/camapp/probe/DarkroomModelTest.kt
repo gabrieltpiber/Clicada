@@ -144,24 +144,42 @@ internal class DarkroomModelTest : QueuedDarkroom() {
         }
 
         val restored = realDarkroom()
-        assertEquals(Recipe(Look.Silver, grain = true, tuned), await { restored.frame?.recipe })
+        assertEquals(Recipe(Look.Silver, adjustments = tuned).grainy, await { restored.frame?.recipe })
     }
 
     @Test fun processDeathKeepsTheTextureOfTheGrain() {
         openNegative()
-        val soft = Recipe(Look.Silver, grain = true, texture = GrainTexture.Clouds)
-        onMain {
-            val before = model.frame?.recipe
-            model.setGrainTexture(GrainTexture.Clouds) // Does nothing without grain.
-            assertEquals(before, model.frame?.recipe)
-            model.setGrain(true)
-            model.setGrainTexture(GrainTexture.Clouds)
-            model.choose(Look.Silver)
-            assertEquals(soft, model.frame?.recipe)
+        for (texture in GrainTexture.entries) {
+            val recipe = Recipe(Look.Silver, grain = true, texture = texture)
+            onMain {
+                model.setGrain(true)
+                model.setGrainTexture(texture)
+                model.choose(Look.Silver)
+                assertEquals(recipe, model.frame?.recipe)
+            }
+            val restored = realDarkroom()
+            assertEquals(recipe, await { restored.frame?.recipe })
         }
+    }
 
-        val restored = realDarkroom()
-        assertEquals(soft, await { restored.frame?.recipe })
+    @Test fun grainStartsWithSoftCloudsWheneverItIsTurnedOn() {
+        openNegative()
+        val clouds = Recipe(grain = true, texture = GrainTexture.Clouds)
+        val crystals = Recipe(grain = true, texture = GrainTexture.Crystals)
+        onMain {
+            model.setGrainTexture(GrainTexture.Clouds) // Does nothing without grain.
+            assertEquals(Recipe(), model.frame?.recipe)
+            model.setGrain(true)
+            assertEquals(clouds, model.frame?.recipe)
+            model.setGrainTexture(GrainTexture.Crystals)
+            assertEquals(crystals, model.frame?.recipe)
+            model.setGrain(true) // Already on, so it stays as it is.
+            assertEquals(crystals, model.frame?.recipe)
+            model.setGrain(false)
+            assertEquals(Recipe(), model.frame?.recipe)
+            model.setGrain(true)
+            assertEquals(clouds, model.frame?.recipe)
+        }
     }
 
     @Test fun aPhotoReopensAsItLastCameOut() {
@@ -289,9 +307,9 @@ internal class DarkroomModelTest : QueuedDarkroom() {
             model.setGrain(true)
             model.adjust(tuned)
             model.choose(Look.Midnight)
-            assertEquals(Recipe(Look.Midnight, grain = true, tuned), model.frame?.recipe)
+            assertEquals(Recipe(Look.Midnight, adjustments = tuned).grainy, model.frame?.recipe)
             model.resetAdjustments()
-            assertEquals(Recipe(Look.Midnight, grain = true), model.frame?.recipe)
+            assertEquals(Recipe(Look.Midnight).grainy, model.frame?.recipe)
 
             model.adjust(tuned)
             model.choose(Look.Neutral)
@@ -435,7 +453,7 @@ internal class DarkroomModelTest : QueuedDarkroom() {
         val unfinished = Recipe(Look.Midnight)
         val changes = mapOf<Recipe, () -> Unit>(
             Recipe(Look.Silver) to { model.choose(Look.Silver) },
-            unfinished.copy(grain = true) to { model.setGrain(true) },
+            unfinished.grainy to { model.setGrain(true) },
             unfinished.copy(adjustments = tuned) to { model.adjust(tuned) },
         )
         for ((changed, change) in changes) onMain {
@@ -712,7 +730,7 @@ internal class DarkroomModelTest : QueuedDarkroom() {
         await { (queuedRecipe() == silver.format()).takeIf { it } }
         requeue(Recipe(Look.Midnight))
         onMain { model.setGrain(true) }
-        awaitScan(silver.copy(grain = true))
+        awaitScan(silver.grainy)
         SystemClock.sleep(300) // Long enough to write it, if it was going to be.
         assertEquals(Recipe(Look.Midnight).format(), queuedRecipe())
     }

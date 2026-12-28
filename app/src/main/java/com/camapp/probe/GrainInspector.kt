@@ -147,7 +147,8 @@ internal class GrainInspector(
         }
         val mode = target.mode
         val loupe = Loupe(target, shown.width, shown.height)
-        val film = with(frame.recipe) { revised(grain = grain || mode == InspectionMode.Grain) }
+        // The grain of the photo, or if that is smooth, the grain that it would get.
+        val film = with(frame.recipe) { if (mode == InspectionMode.Grain) grainy else this }
         val neutral = comparing && film.film
         val recipe = if (neutral) film.neutral else film
         fun show(outcome: Inspection.Outcome) {
@@ -189,7 +190,7 @@ internal class GrainInspector(
     }
 }
 
-/** Null if [recipe] can have crystals on the scan of [loupe]. */
+/** Null if [recipe] can have grain on the scan of [loupe]. */
 private fun whyWithoutGrain(recipe: Recipe, loupe: Loupe): String? = when {
     !recipe.film -> "${recipe.label} isn't film. Choose a film to see its grain."
     maxOf(loupe.scanWidth, loupe.scanHeight) < MIN_GRAIN_SIDE ->
