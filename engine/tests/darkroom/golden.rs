@@ -10,8 +10,8 @@
 use std::fmt::Write;
 use std::{env, fs};
 
-use camapp_engine::Error;
-use camapp_engine::neutral::Neutral;
+use clicada_engine::Error;
+use clicada_engine::neutral::Neutral;
 
 use crate::cases;
 use crate::develop;
