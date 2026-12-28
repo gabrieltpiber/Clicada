@@ -25,7 +25,7 @@ internal sealed interface CameraStatus {
 }
 
 // A single ordered queue for all camera generations. Never block it with DNG encoding.
-internal val cameraQueue = Handler(HandlerThread("CamApp-Camera").apply { start() }.looper)
+internal val cameraQueue = Handler(HandlerThread("Clicada-Camera").apply { start() }.looper)
 private val writer = Executors.newSingleThreadExecutor()
 
 /** Every method and hardware callback runs on cameraQueue. */

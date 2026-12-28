@@ -438,7 +438,7 @@ internal class FrameQueue(
                 idle.copy(stage = Stage.Waiting, interruptions = row.interruptions + 1)
             else -> idle.copy(
                 stage = Stage.Failed,
-                failure = "CamApp stopped unexpectedly each time it developed this photo.",
+                failure = "Clicada stopped unexpectedly each time it developed this photo.",
             )
         }
     }

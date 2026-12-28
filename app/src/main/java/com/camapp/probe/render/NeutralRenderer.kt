@@ -21,7 +21,7 @@ internal object NeutralRenderer {
     private const val SEED_CHUNK_BYTES = 1 shl 20
 
     init {
-        System.loadLibrary("camapp_engine_android")
+        System.loadLibrary("clicada_engine_android")
     }
 
     /**

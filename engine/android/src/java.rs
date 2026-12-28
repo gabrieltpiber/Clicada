@@ -3,7 +3,7 @@
 use std::ffi::{CStr, CString};
 use std::panic::{self, AssertUnwindSafe};
 
-use camapp_engine::Error;
+use clicada_engine::Error;
 use jni_sys::{JNI_FALSE, JNIEnv, jmethodID, jobject};
 
 /// Calls a function of the table that every JNI environment points to.

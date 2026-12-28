@@ -3,17 +3,17 @@
 version = 4
 
 [[package]]
-name = "camapp-engine"
+name = "clicada-engine"
 version = "0.1.0"
 dependencies = [
  "cpu-time",
 ]
 
 [[package]]
-name = "camapp-engine-android"
+name = "clicada-engine-android"
 version = "0.1.0"
 dependencies = [
- "camapp-engine",
+ "clicada-engine",
  "jni-sys",
 ]
 
