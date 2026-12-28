@@ -456,7 +456,7 @@ internal class GrainInspectorTest : QueuedDarkroom() {
             gate.awaitArrival()
             onMain {
                 assertNotNull(saved.get<String>("loupe"))
-                model.deleteFrame(1)
+                model.deleteFrame(frame(1)!!)
                 assertNull(inspector.view)
                 assertNull(saved.get<String>("loupe"))
             }

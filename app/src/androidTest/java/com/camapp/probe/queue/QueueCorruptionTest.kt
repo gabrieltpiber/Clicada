@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -71,7 +72,7 @@ class QueueCorruptionTest {
         val second = register("CAM_2_1.dng")
         queue.developNext { photo() }
         corrupt()
-        queue.develop(2, COOL)
+        queue.develop(negative(2), COOL)
         assertTrue(aside.isFile)
         assertEquals(COOL, queue.find(second.original)?.recipe)
         assertEquals(listOf(Stage.Waiting, Stage.Ready), queue.frames.first().map { it.stage })
@@ -79,7 +80,7 @@ class QueueCorruptionTest {
         corrupt()
         assertEquals(DevelopmentOutcome.Developed, queue.developNext { photo() })
         corrupt()
-        queue.delete(1)
+        queue.delete(negative(1))
         corrupt()
         assertEquals(3L, register("CAM_3_1.dng", COOL).number)
         restart()
@@ -107,7 +108,7 @@ class QueueCorruptionTest {
         }
         watching.await()
         corrupt()
-        queue.develop(1, COOL)
+        queue.develop(negative(1), COOL)
         assertEquals(1L, seen.await().single().number)
     }
 
@@ -147,7 +148,7 @@ class QueueCorruptionTest {
     @Test fun aChangeThatFailsOnACorruptDatabaseLeavesTheBackupAlone() = test {
         val original = register("CAM_1_1.dng").original
         register("CAM_2_1.dng")
-        queue.develop(1, COOL)
+        queue.develop(negative(1), COOL)
         val before = queue.frames.first()
         val kept = backup.readBytes()
         loseTheRows()
@@ -188,7 +189,7 @@ class QueueCorruptionTest {
     @Test fun aDamagedOrOutdatedBackupChangesNothing() = test {
         register("CAM_1_1.dng")
         val outdated = backup.readBytes()
-        queue.develop(1, COOL)
+        queue.develop(negative(1), COOL)
         register("CAM_2_1.dng")
         val before = queue.frames.first()
         for (bytes in listOf(outdated, backup.readBytes().apply { this[size / 2]++ })) {
@@ -214,12 +215,145 @@ class QueueCorruptionTest {
         val original = register("CAM_1_1.dng").original
         assertTrue(original.delete())
         val obstacle = File(original, "in the way").apply { assertTrue(mkdirs()) }
-        assertTrue(runCatching { queue.delete(1) }.exceptionOrNull() is IOException)
+        assertTrue(runCatching { queue.delete(negative(1)) }.exceptionOrNull() is IOException)
         corruptAfterClosing()
         assertTrue(obstacle.delete())
         restart()
         assertEquals(emptyList<QueueFrame>(), queue.frames.first())
         assertFalse(original.exists())
+    }
+
+    /**
+     * Each call only finds out about the damage in the middle of it. Its second try is on a queue in which the
+     * number of its photo belongs to another one.
+     */
+    @Test fun aCallStaysWithItsPhotoWhenTheNumbersChange() = test {
+        suspend fun assertLeavesTheOtherAlone(call: suspend (File) -> Unit): QueueFrame? {
+            openAnEmptyQueue()
+            val (second, third) = registerTwoAfterADeletedOne()
+            loseTheNumbers()
+            call(second)
+            assertTrue(aside.isFile)
+            val other = checkNotNull(queue.find(third))
+            assertEquals(2L to third, other.number to other.original)
+            assertEquals(Triple(WARM, Stage.Waiting, null), other.run { Triple(recipe, stage, scan) })
+            assertEquals("The negative ${third.name}", third.readText())
+            assertEquals(second.isFile, queue.find(second) != null)
+            return queue.find(second)
+        }
+        assertNull(assertLeavesTheOtherAlone { queue.delete(it) })
+        // The same once the strip has shown the new numbers, and again when there is nothing left to delete.
+        assertNull(assertLeavesTheOtherAlone { second ->
+            assertEquals(listOf(2L, 1L), queue.frames.first().map { it.number })
+            repeat(2) { queue.delete(second) }
+        })
+        assertEquals(COOL, assertLeavesTheOtherAlone { queue.develop(it, COOL) }?.recipe)
+        assertEquals(1L, assertLeavesTheOtherAlone { second ->
+            assertEquals(second, queue.withOriginal(second) { it })
+        }?.number)
+        assertEquals(1L, assertLeavesTheOtherAlone { second ->
+            assertEquals(second, queue.withFrame(second) { it.original })
+        }?.number)
+    }
+
+    @Test fun aScanGoesToItsPhotoEvenIfTheNumbersChangeWhileItIsStored() = test {
+        val (second, third) = registerTwoAfterADeletedOne()
+        restart(scanFiles(originals) { loseTheNumbers() })
+        assertEquals(Kept.Scan, queue.keepScan(second, COOL, photo(), madeWith = GRAINY))
+        assertTrue(aside.isFile)
+        val strip = queue.frames.first()
+        assertEquals(listOf(2L to third, 1L to second), strip.map { it.number to it.original })
+        assertEquals(listOf(WARM to null, COOL to GRAINY), strip.map { it.recipe to it.scan?.recipe })
+    }
+
+    @Test fun aReaderHoldsUpOnlyTheDeletionOfItsOwnPhotoWhenTheNumbersChange() = test {
+        val (second, third) = registerTwoAfterADeletedOne()
+        queue.withOriginal(second) { file ->
+            loseTheNumbers()
+            queue.delete(third) // It has the number by now that the reader knows its own by.
+            assertFalse(third.exists())
+            assertNull(withTimeoutOrNull(300) { queue.delete(second) })
+            assertEquals("The negative ${second.name}", file.readText())
+        }
+        queue.delete(second)
+        assertFalse(second.exists())
+    }
+
+    @Test fun aReplacedScanOutlivesItsDatabaseUntilItsLastReaderIsDone() = test {
+        val original = register("CAM_1_1.dng").original
+        val jpeg = photo(width = 300)
+        queue.keepScan(original, WARM, jpeg)
+        queue.withScan(original) { old ->
+            queue.withScan(original) {
+                assertEquals(Kept.Scan, queue.keepScan(original, WARM, photo(), madeWith = GRAINY))
+                corrupt()
+                assertEquals(GRAINY, queue.find(original)?.scan?.recipe)
+                assertTrue(aside.isFile)
+            }
+            assertArrayEquals(jpeg, old.jpeg.readBytes())
+            assertTrue(old.thumbnail.isFile)
+            assertEquals(2, scanCount())
+        }
+        assertEquals(1, scanCount())
+        val scan = queue.find(original)!!.scan!!
+        assertEquals(GRAINY, scan.recipe)
+        assertTrue(scan.jpeg.isFile)
+    }
+
+    /** Nobody has replaced the scan then, but no frame knows of it any more. */
+    @Test fun aScanWithoutAFrameGoesAwayWithItsReader() = test {
+        val original = register("CAM_1_1.dng").original
+        val jpeg = photo(width = 300)
+        queue.keepScan(original, WARM, jpeg)
+        queue.withScan(original) { old ->
+            loseTheNumbers()
+            assertNull(queue.find(original)!!.scan)
+            assertArrayEquals(jpeg, old.jpeg.readBytes())
+            // Another recovery doesn't take it away either.
+            loseTheNumbers()
+            assertNull(queue.find(original)!!.scan)
+            assertArrayEquals(jpeg, old.jpeg.readBytes())
+        }
+        assertEquals(0, scanCount())
+    }
+
+    /** An outdated backup brings a replaced scan back, whether its reader is done before the recovery ends or after. */
+    @Test fun aReaderTakesNoScanAlongThatIsInUseAgain() = test {
+        for (leavesEarly in listOf(true, false)) {
+            var whileRecovering = {}
+            openAnEmptyQueue()
+            restart(oldRecipes = object : OldRecipes {
+                override fun find(original: File): String? = null
+                override fun clear() = whileRecovering()
+            })
+            val original = register("CAM_1_1.dng").original
+            queue.keepScan(original, WARM, photo())
+            val outdated = backup.readBytes()
+            val started = CompletableDeferred<CachedScan>()
+            val finish = CompletableDeferred<Unit>()
+            val reader = async(Dispatchers.Default) {
+                queue.withScan(original) {
+                    started.complete(it)
+                    finish.await()
+                }
+            }
+            val old = started.await()
+            queue.keepScan(original, WARM, photo(), madeWith = GRAINY)
+            backup.writeBytes(outdated)
+            corrupt()
+            // By then the frames have their scans, but the others are still there.
+            if (leavesEarly) whileRecovering = {
+                whileRecovering = {}
+                finish.complete(Unit)
+                runBlocking { reader.await() }
+            }
+            assertEquals(old, queue.find(original)?.scan)
+            finish.complete(Unit)
+            reader.await()
+            assertEquals(Stage.Ready to old, queue.find(original)!!.run { stage to scan })
+            assertTrue(old.jpeg.isFile && old.thumbnail.isFile)
+            assertEquals(1, scanCount())
+        }
     }
 
     /** The only good copy of something may be in any of them. */
@@ -351,7 +485,7 @@ class QueueCorruptionTest {
     /** Nothing may be deleted then, and nothing may begin from zero either. */
     @Test fun aCorruptDatabaseThatCannotBeSetAsideStaysWhereItIs() = test {
         val original = register("CAM_1_1.dng").original
-        queue.develop(1, COOL)
+        queue.develop(negative(1), COOL)
         val damaged = corruptAfterClosing()
         restart()
         whileNothingCanBeSetAside {
@@ -392,9 +526,18 @@ class QueueCorruptionTest {
     private suspend fun fillTheRoll() {
         val second = List(4) { register("CAM_${it + 1}_1.dng") }[1]
         queue.keepScan(second.original, WARM, photo(), madeWith = GRAINY)
-        queue.develop(1, COOL)
-        queue.delete(4)
+        queue.develop(negative(1), COOL)
+        queue.delete(negative(4))
         queue.setPaused(true)
+    }
+
+    /** The photos with the numbers 2 and 3. Without a backup, they would be 1 and 2. */
+    private suspend fun registerTwoAfterADeletedOne(): List<File> {
+        val (first, second, third) = List(3) { register("CAM_${it + 1}_1.dng").original }
+        queue.delete(first)
+        // In shooting order, whatever the clock of the phone did in the meantime.
+        assertTrue(second.setLastModified(1_000_000) && third.setLastModified(2_000_000))
+        return listOf(second, third)
     }
 
     private val database get() = File(originals, "queue/frames.db")
@@ -402,15 +545,21 @@ class QueueCorruptionTest {
     private fun asideAgain(time: Int) = File("${aside.path}.$time")
     private val backup get() = File(originals, "queue/backup.txt")
 
+    private fun negative(number: Int) = File(originals, "CAM_${number}_1.dng")
+    private fun scanCount() = File(originals, "queue/scans").list().orEmpty().size
+
     private suspend fun register(name: String, recipe: String? = null): QueueFrame {
         val original = File(originals, name).apply { writeText("The negative $name") }
         return checkNotNull(queue.ensureRegistered(original, recipe))
     }
 
-    private fun restart(scans: ScanFiles = ScanFiles(File(originals, "queue/scans"))) {
+    private fun restart(
+        scans: ScanFiles = ScanFiles(File(originals, "queue/scans")),
+        oldRecipes: OldRecipes? = null,
+    ) {
         val database = QueueDatabase.open(InstrumentationRegistry.getInstrumentation().targetContext, originals)
         opened += database
-        queue = FrameQueue(database, originals, WARM, scans = scans)
+        queue = FrameQueue(database, originals, WARM, oldRecipes, scans)
     }
 
     /** Changes the closed database without Room, and leaves nothing beside it. */
@@ -429,6 +578,12 @@ class QueueCorruptionTest {
     private fun corrupt(fill: Int = 0x5A) = RandomAccessFile(database, "rw").use {
         it.write(ByteArray(it.length().toInt()) { fill.toByte() })
         it.fd.sync()
+    }
+
+    /** Leaves nothing but the originals to go by. */
+    private fun loseTheNumbers() {
+        backup.writeText("Damaged")
+        corrupt()
     }
 
     /**

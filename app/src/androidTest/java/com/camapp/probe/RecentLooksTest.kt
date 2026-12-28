@@ -137,7 +137,7 @@ internal class RecentLooksTest : QueuedDarkroom() {
         val entry = developed()
         openPhoto(entry, daylight)
         choose(silver)
-        onMain { model.deleteFrame(1) }
+        onMain { model.deleteFrame(entry) }
         val notice = await { model.status as? Notice }
         assertFalse(notice.text, notice.failed)
         onMain { model.develop(entry.negative, daylight) }
