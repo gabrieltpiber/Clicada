@@ -30,7 +30,7 @@ internal fun ContentResolver.openToReplace(target: Uri): OutputStream? {
     }
     if (document != null) return DocumentOutput(document)
     return openOutputStream(target, "wt")?.also {
-        Log.w("CamApp", "This provider can't confirm that it keeps what is written to it.")
+        Log.w("Clicada", "This provider can't confirm that it keeps what is written to it.")
     }
 }
 
