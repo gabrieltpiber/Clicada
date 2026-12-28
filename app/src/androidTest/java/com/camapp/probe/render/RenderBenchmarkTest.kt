@@ -22,8 +22,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-private const val TAG = "CamAppBench"
-private const val SWITCH = "camappBench"
+private const val TAG = "ClicadaBench"
+private const val SWITCH = "clicadaBench"
 private const val MOST_FILES = 3
 
 /** Makes the scan of a file with a recipe on so many threads, and says how that went. Runs count from 1. */
@@ -34,14 +34,14 @@ private typealias Measure = (File, Recipe, threads: Int, run: Int) -> List<Pair<
  * unless asked to:
  *
  *     adb shell am instrument -w -r -e class com.camapp.probe.render.RenderBenchmarkTest
- *         -e camappBench true [-e benchFile CAM_1.dng] [-e benchLooks Tungsten,Daylight,Super16]
+ *         -e clicadaBench true [-e benchFile CAM_1.dng] [-e benchLooks Tungsten,Daylight,Super16]
  *         [-e benchGrain true] [-e benchRuns 1] [-e benchThreads 3]
  *         com.camapp.probe.test/androidx.test.runner.AndroidJUnitRunner
  *
  * A look that is named more than once in benchLooks still runs only once, where it comes up first.
  *
  * Each render makes one line of key=value pairs, both in the output of that command and in the log
- * under CamAppBench. Equal checksums mean equal pixels, and the number of threads must never change
+ * under ClicadaBench. Equal checksums mean equal pixels, and the number of threads must never change
  * them. A render that fails has an error on its line instead of measurements. The others still go
  * ahead, and the test fails at the end.
  *

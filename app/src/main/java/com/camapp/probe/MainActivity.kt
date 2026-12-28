@@ -194,7 +194,7 @@ class MainActivity : ComponentActivity() {
         val newLook = darkroom.newPhotoLook
         val ready = active && raw != null && newLook != null && status == CameraStatus.Streaming && phone.canUseCamera
         CameraLayout(header = {
-            ScreenHeader("CamApp") {
+            ScreenHeader("clicada.") {
                 TextButton({ info = true }, enabled = allowed && profile != null) { Text("Sensor") }
                 TextButton({ inDarkroom = true }, enabled = !shooting) { Text("Darkroom") }
             }
