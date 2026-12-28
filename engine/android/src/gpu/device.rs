@@ -3,8 +3,8 @@
 use std::ffi::{CStr, c_char};
 use std::ptr;
 
-use camapp_engine::grain::gpu::Stamping;
-use camapp_engine::{Error, Result};
+use clicada_engine::grain::gpu::Stamping;
+use clicada_engine::{Error, Result};
 
 use super::vulkan::{self as vk, Handle, Next, Tag};
 
@@ -15,7 +15,7 @@ const MEASURED: [&CStr; 1] = [c"Adreno (TM) 740"];
 /// SPIR-V that Gradle compiles from `src/grain/slab.comp` and `src/grain/scan.comp` of the engine.
 macro_rules! shader {
     ($name:literal) => {
-        include_bytes!(concat!(env!("CAMAPP_SHADERS"), "/", $name, ".spv"))
+        include_bytes!(concat!(env!("CLICADA_SHADERS"), "/", $name, ".spv"))
     };
 }
 

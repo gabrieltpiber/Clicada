@@ -2,7 +2,7 @@
 
 use std::f64::consts::{LN_10, PI};
 
-use camapp_engine::stock::{CrystalClass, Emulsion, SLABS};
+use clicada_engine::stock::{CrystalClass, Emulsion, SLABS};
 
 /// Radius of Kodak's microdensitometer aperture, in micrometres.
 pub const APERTURE: f64 = 24.0;

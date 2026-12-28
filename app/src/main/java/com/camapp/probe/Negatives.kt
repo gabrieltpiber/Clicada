@@ -103,7 +103,7 @@ internal class Negatives(
         recipe,
         write = source::copyWithinLimit,
         verify = requireDevelopable,
-        unnoted = { throw IllegalArgumentException("CamApp couldn't store its look. Check free storage and try again.", it) },
+        unnoted = { throw IllegalArgumentException("clicada couldn't store its look. Check free storage and try again.", it) },
     )
 
     /**
