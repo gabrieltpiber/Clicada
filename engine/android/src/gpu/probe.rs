@@ -5,12 +5,12 @@ use std::result;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Develop, Latent};
-use camapp_engine::grain::SUPER16_COARSENESS;
-use camapp_engine::grain::clouds::{CloudDeveloper, Clouds};
-use camapp_engine::stock::N500T;
-use camapp_engine::{Error, Result};
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Develop, Latent};
+use clicada_engine::grain::SUPER16_COARSENESS;
+use clicada_engine::grain::clouds::{CloudDeveloper, Clouds};
+use clicada_engine::stock::N500T;
+use clicada_engine::{Error, Result};
 
 use super::{Api, GpuDeveloper, clouds_usable};
 use crate::log::log;

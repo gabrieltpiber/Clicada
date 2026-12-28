@@ -40,11 +40,11 @@ use std::io::{BufWriter, Write};
 use std::str::FromStr;
 use std::time::Instant;
 
-use camapp_engine::film::{Average, Cut, Develop, Film, Look, Print};
-use camapp_engine::grain::Developer;
-use camapp_engine::kit::{Body, Kit, Optic};
-use camapp_engine::neutral::{Band, Neutral, Pixel};
-use camapp_engine::stock::N500T;
+use clicada_engine::film::{Average, Cut, Develop, Film, Look, Print};
+use clicada_engine::grain::Developer;
+use clicada_engine::kit::{Body, Kit, Optic};
+use clicada_engine::neutral::{Band, Neutral, Pixel};
+use clicada_engine::stock::N500T;
 
 const USAGE: &str = "film_scan photo.dng output-prefix [stops] [threads] [seed] [look|all] \
                      [kelvin] [glow] [lift] [kit]";
@@ -74,7 +74,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut picture = Picture::new(neutral.size());
     neutral.develop(|band| {
         picture.place(&band);
-        Ok::<_, camapp_engine::Error>(())
+        Ok::<_, clicada_engine::Error>(())
     })?;
     picture.save(&format!("{prefix}-neutral.ppm"))?;
 
@@ -126,7 +126,7 @@ fn develop(
     mut film: Film<&File>,
     developer: &mut impl Develop,
     threads: usize,
-) -> camapp_engine::Result<Picture> {
+) -> clicada_engine::Result<Picture> {
     let cut = Cut { area: film.frame(), band_rows: 64, threads };
     let print = Print::new(&N500T)?;
     let mut picture = Picture::new(film.size(cut.area));
@@ -135,7 +135,7 @@ fn develop(
         &cut,
         developer,
         &print,
-        || Ok::<_, camapp_engine::Error>(()),
+        || Ok::<_, clicada_engine::Error>(()),
         |band| {
             picture.place(&band);
             Ok(())

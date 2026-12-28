@@ -4,8 +4,8 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::Band;
+use clicada_engine::dng::Area;
+use clicada_engine::film::Band;
 
 /// Whether an area has any pixels and all of them lie in a picture of this size.
 pub fn holds((width, height): (usize, usize), area: Area) -> bool {
