@@ -3,7 +3,7 @@ name = "clicada-engine-android"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Calls Clicada's photographic engine from Kotlin"
+description = "Calls clicada's photographic engine from Kotlin"
 publish = false
 
 [lib]
