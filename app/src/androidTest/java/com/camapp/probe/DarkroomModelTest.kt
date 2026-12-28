@@ -1,7 +1,5 @@
 package com.camapp.probe
 
-import android.app.Application
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -10,10 +8,6 @@ import android.provider.MediaStore
 import android.provider.MediaStore.Images.Media
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.SavedStateHandle
-import androidx.lifecycle.viewModelScope
-import androidx.test.platform.app.InstrumentationRegistry
-import com.camapp.probe.queue.FrameQueue
-import com.camapp.probe.queue.QueueDatabase
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.ChartDng
@@ -24,67 +18,27 @@ import com.camapp.probe.render.longs
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
-import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
-
-private const val TIMEOUT_MILLIS = 15_000L
 
 /**
- * Takes synthetic DNGs through a darkroom of their own. The app's real originals are out of reach. The
- * darkroom never becomes visible, so its queue develops nothing. DarkroomQueueTest covers that.
+ * Takes synthetic DNGs through a darkroom of their own, and through the real engine. The app's real originals
+ * are out of reach. The darkroom never becomes visible, so its queue develops nothing. DarkroomQueueTest
+ * covers that.
  */
-class DarkroomModelTest {
-    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+internal class DarkroomModelTest : QueuedDarkroom() {
+    /** What Android keeps through process death. */
     private val saved = SavedStateHandle()
-    private lateinit var originals: File
-    private lateinit var source: File
-    private lateinit var app: Application
-    private lateinit var database: QueueDatabase
-    private lateinit var queue: FrameQueue
-    private lateinit var model: DarkroomModel
-    private val darkrooms = mutableListOf<DarkroomModel>()
-
-    @get:Rule val folder = TemporaryFolder()
+    private val source by lazy { File(folder.root, "picked file without a useful name") }
 
     private val tuned = Adjustments(stops = 1f, kelvin = 5000, glow = .5f, lift = -.5f)
 
-    /** The app, except that private originals live in [originals]. */
-    private class IsolatedApp(base: Context, private val originals: File) : Application() {
-        init {
-            attachBaseContext(base)
-        }
-
-        override fun getNoBackupFilesDir() = originals
-    }
-
-    @Before fun openAnEmptyDarkroom() {
-        originals = folder.newFolder()
-        source = File(folder.root, "picked file without a useful name")
-        app = IsolatedApp(instrumentation.targetContext.applicationContext, originals)
-        // Elsewhere, so that the originals have their directory to themselves.
-        database = QueueDatabase.open(instrumentation.targetContext, folder.newFolder())
-        queue = FrameQueue(database, originals, Recipe().format())
-        model = darkroom()
-    }
-
-    /**
-     * Stops what is still rendering, as the next test would have to wait for it. The folder removes
-     * itself. Gallery is shared, but these names are unique to this test's files.
-     */
-    @After fun cleanUp() {
-        onMain { darkrooms.forEach { it.viewModelScope.cancel() } }
-        runBlocking { darkrooms.forEach { it.viewModelScope.coroutineContext.job.join() } }
-        database.close()
+    /** Gallery is shared, but these names are unique to this test's files. Nothing may be on its way there still. */
+    @After fun removeFromGallery() {
+        closeDarkrooms()
         for (negative in Negatives(originals).list()) {
             val names = Look.entries.flatMap { look ->
                 listOf(Recipe.of(look, false), Recipe.of(look, true), Recipe.of(look, false, tuned))
@@ -121,11 +75,11 @@ class DarkroomModelTest {
     @Test fun reopensTheFrameAfterProcessDeath() {
         val negative = openNegative()
 
-        val restored = darkroom()
+        val restored = realDarkroom()
         assertEquals(negative, await { restored.frame?.negative })
 
         onMain { model.closeFrame() }
-        val empty = darkroom()
+        val empty = realDarkroom()
         SystemClock.sleep(300) // Long enough to find a frame, if any was still saved.
         assertNull(onMain { empty.frame })
     }
@@ -151,7 +105,7 @@ class DarkroomModelTest {
             model.choose(Look.Neutral)
             model.choose(Look.Silver)
             // Until Silver is ready, what is on screen still says that it is Daylight.
-            assertEquals(Scan.Developing, model.frame?.scan)
+            assertTrue(model.frame?.scan is Scan.Developing)
             assertEquals(Recipe(Look.Silver), model.frame?.recipe)
             assertEquals(Recipe(Look.Daylight), model.frame?.finished?.recipe)
         }
@@ -188,7 +142,7 @@ class DarkroomModelTest {
             model.setGrain(true)
         }
 
-        val restored = darkroom()
+        val restored = realDarkroom()
         assertEquals(Recipe(Look.Silver, grain = true, tuned), await { restored.frame?.recipe })
     }
 
@@ -268,13 +222,10 @@ class DarkroomModelTest {
 
     @Test fun leavingBeforeARestoredPhotoOpensForgetsIt() {
         openNegative()
-        onMain {
-            val restored = newDarkroom().also { darkrooms += it }
-            restored.closeFrame()
-        }
-        val next = darkroom()
+        val restored = realDarkroom(atOnce = { closeFrame() })
+        val next = realDarkroom()
         SystemClock.sleep(300)
-        assertTrue(onMain { darkrooms.takeLast(2).all { it.frame == null } })
+        assertTrue(onMain { listOf(restored, next).all { it.frame == null } })
         assertNull(onMain { next.status })
     }
 
@@ -322,7 +273,7 @@ class DarkroomModelTest {
         }
 
         // Neither Android nor the photo remembers a comparison.
-        val restored = darkroom()
+        val restored = realDarkroom()
         assertEquals(film.recipe, await { restored.frame?.recipe })
         assertFalse(onMain { restored.comparing })
         restart()
@@ -340,7 +291,7 @@ class DarkroomModelTest {
         awaitScan(Recipe(Look.Neutral))
         onMain {
             model.compare()
-            assertEquals(Scan.Developing, model.frame?.scan)
+            assertTrue(model.frame?.scan is Scan.Developing)
         }
         awaitScan(Recipe(Look.Silver))
     }
@@ -384,7 +335,7 @@ class DarkroomModelTest {
         onMain {
             model.compare()
             val developing = model.frame
-            assertEquals(Scan.Developing, developing?.scan)
+            assertTrue(developing?.scan is Scan.Developing)
             model.choose(Look.Neutral)
             assertFalse(model.comparing)
             assertSame(developing, model.frame)
@@ -392,7 +343,7 @@ class DarkroomModelTest {
         awaitScan(Recipe(Look.Neutral))
 
         // It is no longer a comparison, so both Android and the photo remember it.
-        val restored = darkroom()
+        val restored = realDarkroom()
         assertEquals(Recipe(Look.Neutral), await { restored.frame?.recipe })
         restart()
         onMain { model.develop(negative) }
@@ -440,7 +391,7 @@ class DarkroomModelTest {
             val recipes = mutableSetOf<Recipe?>()
             Snapshot.observe(writeObserver = { recipes += model.frame?.recipe }) { change() }
             assertEquals(setOf(Recipe(Look.Neutral), changed), recipes)
-            assertEquals(Scan.Developing, model.frame?.scan)
+            assertTrue(model.frame?.scan is Scan.Developing)
             assertFalse(model.comparing)
         }
     }
@@ -491,12 +442,10 @@ class DarkroomModelTest {
 
     @Test fun aRunningExportDoesNotHideThatARecipeCannotBeRemembered() {
         breakRecipes()
-        val released = CountDownLatch(1)
-        model = darkroom {
-            newDarkroom { target ->
-                check(released.await(2 * TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) { "Never released." }
-                app.contentResolver.openOutputStream(target, "wt")
-            }
+        val gate = Gate()
+        model = realDarkroom { target ->
+            gate.pass()
+            app.contentResolver.openOutputStream(target, "wt")
         }
         val negative = importNegative(ChartDng.encode(orientation = 1))
         try {
@@ -506,11 +455,11 @@ class DarkroomModelTest {
             }
             val notice = await { model.unremembered }
             assertTrue(onMain { model.busy })
-            released.countDown()
+            gate.open()
             assertSucceeded()
             assertSame(notice, onMain { model.unremembered })
         } finally {
-            released.countDown()
+            gate.open()
         }
     }
 
@@ -584,7 +533,7 @@ class DarkroomModelTest {
         // Trying the same again is allowed, and refused again.
         onMain {
             model.develop(negative, model.frame!!.recipe)
-            assertEquals(Scan.Developing, model.frame?.scan)
+            assertTrue(model.frame?.scan is Scan.Developing)
         }
         await { model.frame?.scan as? Scan.Failed }
 
@@ -612,8 +561,7 @@ class DarkroomModelTest {
     }
 
     @Test fun fallsBackToNeutralWhenAPhotoCannotGoOnFilm() {
-        File(originals, "no film.dng").writeBytes(ChartDng.encode(orientation = 1) { remove(Tag.COLOR_MATRIX_1) })
-        val negative = model.negatives.find("no film.dng")!!
+        val negative = register("no film.dng", ChartDng.encode(orientation = 1) { remove(Tag.COLOR_MATRIX_1) })
         onMain { model.develop(negative) }
         val failure = await { model.frame?.scan as? Scan.Failed }
         assertTrue(failure.reason, "ColorMatrix1" in failure.reason)
@@ -762,14 +710,10 @@ class DarkroomModelTest {
         val firstCopy = folder.newFile()
         val secondCopy = folder.newFile()
         // The first export waits until the test releases it, or fails if that takes too long.
-        val released = CountDownLatch(1)
-        model = darkroom {
-            newDarkroom { target ->
-                if (target == Uri.fromFile(firstCopy)) {
-                    check(released.await(2 * TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) { "Never released." }
-                }
-                app.contentResolver.openOutputStream(target, "wt")
-            }
+        val gate = Gate()
+        model = realDarkroom { target ->
+            if (target == Uri.fromFile(firstCopy)) gate.pass()
+            app.contentResolver.openOutputStream(target, "wt")
         }
         val first = importNegative(ChartDng.encode(orientation = 1))
         val second = importNegative(ChartDng.encode(orientation = 6))
@@ -790,11 +734,11 @@ class DarkroomModelTest {
 
             // The first export finishes only now, long after its frame was closed.
             assertEquals(0L, firstCopy.length())
-            released.countDown()
+            gate.open()
             await { (firstCopy.length() == first.size).takeIf { it } }
             assertSame(notice, onMain { model.status })
         } finally {
-            released.countDown()
+            gate.open()
         }
         onMain { model.develop(first, Recipe()) }
         assertSucceeded()
@@ -820,9 +764,9 @@ class DarkroomModelTest {
     }
 
     @Test fun aRenderThatFailsAfterItsFrameClosedDoesNotReopenIt() {
-        val broken = File(originals, "broken.dng").apply { writeText("This is not a negative.") }
+        val broken = register("broken.dng", "This is not a negative.".toByteArray())
         onMain {
-            model.develop(model.negatives.find(broken.name)!!, Recipe())
+            model.develop(broken, Recipe())
             SystemClock.sleep(300) // Long enough to fail, with the result waiting for this thread.
             model.closeFrame()
         }
@@ -830,18 +774,18 @@ class DarkroomModelTest {
         assertNull(onMain { model.frame })
     }
 
-    private fun newDarkroom(
-        saved: SavedStateHandle = this.saved,
-        openExport: (Uri) -> OutputStream? = app.contentResolver::openToReplace,
-    ) = DarkroomModel(app, saved, queue, FakePhone(), openExport = openExport, cleanPending = {})
+    override fun firstDarkroom() = realDarkroom()
 
-    /** Opens a darkroom that is closed again after the test. */
-    private fun darkroom(open: () -> DarkroomModel = { newDarkroom() }): DarkroomModel =
-        onMain { open().also { darkrooms += it } }
+    /** Opens a darkroom that renders through the real engine, as after process death unless [saved] is another one. */
+    private fun realDarkroom(
+        saved: SavedStateHandle = this.saved,
+        atOnce: DarkroomModel.() -> Unit = {},
+        openExport: (Uri) -> OutputStream? = app.contentResolver::openToReplace,
+    ): DarkroomModel = darkroom(saved, renderScan = ::renderJpeg, atOnce = atOnce, openExport = openExport)
 
     /** Opens the darkroom as after a swipe from recents, when Android has nothing saved either. */
     private fun restart() {
-        model = darkroom { newDarkroom(SavedStateHandle()) }
+        model = realDarkroom(SavedStateHandle())
     }
 
     private fun openNegative(): Negatives.Negative {
@@ -901,6 +845,13 @@ class DarkroomModelTest {
         return (model.negatives.list() - before).single()
     }
 
+    /** Puts a file on the roll as it is. An import would check it first. */
+    private fun register(name: String, bytes: ByteArray): Negatives.Negative {
+        val file = File(originals, name).apply { writeBytes(bytes) }
+        runBlocking { queue.ensureRegistered(file) }
+        return model.negatives.find(name)!!
+    }
+
     private fun assertSucceeded() {
         val notice = await { model.status as? Notice }
         assertFalse(notice.text, notice.failed)
@@ -919,19 +870,4 @@ class DarkroomModelTest {
     }
 
     private val photos get() = Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-
-    private fun <T : Any> await(read: () -> T?): T {
-        val deadline = SystemClock.uptimeMillis() + TIMEOUT_MILLIS
-        while (SystemClock.uptimeMillis() < deadline) {
-            onMain(read)?.let { return it }
-            SystemClock.sleep(20)
-        }
-        throw AssertionError("Timed out. Status: ${model.status?.text}, scan: ${model.frame?.scan}")
-    }
-
-    private fun <T> onMain(block: () -> T): T {
-        var result: Result<T>? = null
-        instrumentation.runOnMainSync { result = runCatching(block) }
-        return result!!.getOrThrow()
-    }
 }

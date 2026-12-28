@@ -2,18 +2,16 @@ package com.camapp.probe.queue
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.ImageDecoder
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.util.Size
+import com.camapp.probe.image.decodeScaledJpeg
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.io.RandomAccessFile
-import java.nio.ByteBuffer
-import kotlin.math.roundToInt
 
 private const val THUMBNAIL_EDGE = 512f
 private const val THUMBNAIL_QUALITY = 85
@@ -36,7 +34,8 @@ internal class ScanFiles(
     /** Adds a scan and returns its size. Once this returns, not even a power cut undoes it. */
     fun write(id: String, jpeg: ByteArray): Size {
         val unfinished = File(root, "$id.part")
-        val (size, thumbnail) = shrink(jpeg)
+        // In software, as it is compressed and not drawn.
+        val (size, thumbnail) = decodeScaledJpeg(jpeg, THUMBNAIL_EDGE, software = true)
         try {
             if (!unfinished.mkdirs()) throw IOException("Can't create ${unfinished.name}.")
             File(unfinished, jpegFile(id).name).writeDurably { it.write(jpeg) }
@@ -68,21 +67,6 @@ internal class ScanFiles(
             .filter { it.name !in keep && it.name.removeSuffix(".part") !in arriving }
             .forEach { it.deleteRecursively() }
     }
-}
-
-/** The size of [jpeg] and a small copy. It is scaled while decoding, so it never takes a full-size bitmap. */
-private fun shrink(jpeg: ByteArray): Pair<Size, Bitmap> {
-    var size = Size(0, 0)
-    val small = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(jpeg))) { decoder, info, _ ->
-        size = info.size
-        val scale = minOf(1f, THUMBNAIL_EDGE / maxOf(size.width, size.height))
-        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE // It is compressed, not drawn.
-        decoder.setTargetSize(
-            (size.width * scale).roundToInt().coerceAtLeast(1),
-            (size.height * scale).roundToInt().coerceAtLeast(1),
-        )
-    }
-    return size to small
 }
 
 /** Null if this isn't a whole JPEG. Reads only its header and its end. */

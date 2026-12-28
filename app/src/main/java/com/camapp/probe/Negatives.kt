@@ -7,6 +7,7 @@ import android.media.ExifInterface
 import android.util.Size
 import com.camapp.probe.queue.RecipeNotes
 import com.camapp.probe.render.NeutralRenderer
+import com.camapp.probe.render.NeutralRenderer.MAX_BYTES
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -19,7 +20,6 @@ internal const val LOW_STORAGE =
     "There isn't enough free storage to add and develop another photo. Free up some space and try again."
 
 private const val HEADROOM = 16L shl 20
-private const val MAX_IMPORT_BYTES = 96L shl 20 // The engine refuses anything larger.
 private const val CAPTURED = "CAM_"
 private const val IMPORTED = "IMP_"
 
@@ -99,7 +99,7 @@ internal class Negatives(
      */
     fun admit(source: InputStream, recipe: Recipe): File = commit(
         IMPORTED,
-        hasRoom = { roomToDevelop(MAX_IMPORT_BYTES) },
+        hasRoom = { roomToDevelop(MAX_BYTES) },
         recipe,
         write = source::copyWithinLimit,
         verify = requireDevelopable,
@@ -159,7 +159,7 @@ private fun InputStream.copyWithinLimit(output: OutputStream) {
         val count = read(buffer)
         if (count < 0) return
         total += count
-        require(total <= MAX_IMPORT_BYTES) { "The file is larger than ${MAX_IMPORT_BYTES shr 20} MiB." }
+        require(total <= MAX_BYTES) { "The file is larger than ${MAX_BYTES shr 20} MiB." }
         output.write(buffer, 0, count)
     }
 }

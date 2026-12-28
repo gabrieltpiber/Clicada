@@ -55,7 +55,7 @@ internal class Gate {
     fun open() = opened.countDown()
 }
 
-/** Sets up a darkroom with a real queue, on a made-up phone and with renders that take no time. */
+/** Sets up a darkroom with a real queue, on a made-up phone. Its renders take no time, unless a test brings others. */
 internal abstract class QueuedDarkroom {
     protected val instrumentation = InstrumentationRegistry.getInstrumentation()
     protected val phone = FakePhone()
@@ -116,9 +116,12 @@ internal abstract class QueuedDarkroom {
         app = IsolatedApp(instrumentation.targetContext.applicationContext, originals)
         database = QueueDatabase.open(instrumentation.targetContext, folder.newFolder())
         startQueue()
-        model = darkroom()
+        model = firstDarkroom()
         await { model.queueFrames.value } // Or its recovery could find what a test adds.
     }
+
+    /** What each test starts with as its [model]. */
+    protected open fun firstDarkroom(): DarkroomModel = darkroom()
 
     @After fun cleanUp() {
         stuck = null
@@ -172,6 +175,11 @@ internal abstract class QueuedDarkroom {
         }
     }
 
+    /**
+     * Opens a darkroom that is closed again after the test. [develop] and [developPart] are all that most tests need
+     * of a render. One that also needs the threads and the progress of the darkroom replaces [renderScan] instead.
+     * [atOnce] comes right after opening it, before anything that this began can have a result.
+     */
     protected fun darkroom(
         saved: SavedStateHandle = SavedStateHandle(),
         publish: (String, ByteArray) -> PublishResult = app.contentResolver::publishJpeg,
@@ -183,20 +191,24 @@ internal abstract class QueuedDarkroom {
         negatives: Negatives = Negatives(originals, roomToDevelop = queue::hasRoomNow),
         openImport: (Uri) -> InputStream? = app.contentResolver::openInputStream,
         stallMillis: Long = AWAIT_MILLIS,
-        openExport: (Uri) -> OutputStream? = app.contentResolver::openToReplace,
-    ): DarkroomModel = onMain {
-        val render: RenderScan = { file, recipe, checkActive, threads, onProgress ->
+        renderScan: RenderScan = { file, recipe, checkActive, threads, onProgress ->
             paces += Pace(threads, onProgress)
             develop(file, recipe, checkActive)
-        }
+        },
+        atOnce: DarkroomModel.() -> Unit = {},
+        openExport: (Uri) -> OutputStream? = app.contentResolver::openToReplace,
+    ): DarkroomModel = onMain {
         val renderPart: RenderPart = { file, recipe, region, checkActive, threads, onProgress ->
             partPaces += Pace(threads, onProgress)
             developPart(file, recipe, region, checkActive)
         }
         DarkroomModel(
-            app, saved, queue, phone, render, openExport, publish, cleanPending, intake, renderPart, isPublished, savedLook,
-            negatives, openImport, stallMillis,
-        ).also { darkrooms += it }
+            app, saved, queue, phone, renderScan, openExport, publish, cleanPending, intake, renderPart, isPublished,
+            savedLook, negatives, openImport, stallMillis,
+        ).also {
+            darkrooms += it
+            it.atOnce()
+        }
     }.also { made -> await<Look> { made.newPhotoLook } } // It is read in the background.
 
     /** Closes them as Android does, and waits for what they were doing, as the database may be closed next. */
@@ -248,7 +260,8 @@ internal abstract class QueuedDarkroom {
             SystemClock.sleep(10)
         }
         if (!::model.isInitialized) throw AssertionError("Timed out before there was a darkroom.")
-        throw AssertionError("Timed out. Status: ${model.status?.text}, frames: ${model.queueFrames.value}")
+        throw AssertionError("Timed out. Status: ${model.status?.text}, scan: ${model.frame?.scan}, " +
+            "frames: ${model.queueFrames.value}")
     }
 
     protected fun <T> onMain(block: () -> T): T {

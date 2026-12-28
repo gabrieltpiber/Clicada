@@ -179,22 +179,21 @@ internal fun ZoomablePhoto(photo: ImageBitmap, description: String, zoom: Zoom, 
 }
 
 /**
- * Says what is on screen and what is on its way, beside the photo rather than over it, and what
- * [progress] that makes. [compared] is the film that the photo is compared with, if any. Without
- * [compare] it can't be. There is always room for the longest words, so the photo stays put when they
- * change. Only very large text goes without, as the controls then take all the height they can get anyway.
+ * Says what is on screen and what is on its way, beside the photo rather than over it, and how far that is.
+ * [compared] is the film that the photo is compared with, if any. Without [compare] it can't be. There is
+ * always room for the longest words, so the photo stays put when they change. Only very large text goes
+ * without, as the controls then take all the height they can get anyway.
  */
 @Composable
 internal fun PhotoCaption(
     frame: Frame,
-    progress: RenderProgressState?,
     compared: Recipe?,
     compare: (() -> Unit)?,
     zoom: Zoom,
 ) {
-    val (title, detail) = caption(frame, compared, progress)
+    val (title, detail) = caption(frame, compared)
     // Without the percentage, or each band would be announced. The progress bar can be asked for it.
-    val spoken = caption(frame, compared).first
+    val spoken = caption(frame, compared, withProgress = false).first
     val titleStyle = MaterialTheme.typography.titleSmall
     val detailStyle = MaterialTheme.typography.bodySmall
     val twoLinesEach = with(LocalDensity.current) {
@@ -237,7 +236,9 @@ internal fun PhotoCaption(
         }
     }
     Box(Modifier.fillMaxWidth()) {
-        if (frame.shown != null && frame.scan == Scan.Developing) {
+        val scan = frame.scan
+        if (frame.shown != null && scan is Scan.Developing) {
+            val progress = scan.progress
             val bar = Modifier.fillMaxWidth().height(2.dp)
             if (progress == null) {
                 LinearProgressIndicator(bar, trackColor = Color.Transparent)
@@ -291,18 +292,16 @@ internal fun CompareChip(
     )
 }
 
-/** The title and the detail of a [PhotoCaption]. */
-internal fun caption(
-    frame: Frame,
-    compared: Recipe?,
-    progress: RenderProgressState? = null,
-): Pair<String, String> {
+/** The title and the detail of a [PhotoCaption]. [withProgress], the title says how far a render is. */
+internal fun caption(frame: Frame, compared: Recipe?, withProgress: Boolean = true): Pair<String, String> {
     val next = frame.recipe.label
+    val scan = frame.scan
+    val progress = if (withProgress) (scan as? Scan.Developing)?.progress else null
     val soFar = progress?.let { " ${it.percent}%" }.orEmpty()
-    val shown = frame.shown ?: return next to if (frame.scan is Scan.Failed) "Couldn't develop" else "Not developed yet"
+    val shown = frame.shown ?: return next to if (scan is Scan.Failed) "Couldn't develop" else "Not developed yet"
     val current = shown.recipe.label
     return when {
-        frame.scan != Scan.Developing ->
+        scan !is Scan.Developing ->
             current to (compared?.let { "Comparing with ${it.label}" } ?: "${shown.width} × ${shown.height}")
         // Other numbers for the same adjustments, which the label doesn't tell apart.
         next == current -> "Developing changes…$soFar" to "Still showing the last one"
