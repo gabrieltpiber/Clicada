@@ -12,9 +12,12 @@ import com.camapp.probe.Negatives.Negative
 import com.camapp.probe.queue.FrameQueue
 import com.camapp.probe.queue.QueueFrame
 import com.camapp.probe.render.Adjustments
+import com.camapp.probe.render.BackendStore
 import com.camapp.probe.render.CameraKit
 import com.camapp.probe.render.FilmBody
+import com.camapp.probe.render.GrainTexture
 import com.camapp.probe.render.Look
+import com.camapp.probe.render.NeutralRenderer
 import com.camapp.probe.render.Optic
 import com.camapp.probe.resources.AndroidPhone
 import com.camapp.probe.resources.Phone
@@ -244,6 +247,7 @@ internal class DarkroomModel(
     val captureProblems: StateFlow<List<CaptureProblem>> get() = desk.captureProblems
 
     init {
+        NeutralRenderer.cloudBackends.keepIn(BackendStore.of(app))
         viewModelScope.launch(Dispatchers.IO) { cleanPending() }
         saved.get<String>(OPEN_FRAME)?.let { name ->
             val last = saved.get<String>(OPEN_RECIPE)?.let { Recipe.parse(it) }
@@ -480,6 +484,9 @@ internal class DarkroomModel(
     /** Turns grain on or off in the open frame. Does nothing to a neutral render. */
     fun setGrain(on: Boolean) = revise { it.revised(grain = on) }
 
+    /** Has the grain of the open frame made in another way. Does nothing if it has none. */
+    fun setGrainTexture(texture: GrainTexture) = revise { it.revised(texture = texture) }
+
     /** Changes the adjustments of the open frame. Does nothing to a neutral render. */
     fun adjust(adjustments: Adjustments) = revise { it.revised(adjustments = adjustments) }
 
@@ -670,7 +677,11 @@ private fun kitNotSaved() = Notice(
 
 /** What Gallery calls the JPEG of [negative] made with [recipe]. */
 internal fun jpegName(negative: Negative, recipe: Recipe): String {
-    val grain = if (recipe.grain) "_Grain" else ""
+    val grain = when {
+        !recipe.grain -> ""
+        recipe.texture == GrainTexture.Clouds -> "_Soft Grain"
+        else -> "_Grain"
+    }
     val adjusted = if (recipe.adjusted) "_Adjusted" else ""
     return "${negative.file.nameWithoutExtension}_${recipe.look.label}$grain$adjusted.jpg"
 }

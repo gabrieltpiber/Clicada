@@ -53,6 +53,10 @@ abstract class BuildEngine : DefaultTask() {
         compileShader("slab", "slab_direct", "-DMODE_DIRECT")
         compileShader("slab", "slab_queued", "-DMODE_QUEUED")
         compileShader("scan", "scan")
+        // This one leaves its version out, as OpenGL ES has another.
+        listOf("coarse", "fine", "scan").forEachIndexed { pass, name ->
+            compileShader("clouds/clouds", "clouds_$name", "-std=450", "-DPASS=$pass")
+        }
         processes.exec {
             workingDir(directory)
             environment("ANDROID_NDK_HOME", ndk.get().asFile.path)

@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
@@ -86,6 +88,8 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
     val close = { sheet = null }
     // Neutral has nothing to adjust, but the next film has its adjustments open again.
     val expanded = adjusting && recipe.film
+    // With large text there is no room for these keys to stay put, and beside the work there never is.
+    val savesPinned = !landscape && !isLargeText()
     // These go before the darkroom's own handler, which closes the photo, and the last one goes first.
     BackHandler(enabled = expanded && !landscape && !missing) { adjusting = false }
     BackHandler(enabled = choosing != null, onBack = close)
@@ -120,18 +124,29 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
                         )
                     },
                     actions = {
+                        if (savesPinned) FrameActions(model, frame, missing)
                         if (!missing) {
                             PrintActions(model, recipe, expanded.takeUnless { landscape }) { adjusting = !adjusting }
+                        } else if (savesPinned) {
+                            Spacer(Modifier.height(8.dp))
                         }
                     },
+                    // On an S23, all adjustments of a film with grain fit into this.
+                    share = if (expanded && savesPinned) .68f else .6f,
+                    fadeBeside = true,
                 ) {
                     model.unremembered?.let { StatusText(it.text, it.failed, MaterialTheme.typography.bodySmall) }
-                    StatusLine(
-                        model.status,
-                        hint = if (missing) missingNote(savable = frame.scan is Scan.Ready)
-                        else "The ${negative.size.megabytes} DNG keeps its metadata and any location.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    val status = @Composable {
+                        StatusLine(
+                            model.status,
+                            hint = if (missing) missingNote(savable = frame.scan is Scan.Ready)
+                            else "The ${negative.size.megabytes} DNG keeps its metadata and any location.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    // The adjustments need the room more than a hint does, but not more than news.
+                    val hintLast = expanded && !landscape && !missing && model.status == null
+                    if (!hintLast) status()
                     if (!missing) {
                         DevelopControls(model, recipe, open = expanded || landscape, parameter) { parameter = it }
                     }
@@ -139,7 +154,8 @@ private fun OpenFrame(model: DarkroomModel, frame: Frame) {
                     ModeBar(InspectionMode.Frame, enabled = frame.shown != null) {
                         model.inspect(it, zoom.focus.x, zoom.focus.y)
                     }
-                    FrameActions(model, frame, missing)
+                    if (hintLast) status()
+                    if (!savesPinned) FrameActions(model, frame, missing)
                 }
             }
         }
