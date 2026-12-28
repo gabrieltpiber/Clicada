@@ -333,7 +333,7 @@ internal class DarkroomModel(
         perform(
             origin = null,
             Task.Delete,
-            failure = { "Photo ${frameLabel(number)} couldn't be deleted completely. CamApp will try again." },
+            failure = { "Photo ${frameLabel(number)} couldn't be deleted completely. clicada will try again." },
         ) {
             try {
                 rendering?.cancelAndJoin() // It may still be reading the original.
@@ -795,6 +795,7 @@ internal class DarkroomModel(
             PublishResult.Published ->
                 "${scan.recipe.label} JPEG of ${negative.label} saved to the $GALLERY_FOLDER album in Gallery."
             PublishResult.AlreadyThere -> "Already in the $GALLERY_FOLDER album in Gallery."
+            PublishResult.InOldAlbum -> "Already in the $OLD_GALLERY_FOLDER album in Gallery."
         }
     }
 
@@ -861,15 +862,15 @@ internal fun queueOf(app: Application): FrameQueue =
     FrameQueue.of(app, Recipe().format(), Recipes(File(app.noBackupFilesDir, "recipes")))
 
 private fun lookNotKept() =
-    Notice("CamApp couldn't remember the look of this photo. Check free storage.", failed = true)
+    Notice("clicada couldn't remember the look of this photo. Check free storage.", failed = true)
 
 private fun grainNotKept() = Notice(
-    "CamApp couldn't keep this photo with its grain. Save the JPEG before you close it, or free up storage and come back.",
+    "clicada couldn't keep this photo with its grain. Save the JPEG before you close it, or free up storage and come back.",
     failed = true,
 )
 
 private fun lookNotSaved(look: Look) = Notice(
-    "New photos start as ${look.label} only until CamApp restarts. Check free storage, then choose it again.",
+    "New photos start as ${look.label} only until clicada restarts. Check free storage, then choose it again.",
     failed = true,
 )
 

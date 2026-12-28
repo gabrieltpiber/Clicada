@@ -55,7 +55,7 @@ abstract class BuildEngine : DefaultTask() {
             environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
             commandLine("cargo", "ndk", "--platform", minSdk.get(), "--output-dir", libraries.get().asFile.path)
             abis.get().sorted().forEach { args("--target", it) }
-            args("build", "--release", "--locked", "--package", "camapp-engine-android")
+            args("build", "--release", "--locked", "--package", "clicada-engine-android")
         }
     }
 }
