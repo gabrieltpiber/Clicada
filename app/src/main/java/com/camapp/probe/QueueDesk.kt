@@ -3,7 +3,9 @@ package com.camapp.probe
 import android.database.sqlite.SQLiteException
 import com.camapp.probe.queue.CachedScan
 import com.camapp.probe.queue.FrameQueue
+import com.camapp.probe.queue.Kept
 import com.camapp.probe.queue.QueueFrame
+import com.camapp.probe.queue.Stage
 import com.camapp.probe.resources.Phone
 import com.camapp.probe.resources.ResourceGate
 import com.camapp.probe.resources.ResourceState
@@ -36,21 +38,21 @@ private val recipeChanges = Mutex()
  * The darkroom's side of the [queue]: keeps its worker running and speaks of originals instead of
  * numbers. Works in [scope], which has to be on the main thread. New originals go through [intake],
  * which outlives this. What storage gets in the way of, and nothing else tells the user, goes to
- * [onTrouble].
+ * [onTrouble]. [render] has to call its last parameter after each band, which rests if the phone is warm.
  */
 internal class QueueDesk(
     private val queue: FrameQueue,
     private val intake: Intake,
     phone: Phone,
     private val scope: CoroutineScope,
-    render: suspend (File, Recipe) -> ByteArray,
+    render: suspend (File, Recipe, onProgress: (done: Int, total: Int) -> Unit) -> ByteArray,
     private val onTrouble: (String) -> Unit,
 ) : AutoCloseable {
     private val gate = ResourceGate(phone)
     private val editorOpen = MutableStateFlow(false)
     private val worker = DevelopmentWorker(queue, gate, editorOpen) { frame ->
         val recipe = requireNotNull(Recipe.parse(frame.recipe)) { "clicada no longer knows the look of this photo." }
-        render(frame.original, recipe)
+        render(frame.original, recipe, gate.state::restBetweenBands)
     }
 
     /** The strip, newest first, or null until it has been read. */
@@ -63,6 +65,9 @@ internal class QueueDesk(
 
     /** See [Intake.waiting]. */
     val waitingToJoin: StateFlow<Set<File>> get() = intake.waiting
+
+    /** See [Intake.problems]. */
+    val captureProblems: StateFlow<List<CaptureProblem>> get() = intake.problems
 
     init {
         scope.launch { worker.run() }
@@ -88,16 +93,32 @@ internal class QueueDesk(
 
     /** Develops a failed frame again, with the recipe it has or else the default one. */
     fun retryFrame(number: Long) = change {
-        queue.frames.first().find { it.number == number }?.let {
-            queue.develop(number, (Recipe.parse(it.recipe) ?: Recipe()).format())
+        // By now the editor may have given it another recipe, or a scan.
+        recipeChanges.withLock {
+            queue.frames.first().find { it.number == number && it.stage == Stage.Failed }?.let {
+                queue.develop(number, (Recipe.parse(it.recipe) ?: Recipe()).format())
+            }
         }
     }
 
     /** See [Intake.add]. Can be called from any thread, even after the darkroom closed. */
-    fun enlistLater(original: File) = intake.add(original)
+    fun enlistLater(original: File, recipe: Recipe) = intake.add(original, recipe.format())
+
+    /** See [Intake.report]. Can be called from any thread, even after the darkroom closed. */
+    fun report(problem: CaptureProblem) = intake.report(problem)
+
+    fun dismissCaptureProblems() = intake.dismissProblems()
+
+    /**
+     * Has the queue look at how much space it needs, so that [FrameQueue.hasRoomNow] doesn't have to assume the
+     * worst. If storage fails, it still does.
+     */
+    suspend fun takeStock() {
+        unlessStorageFails { queue.hasRoom(0) }
+    }
 
     /** See [Intake.enlist]. */
-    suspend fun enlist(original: File): Boolean = intake.enlist(original)
+    suspend fun enlist(original: File, recipe: Recipe): Boolean = intake.enlist(original, recipe.format())
 
     /** The frame of [original] as the queue has it now, as [frames] may lag behind. Null if storage fails. */
     suspend fun find(original: File): QueueFrame? = unlessStorageFails { queue.find(original) }
@@ -109,20 +130,57 @@ internal class QueueDesk(
         frame?.let { Recipe.parse(it.recipe) }
     }
 
-    /** Has the queue develop [original] with [recipe] from now on. Returns false if storage fails. */
-    suspend fun setRecipe(original: File, recipe: Recipe): Boolean = recipeChanges.withLock {
-        // Off the main thread between the two steps too. Only once locked, or calls could overtake each other.
+    /**
+     * Has the queue develop [original] with [recipe] from now on, but without its grain, and keep the
+     * [jpeg] that the editor made with it, so that nobody has to make it again. The queue itself never makes
+     * one with grain. If the [lookIsKnown], the queue should have the recipe already, and a photo that has
+     * got another one since is left alone.
+     *
+     * Whatever is asked for later, such as [dropGrain], also comes later. See [FrameQueue.keepScan].
+     */
+    suspend fun keep(original: File, recipe: Recipe, jpeg: ByteArray, lookIsKnown: Boolean): Kept =
+        recipeChanges.withLock {
+            // Off the main thread, but only once locked, or calls could overtake each other.
+            withContext(Dispatchers.IO) {
+                val smooth = recipe.copy(grain = false).format()
+                unlessStorageFails {
+                    queue.keepScan(original, smooth, jpeg, madeWith = recipe.format(), onlyIfCurrent = lookIsKnown)
+                } ?: Kept.Nothing
+            }
+        }
+
+    /**
+     * Has the queue give up the scan of [original] if that has grain, whatever its look. Without it the
+     * photo opens smooth, even before anyone has developed it like that. Returns false if storage fails.
+     */
+    suspend fun dropGrain(original: File): Boolean = recipeChanges.withLock {
+        unlessStorageFails {
+            queue.redevelop(original) { grainyRecipe(it)?.copy(grain = false)?.format() }
+            true
+        } ?: false
+    }
+
+    /** The recipe that a scan was [madeWith], if it has grain. */
+    private fun grainyRecipe(madeWith: String): Recipe? = Recipe.parse(madeWith)?.takeIf { it.grain }
+
+    /**
+     * The scan with grain that the editor made of [original], unless the queue is to replace it by now.
+     * Without one that can be read, the photo is to open smooth, as grain takes a while.
+     */
+    suspend fun grainScan(original: File): Scan.Ready? = recipeChanges.withLock {
         withContext(Dispatchers.IO) {
-            unlessStorageFails {
-                queue.find(original)?.let { queue.develop(it.number, recipe.format()) }
-                true
-            } ?: false
+            try {
+                val scan = find(original)?.takeIf { it.stage == Stage.Ready }?.scan
+                scan?.let { grainyRecipe(it.recipe) }?.let { cachedScan(original, it) }
+            } catch (_: OutOfMemoryError) {
+                null
+            }
         }
     }
 
     /**
-     * The scan that the queue has already made of [original] with [recipe]. If that turns out to be
-     * damaged, the queue makes another one later.
+     * The scan that the queue already has of [original] with exactly this [recipe]. If that turns out to
+     * be damaged, the queue makes another one later, without grain.
      */
     suspend fun cachedScan(original: File, recipe: Recipe): Scan.Ready? = unlessStorageFails {
         val wanted = recipe.format()

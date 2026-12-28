@@ -4,7 +4,7 @@ use std::ffi::{CStr, CString};
 use std::panic::{self, AssertUnwindSafe};
 
 use clicada_engine::Error;
-use jni_sys::{JNI_FALSE, JNIEnv, jmethodID, jobject};
+use jni_sys::{JNI_FALSE, JNIEnv, jint, jmethodID, jobject};
 
 /// Calls a function of the table that every JNI environment points to.
 macro_rules! call {
@@ -95,16 +95,39 @@ impl Java {
         if object.is_null() {
             return Err(Failure::Misused(c"There is nothing to run."));
         }
-        // SAFETY: `env` is valid and nothing is pending. All strings end in a zero.
-        let run = unsafe {
-            let class = call!(self.env, FindClass, c"java/lang/Runnable".as_ptr());
+        let run = self.method(c"java/lang/Runnable", c"run", c"()V")?;
+        Ok(Runnable { java: self, object, run })
+    }
+
+    /// # Safety
+    ///
+    /// `object` must be null or a reference to a `RenderProgress` of NeutralRenderer.kt, valid for as
+    /// long as the result.
+    pub unsafe fn progress(&self, object: jobject) -> Result<Progress<'_>, Failure> {
+        if object.is_null() {
+            return Err(Failure::Misused(c"There is nobody to report to."));
+        }
+        let class = c"com/camapp/probe/render/RenderProgress";
+        let on_progress = self.method(class, c"onProgress", c"(II)V")?;
+        Ok(Progress { java: self, object, on_progress })
+    }
+
+    /// Finds a method of a class or interface. It can be called for as long as there is an object
+    /// of that class.
+    fn method(&self, class: &CStr, name: &CStr, signature: &CStr) -> Result<jmethodID, Failure> {
+        // SAFETY: `env` is valid and nothing is pending, as every failure ends the work. All strings
+        // end in a zero. The class is only let go of once, which is allowed even if looking for the
+        // method threw an exception.
+        let method = unsafe {
+            let class = call!(self.env, FindClass, class.as_ptr());
             if class.is_null() {
                 return Err(Failure::Thrown);
             }
-            let (name, signature) = (c"run", c"()V");
-            call!(self.env, GetMethodID, class, name.as_ptr(), signature.as_ptr())
+            let method = call!(self.env, GetMethodID, class, name.as_ptr(), signature.as_ptr());
+            call!(self.env, DeleteLocalRef, class);
+            method
         };
-        if run.is_null() { Err(Failure::Thrown) } else { Ok(Runnable { java: self, object, run }) }
+        if method.is_null() { Err(Failure::Thrown) } else { Ok(method) }
     }
 }
 
@@ -121,6 +144,26 @@ impl Runnable<'_> {
         // SAFETY: `env` and `object` are valid, nothing is pending because every failure ends the
         // work, and `run` is a method of this object that takes and returns nothing.
         unsafe { call!(env, CallVoidMethod, self.object, self.run) };
+        if self.java.has_thrown() { Err(Failure::Thrown) } else { Ok(()) }
+    }
+}
+
+/// A `RenderProgress` of NeutralRenderer.kt.
+pub struct Progress<'a> {
+    java: &'a Java,
+    object: jobject,
+    on_progress: jmethodID,
+}
+
+impl Progress<'_> {
+    /// Tells Java that `done` bands of `total` are in the bitmap.
+    pub fn report(&self, done: usize, total: usize) -> Result<(), Failure> {
+        let env = self.java.env;
+        // A frame has at most 8192 rows, and no more bands than that.
+        let (done, total) = (done as jint, total as jint);
+        // SAFETY: `env` and `object` are valid, nothing is pending because every failure ends the
+        // work, and `on_progress` is a method of this object that takes two ints and returns nothing.
+        unsafe { call!(env, CallVoidMethod, self.object, self.on_progress, done, total) };
         if self.java.has_thrown() { Err(Failure::Thrown) } else { Ok(()) }
     }
 }

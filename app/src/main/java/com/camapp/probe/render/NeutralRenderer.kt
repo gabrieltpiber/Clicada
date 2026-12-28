@@ -11,6 +11,16 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 
 /**
+ * Hears how many bands of a render are in its bitmap.
+ *
+ * The engine looks up `com/camapp/probe/render/RenderProgress.onProgress(II)V` by name through JNI. If
+ * minification is ever enabled, R8 needs a rule to keep both names.
+ */
+internal fun interface RenderProgress {
+    fun onProgress(done: Int, total: Int)
+}
+
+/**
  * Develops a Camera2 DNG into an upright sRGB scan of its default crop, plain or in the [Look] of a
  * film. The work is done by the Rust engine in engine/.
  *
@@ -18,6 +28,12 @@ import java.security.MessageDigest
  * IllegalArgumentException whose message can be shown, and one that can't be read with an IOException.
  */
 internal object NeutralRenderer {
+    /** Leaves cores for the camera and the screen. */
+    const val DEFAULT_THREADS = 3
+
+    /** The most that the engine takes, which has the same number in engine/android/src/film.rs. */
+    const val MAX_THREADS = 8
+
     private const val SEED_CHUNK_BYTES = 1 shl 20
 
     init {
@@ -42,23 +58,31 @@ internal object NeutralRenderer {
      * crystals, whatever the [adjustments]. [Look.Neutral] isn't film, so it never has any and ignores
      * the adjustments.
      *
-     * Calls [checkActive] on this thread, at least once for each band and more often on film. It can
-     * throw to abandon the render.
+     * Film develops on so many [threads], from 1 to [MAX_THREADS] and with this one among them. Their
+     * number changes no pixel. [Look.Neutral] only ever takes this one.
+     *
+     * Calls [checkActive] on this thread, at least once for each band and more often on film. After each
+     * band it calls [onProgress] on this thread too, with how many are done and how many there are in
+     * all. The last call has done equal to total. The first can take a while with [grain], as the file is
+     * read for its seed before. Either can throw to abandon the render.
      */
     fun render(
         file: File,
         look: Look,
         grain: Boolean = false,
         adjustments: Adjustments = Adjustments(),
+        threads: Int = DEFAULT_THREADS,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
         checkActive: () -> Unit = {},
-    ): Bitmap = develop(file, look, grain, adjustments, region = null, checkActive)
+    ): Bitmap = develop(file, look, grain, adjustments, region = null, threads, onProgress, checkActive)
 
     /**
      * Renders no more than a [region] of the upright scan that [render] makes of the same file, with
      * the same pixels and the same crystals. The bitmap is as large as the region. Fails with an
      * IllegalArgumentException if the region leaves the scan.
      *
-     * Calls [checkActive] like [render].
+     * Takes [threads] and calls [onProgress] and [checkActive] like [render]. The bands are those of the
+     * region.
      */
     fun renderRegion(
         file: File,
@@ -66,8 +90,10 @@ internal object NeutralRenderer {
         grain: Boolean = false,
         adjustments: Adjustments = Adjustments(),
         region: Region,
+        threads: Int = DEFAULT_THREADS,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
         checkActive: () -> Unit = {},
-    ): Bitmap = develop(file, look, grain, adjustments, region, checkActive)
+    ): Bitmap = develop(file, look, grain, adjustments, region, threads, onProgress, checkActive)
 
     /** Develops the whole scan if there is no [region]. */
     private fun develop(
@@ -76,9 +102,12 @@ internal object NeutralRenderer {
         grain: Boolean,
         adjustments: Adjustments,
         region: Region?,
+        threads: Int,
+        onProgress: (done: Int, total: Int) -> Unit,
         checkActive: () -> Unit,
-    ): Bitmap =
-        file.openToRead().use { dng ->
+    ): Bitmap {
+        require(threads in 1..MAX_THREADS) { "A photo develops on 1 to $MAX_THREADS threads, not $threads." }
+        return file.openToRead().use { dng ->
             val hasCrystals = grain && look.film
             // Refuses a photo too small for crystals before the whole file is read for their seed.
             val size = dng.measure(look, adjustments, hasCrystals)
@@ -92,7 +121,7 @@ internal object NeutralRenderer {
                 with(adjustments) {
                     developRegion(
                         dng.fd, bitmap, look.id, stops, kelvin, glow, lift, hasCrystals, seed,
-                        part.left, part.top, part.width, part.height, checkActive,
+                        part.left, part.top, part.width, part.height, threads, checkActive, onProgress,
                     )
                 }
             } catch (failure: Throwable) {
@@ -101,6 +130,7 @@ internal object NeutralRenderer {
             }
             bitmap
         }
+    }
 
     private fun File.openToRead() = ParcelFileDescriptor.open(this, ParcelFileDescriptor.MODE_READ_ONLY)
 
@@ -148,7 +178,7 @@ internal object NeutralRenderer {
 
     /**
      * Fills [bitmap], which has the size of the region from [left] to [height]. [seed] places the
-     * crystals, and only matters with [grain].
+     * crystals, and only matters with [grain]. Calls back on this thread only.
      */
     private external fun developRegion(
         dng: Int,
@@ -164,6 +194,8 @@ internal object NeutralRenderer {
         top: Int,
         width: Int,
         height: Int,
+        threads: Int,
         checkActive: Runnable,
+        progress: RenderProgress,
     )
 }

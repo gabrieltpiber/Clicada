@@ -188,6 +188,61 @@ fn threads_and_cancelling_do_not_change_the_grain() {
     }
 }
 
+/// T8 for all layers at once: they get the sums that each gets on its own, whatever the threads and
+/// however often it was cancelled before. Each has its own light, or two could be swapped unnoticed.
+#[test]
+fn pooling_the_layers_does_not_change_the_grain() {
+    // 25 blocks in each layer.
+    const BLOCKS: usize = 25;
+    let region = Region { x: 2100, y: 1700, width: 300, height: 290 };
+    let grain = grain(12, 4000, 3000);
+    let light = |layer: Layer, x: u32, y: u32| uneven_light(x + 100 * layer as u32, y);
+    let windows = LAYERS.map(|layer| grain.window(layer, region));
+    let expected = {
+        let mut alone = Developer::new(&grain, 1).unwrap();
+        LAYERS.map(|layer| {
+            let window = windows[layer as usize];
+            develop(&mut alone, window, layer, region, |x, y| light(layer, x, y))
+        })
+    };
+    let codes = LAYERS.map(|layer| codes(windows[layer as usize], |x, y| light(layer, x, y)));
+    let latents = LAYERS.map(|layer| {
+        let window = windows[layer as usize];
+        Latent::new(window, &codes[layer as usize], window.width as usize)
+    });
+
+    for threads in [1, 3, 5, 8] {
+        let mut developer = Developer::new(&grain, threads).unwrap();
+        let mut sums = [(); 3].map(|()| vec![u32::MAX; region.pixels()]);
+        for allowed in [0, 1, BLOCKS + 1] {
+            // Only a lone thread is sure to check that often, and to be in the second layer by then.
+            if allowed > 1 && threads > 1 {
+                continue;
+            }
+            let mut checks = 0;
+            let layers = sums.each_mut().map(Vec::as_mut_slice);
+            let cancelled = developer.develop_layers(latents, region, layers, || {
+                checks += 1;
+                if checks > allowed { Err("cancelled") } else { Ok(()) }
+            });
+            assert_eq!((cancelled, checks), (Err("cancelled"), allowed + 1));
+            let done = sums.each_ref().map(|sums| developed(sums));
+            match (allowed, threads) {
+                (0, _) => assert_eq!(done, [0; 3], "on {threads} threads"),
+                (1, 1) => assert_eq!(done, [64 * 64, 0, 0]),
+                (_, 1) => assert_eq!(done, [region.pixels(), 64 * 64, 0]),
+                _ => assert!(done[2] < region.pixels(), "{threads} threads went on"),
+            }
+        }
+
+        let layers = sums.each_mut().map(Vec::as_mut_slice);
+        developer.develop_layers(latents, region, layers, carry_on).unwrap();
+        for ((layer, sums), expected) in LAYERS.into_iter().zip(&sums).zip(&expected) {
+            assert!(sums == expected, "{layer:?} on {threads} threads");
+        }
+    }
+}
+
 fn developed(sums: &[u32]) -> usize {
     sums.iter().filter(|&&sum| sum != u32::MAX).count()
 }
@@ -315,7 +370,23 @@ fn misuse_fails_up_front() {
         assert!(fails(&latent, wrong, wrong.pixels().min(100)), "{wrong:?}");
     }
     assert!(fails(&latent, good, 99), "too few sums");
-    assert!(fails(&Latent::new(good, &codes, 10), good, 100), "a latent without a border");
+    let bare = Latent::new(good, &codes, 10);
+    assert!(fails(&bare, good, 100), "a latent without a border");
+
+    // Nor do the first layers start if only the last is wrong.
+    for (blue, blue_sums) in [(bare, 100), (latent, 99)] {
+        let mut sums = [100, 100, blue_sums].map(|sums| vec![7; sums]);
+        let mut started = false;
+        let failed = panics(&mut || {
+            let layers = sums.each_mut().map(Vec::as_mut_slice);
+            let check = || {
+                started = true;
+                carry_on()
+            };
+            developer.develop_layers([latent, latent, blue], good, layers, check).unwrap();
+        });
+        assert!(failed && !started && sums.iter().flatten().all(|&sum| sum == 7));
+    }
 
     for (wrong, codes, stride) in [
         ([0, 0, 0, 5], 100, 10),

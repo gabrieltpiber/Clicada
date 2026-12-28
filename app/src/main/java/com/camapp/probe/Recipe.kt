@@ -4,11 +4,17 @@ import com.camapp.probe.render.Adjustments
 import com.camapp.probe.render.Look
 
 /**
+ * What photos start with until the user picks something else in [NewPhotoLook], and what a photo gets if
+ * its own recipe can't be known.
+ */
+internal val factoryLook = Look.Daylight
+
+/**
  * What to make of a negative. Only film can have [grain] or [adjustments], so use [of] where the look
  * may not be one.
  */
 internal data class Recipe(
-    val look: Look = Look.Tungsten,
+    val look: Look = factoryLook,
     val grain: Boolean = false,
     val adjustments: Adjustments = Adjustments(),
 ) {

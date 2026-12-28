@@ -1,5 +1,7 @@
 package com.camapp.probe
 
+import com.camapp.probe.queue.RecipeNotes
+import com.camapp.probe.render.Look
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -14,11 +16,14 @@ class NegativesTest {
     @get:Rule val folder = TemporaryFolder()
 
     private var verdict: (File) -> Unit = {}
-    private val negatives by lazy { Negatives(folder.root) { verdict(it) } }
+    private var syncDirectory: (File) -> Unit = {}
+    private val notes by lazy { RecipeNotes(folder.root) { syncDirectory(it) } }
+    private val negatives by lazy { Negatives(folder.root, { verdict(it) }, notes) }
     private val dng = ByteArray(5000) { (it * 7).toByte() }
+    private val silver = Recipe(Look.Silver)
 
     @Test fun keepsEveryByteOfAnImport() {
-        val saved = negatives.admit(dng.inputStream())
+        val saved = admit()
 
         assertArrayEquals(dng, saved.readBytes())
         val listed = negatives.list().single()
@@ -29,8 +34,8 @@ class NegativesTest {
     }
 
     @Test fun importsTheSameFileTwiceAsSeparateOriginals() {
-        negatives.admit(dng.inputStream())
-        negatives.admit(dng.inputStream())
+        admit()
+        admit()
 
         assertEquals(2, negatives.list().size)
     }
@@ -42,10 +47,77 @@ class NegativesTest {
             judged = files()
         }
 
-        val saved = negatives.admit(dng.inputStream())
+        val saved = admit()
 
         assertEquals(listOf("${saved.nameWithoutExtension}.part"), judged)
-        assertEquals(listOf(saved.name), files())
+        assertEquals(listOf(saved.name, noteOf(saved)), files())
+    }
+
+    /** At any moment that the app could stop, an original without its note must not be there. */
+    @Test fun anOriginalIsNeverThereWithoutItsRecipe() {
+        var synced = emptyList<String>()
+        syncDirectory = { synced = files() }
+
+        val saved = admit()
+
+        assertEquals(listOf("${saved.nameWithoutExtension}.part", noteOf(saved)), synced)
+        assertEquals(silver.format(), notes.find(saved))
+    }
+
+    /** It can be imported again, which is better than finding it with another look one day. */
+    @Test fun refusesAnImportWhoseRecipeCannotBeNoted() {
+        val full = IOException("No space left")
+        syncDirectory = { throw full }
+
+        val refusal = assertThrows(IllegalArgumentException::class.java) { admit() }
+
+        assertSame(full, refusal.cause)
+        assertTrue(refusal.message, "look" in refusal.message.orEmpty())
+        assertEquals(emptyList<String>(), files())
+
+        syncDirectory = {}
+        assertEquals(silver.format(), notes.find(admit()))
+    }
+
+    /** It can't be taken again. */
+    @Test fun keepsACaptureWhoseRecipeCannotBeNotedAndSaysSo() {
+        syncDirectory = { throw IOException("No space left") }
+
+        val capture = capture()
+
+        assertFalse(capture.noted)
+        assertArrayEquals(dng, capture.file.readBytes())
+        assertEquals(capture.file, negatives.list().single().file)
+    }
+
+    @Test fun notesTheRecipeOfACapture() {
+        val capture = capture()
+
+        assertTrue(capture.noted)
+        assertFalse(negatives.list().single().imported)
+        assertEquals(silver.format(), notes.find(capture.file))
+    }
+
+    @Test fun anImportNeedsRoomToDevelopButAPhotoThatWasTakenIsKept() {
+        val asked = mutableListOf<Long>()
+        val full = Negatives(folder.root, {}, notes) { asked += it; false }
+
+        val refusal = assertThrows(IllegalArgumentException::class.java) { full.admit(dng.inputStream(), silver) }
+
+        assertEquals(LOW_STORAGE, refusal.message)
+        assertEquals(listOf(96L shl 20), asked)
+        assertEquals(emptyList<String>(), files())
+
+        val taken = full.capture(dng.size.toLong(), silver) { it.write(dng) }
+        assertArrayEquals(dng, taken.file.readBytes())
+    }
+
+    @Test fun dropsACaptureThatCannotBeWritten() {
+        assertThrows(IOException::class.java) {
+            negatives.capture(dng.size.toLong(), silver) { throw IOException("No space left") }
+        }
+
+        assertEquals(emptyList<String>(), files())
     }
 
     @Test fun dropsWhateverIsRefused() {
@@ -53,13 +125,13 @@ class NegativesTest {
         for (refusal in refusals) {
             verdict = { throw refusal }
 
-            assertSame(refusal, assertThrows(refusal.javaClass) { negatives.admit(dng.inputStream()) })
+            assertSame(refusal, assertThrows(refusal.javaClass) { admit() })
             assertEquals(emptyList<String>(), files())
         }
     }
 
     @Test fun dropsAnEmptyFile() {
-        assertThrows(IllegalStateException::class.java) { negatives.admit(ByteArray(0).inputStream()) }
+        assertThrows(IllegalStateException::class.java) { admit(ByteArray(0).inputStream()) }
 
         assertEquals(emptyList<String>(), files())
     }
@@ -68,7 +140,7 @@ class NegativesTest {
         val endless = Endless()
         verdict = { fail("Judged a file that was cut off") }
 
-        val refusal = assertThrows(IllegalArgumentException::class.java) { negatives.admit(endless) }
+        val refusal = assertThrows(IllegalArgumentException::class.java) { admit(endless) }
 
         assertTrue(refusal.message, "96 MiB" in refusal.message.orEmpty())
         assertTrue("Read ${endless.served} bytes", endless.served < (97L shl 20))
@@ -81,7 +153,7 @@ class NegativesTest {
         }
 
         assertThrows(IOException::class.java) {
-            negatives.admit(SequenceInputStream(dng.copyOf(100).inputStream(), broken))
+            admit(SequenceInputStream(dng.copyOf(100).inputStream(), broken))
         }
 
         assertEquals(emptyList<String>(), files())
@@ -89,12 +161,14 @@ class NegativesTest {
 
     /** The camera may be writing its own .part file at the same time. */
     @Test fun clearsOnlyTheLeftoversOfEarlierImports() {
-        file("CAM_1_1.part")
-        file("IMP_1_1.part")
+        for (name in listOf("CAM_1_1", "IMP_1_1")) {
+            file("$name.part")
+            file("$name.recipe")
+        }
 
-        val saved = negatives.admit(dng.inputStream())
+        val saved = admit()
 
-        assertEquals(listOf("CAM_1_1.part", saved.name), files())
+        assertEquals(listOf("CAM_1_1.part", "CAM_1_1.recipe", saved.name, noteOf(saved)), files())
     }
 
     @Test fun listsNewestFirstWhateverTheSource() {
@@ -108,6 +182,12 @@ class NegativesTest {
     }
 
     @Test fun findsNothingForAMissingName() = assertNull(negatives.find("CAM_1_1.dng"))
+
+    private fun capture() = negatives.capture(dng.size.toLong(), silver) { it.write(dng) }
+
+    private fun admit(source: InputStream = dng.inputStream()) = negatives.admit(source, silver)
+
+    private fun noteOf(original: File) = "${original.nameWithoutExtension}.recipe"
 
     private fun file(name: String) = File(folder.root, name).apply { writeText("x") }
 

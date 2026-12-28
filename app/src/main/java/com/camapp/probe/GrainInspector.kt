@@ -1,6 +1,5 @@
 package com.camapp.probe
 
-import android.graphics.Bitmap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -74,7 +73,7 @@ internal class GrainInspector(
     private val scope: CoroutineScope,
     private val lane: CoroutineDispatcher,
     private val desk: QueueDesk,
-    private val render: (File, Recipe, Region, checkActive: () -> Unit) -> Bitmap,
+    private val render: RenderPart,
     private val frame: () -> Frame?,
 ) {
     /**
@@ -87,6 +86,7 @@ internal class GrainInspector(
     private var target = saved.get<String>(TARGET)?.let { LoupeTarget.parse(it) }
     private var comparing = false
     private var job: Job? = null
+    private var onHold = false
 
     /** The last fields of this photo, newest first. */
     private var fields = emptyList<Field>()
@@ -111,6 +111,12 @@ internal class GrainInspector(
         if (view?.comparable != true) return
         comparing = !comparing
         update()
+    }
+
+    /** Stops rendering, or carries on with what is still on its way. */
+    fun setPaused(paused: Boolean) {
+        onHold = paused
+        if (paused) job?.cancel() else if (view?.outcome == Inspection.Outcome.Waiting) update()
     }
 
     /** Asks again for what is on screen or on its way. */
@@ -167,9 +173,11 @@ internal class GrainInspector(
             show(Inspection.Outcome.Ready)
         } else {
             show(Inspection.Outcome.Waiting)
-            // Until the photo itself is developed, the lane is taken. Then this is called again.
-            if (frame.scan == Scan.Developing) return
+            // Until the photo itself is developed, the lane is taken. Then this is called again, as it is
+            // after a pause.
+            if (onHold || frame.scan == Scan.Developing) return
             job = scope.launch {
+                desk.checkResources()
                 val outcome = try {
                     val image = develop(frame.negative.file, recipe, loupe.region)
                     ensureActive()
@@ -184,6 +192,8 @@ internal class GrainInspector(
                     throw e
                 } catch (e: IllegalArgumentException) { // The engine words these for people.
                     unavailable(mode, e.message ?: "It can't be developed like this any more.")
+                } catch (e: TooWarmException) {
+                    failed(e.reason)
                 } catch (_: Exception) {
                     failed("The file couldn't be read.")
                 } catch (_: OutOfMemoryError) {
@@ -198,7 +208,10 @@ internal class GrainInspector(
 
     /** Returns null if the original is gone. */
     private suspend fun develop(original: File, recipe: Recipe, region: Region): ImageBitmap? = withContext(lane) {
-        desk.withOriginal(original) { render(it, recipe, region) { ensureActive() }.asImageBitmap() }
+        desk.withOriginal(original) {
+            val pace = EditorPace(desk.resources, ensureActive = { ensureActive() })
+            render(it, recipe, region, pace::checkActive, pace.threads, pace::onProgress).asImageBitmap()
+        }
     }
 }
 
