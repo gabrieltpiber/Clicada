@@ -74,6 +74,9 @@ internal class GrainInspector(
         private set
 
     private var target = saved.get<String>(TARGET)?.let { LoupeTarget.parse(it) }
+
+    /** Whether it has a place to look at, even while there is no [view] of it. */
+    val open: Boolean get() = target != null
     private var comparing = false
     private var job: Job? = null
     private var onHold = false
@@ -164,9 +167,9 @@ internal class GrainInspector(
             show(Inspection.Outcome.Ready)
         } else {
             show(Inspection.Outcome.Waiting)
-            // Until the photo itself is developed, the lane is taken. Then this is called again, as it is
-            // after a pause.
-            if (onHold || frame.scan is Scan.Developing) return
+            // Until the photo itself is developed, the lane is taken, unless that yields. Then this is called again, as
+            // it is after a pause.
+            if (onHold || frame.scan is Scan.Developing && !frame.yieldsToInspector) return
             job = scope.launch {
                 val rendered = renderer.render(
                     frame.negative.file,

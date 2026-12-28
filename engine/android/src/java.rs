@@ -4,7 +4,7 @@ use std::ffi::{CStr, CString};
 use std::panic::{self, AssertUnwindSafe};
 
 use clicada_engine::Error;
-use jni_sys::{JNI_FALSE, JNIEnv, jlong, jmethodID, jobject};
+use jni_sys::{JNI_FALSE, JNIEnv, jbyteArray, jlong, jmethodID, jobject, jsize};
 
 /// Calls a function of the table that every JNI environment points to.
 macro_rules! call {
@@ -119,6 +119,21 @@ impl Java {
         }
         let accept = self.method(c"java/util/function/LongConsumer", c"accept", c"(J)V")?;
         Ok(Progress { java: self, object, accept })
+    }
+
+    /// A new array for Java with a copy of `bytes`.
+    pub fn byte_array(&self, bytes: &[u8]) -> Result<jbyteArray, Failure> {
+        let length = jsize::try_from(bytes.len()).map_err(|_| Error::OutOfMemory)?;
+        // SAFETY: `env` is valid and nothing is pending, as every failure ends the work. The array is as long as
+        // `bytes`, and a byte of Java is a byte. Without room for it, an exception is pending instead.
+        unsafe {
+            let array = call!(self.env, NewByteArray, length);
+            if array.is_null() {
+                return Err(Failure::Thrown);
+            }
+            call!(self.env, SetByteArrayRegion, array, 0, length, bytes.as_ptr().cast());
+            Ok(array)
+        }
     }
 
     /// Finds a method of a class or interface. It can be called for as long as there is an object

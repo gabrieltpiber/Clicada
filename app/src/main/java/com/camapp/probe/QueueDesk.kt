@@ -108,7 +108,7 @@ internal class QueueDesk(
         // By now the editor may have given it another recipe, or a scan.
         recipeChanges.withLock {
             queue.frames.first().find { it.original == original && it.stage == Stage.Failed }?.let {
-                queue.develop(original, (Recipe.parse(it.recipe) ?: Recipe()).format())
+                queue.develop(original, (Recipe.parse(it.recipe) ?: Recipe.starting()).format())
             }
         }
     }
@@ -151,10 +151,9 @@ internal class QueueDesk(
         find(original) ?: frames.value?.find { it.original == original }
 
     /**
-     * Has the queue develop [original] with [recipe] from now on, but without its grain, and keep the
-     * [jpeg] that the editor made with it, so that nobody has to make it again. The queue itself never makes
-     * one with grain. If the [lookIsKnown], the queue should have the recipe already, and a photo that has
-     * got another one since is left alone.
+     * Has the queue develop [original] with [recipe] from now on, or what is [queued][Recipe.queued] for it, and keep
+     * the [jpeg] that the editor made with it, so that nobody has to make it again. If the [lookIsKnown], the queue
+     * should have the recipe already, and a photo that has got another one since is left alone.
      *
      * Whatever is asked for later, such as [dropGrain], also comes later. See [FrameQueue.keepScan].
      */
@@ -162,36 +161,40 @@ internal class QueueDesk(
         recipeChanges.withLock {
             // Off the main thread, but only once locked, or calls could overtake each other.
             withContext(Dispatchers.IO) {
-                val smooth = recipe.smooth.format()
+                val queued = recipe.queued.format()
                 unlessStorageFails {
-                    queue.keepScan(original, smooth, jpeg, madeWith = recipe.format(), onlyIfCurrent = lookIsKnown)
+                    queue.keepScan(original, queued, jpeg, madeWith = recipe.format(), onlyIfCurrent = lookIsKnown)
                 } ?: Kept.Nothing
             }
         }
 
     /**
-     * Has the queue give up the scan of [original] if that has grain, whatever its look. Without it the
-     * photo opens smooth, even before anyone has developed it like that. Returns false if storage fails.
+     * Has the photo of [original] open without grain from now on, whatever its look and even before anyone has
+     * developed it like that. Returns false if storage fails.
      */
     suspend fun dropGrain(original: File): Boolean = recipeChanges.withLock {
         unlessStorageFails {
-            queue.redevelop(original) { grainyRecipe(it)?.smooth?.format() }
+            queue.redevelop(original) { frame ->
+                // What the photo would open with: its scan if that has grain, or else what it is to be developed with.
+                val opening = frame.grainyScan ?: Recipe.parse(frame.recipe)
+                opening?.takeIf { it.grain }?.smooth?.format()
+            }
             true
         } ?: false
     }
 
-    /** The recipe that a scan was [madeWith], if it has grain. */
-    private fun grainyRecipe(madeWith: String): Recipe? = Recipe.parse(madeWith)?.takeIf { it.grain }
+    /** What the finished scan was made with, if that has grain. The queue may never have been asked for it. */
+    private val QueueFrame.grainyScan: Recipe?
+        get() = scan?.takeIf { stage == Stage.Ready }?.let { Recipe.parse(it.recipe) }?.takeIf { it.grain }
 
     /**
-     * The scan with grain that the editor made of [original], unless the queue is to replace it by now.
-     * Without one that can be read, the photo is to open smooth, as grain takes a while.
+     * The finished scan of [original] if it has grain, by the queue or the editor. Without one that can be read,
+     * [recipeOf] says what to open the photo with. That is smooth if this was of crystals, see [Recipe.queued].
      */
     suspend fun grainScan(original: File): Scan.Ready? = recipeChanges.withLock {
         withContext(Dispatchers.IO) {
             try {
-                val scan = find(original)?.takeIf { it.stage == Stage.Ready }?.scan
-                scan?.let { grainyRecipe(it.recipe) }?.let { cachedScan(original, it) }
+                find(original)?.grainyScan?.let { cachedScan(original, it) }
             } catch (_: OutOfMemoryError) {
                 null
             }
@@ -200,7 +203,7 @@ internal class QueueDesk(
 
     /**
      * The scan that the queue already has of [original] with exactly this [recipe]. If that turns out to
-     * be damaged, the queue makes another one later, without grain.
+     * be damaged, the queue makes another one later, with the recipe it has for the photo.
      */
     suspend fun cachedScan(original: File, recipe: Recipe): Scan.Ready? = unlessStorageFails {
         val wanted = recipe.format()

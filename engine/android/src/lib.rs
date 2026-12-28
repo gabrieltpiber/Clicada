@@ -18,7 +18,7 @@ use std::os::fd::FromRawFd;
 
 use clicada_engine::dng::Area;
 use clicada_engine::neutral::Neutral;
-use jni_sys::{JNI_FALSE, JNI_TRUE, JNIEnv, jboolean, jfloat, jint, jlong, jobject};
+use jni_sys::{JNI_FALSE, JNI_TRUE, JNIEnv, jboolean, jbyteArray, jfloat, jint, jlong, jobject};
 
 use bitmap::Bitmap;
 use film::{Backend, Means};
@@ -226,7 +226,8 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
         let texture = film::texture(grain, seed as u64)?;
         let region = region([left, top, width, height])?;
         // SAFETY: Kotlin declares a Bitmap, and shares it with nobody until this returns.
-        let mut bitmap = unsafe { Bitmap::new(&java, bitmap, (region.width, region.height)) }?;
+        let bitmap = unsafe { Bitmap::new(&java, bitmap) }?;
+        let mut bitmap = bitmap.sized(region.width, region.height)?;
         let kit = film::kit([body, optic, focal_mm])?;
         let developed_on = match film::recipe(look, stops, kelvin, glow, lift, kit)? {
             None => {
@@ -244,6 +245,31 @@ pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_devel
             }
         };
         Ok(developed_on.id())
+    })
+}
+
+/// Encodes an ARGB_8888 bitmap as a JPEG with the colour of every pixel, at a `quality` from 1 to 100. Works on
+/// `threads` threads, from 1 to 8, which changes no byte. Returns null once there is an exception.
+///
+/// # Safety
+///
+/// Only for the Java runtime to call, as `NeutralRenderer.encodeJpeg`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_camapp_probe_render_NeutralRenderer_encodeJpeg(
+    env: *mut JNIEnv,
+    _: jobject,
+    bitmap: jobject,
+    quality: jint,
+    threads: jint,
+) -> jbyteArray {
+    // SAFETY: the runtime passes the environment of the thread that is calling.
+    let java = unsafe { Java::new(env) };
+    java.answer(|| {
+        // SAFETY: Kotlin declares a Bitmap, and nobody changes or recycles it until this returns.
+        let mut bitmap = unsafe { Bitmap::new(&java, bitmap) }?;
+        // None is 0 or less, and the encoder refuses that.
+        let quality = u32::try_from(quality).unwrap_or(0);
+        java.byte_array(&bitmap.encode(quality, film::threads(threads)?)?)
     })
 }
 

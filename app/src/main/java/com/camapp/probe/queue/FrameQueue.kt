@@ -311,14 +311,11 @@ internal class FrameQueue(
     }
 
     /**
-     * Has the frame of [original] developed again if it is ready with a scan, and [instead] returns a recipe to
-     * replace the one it was made with. The scan stays until then. Looking and changing are one step, so no
-     * other scan can take its place in between.
+     * Like [develop], but with the recipe that [instead] returns for the frame of [original] as it is now. Null leaves
+     * it alone. Looking and changing are one step, so nothing else can change the frame in between.
      */
-    suspend fun redevelop(original: File, instead: (madeWith: String) -> String?) = changing {
-        val row = dao.findFile(original.name) ?: return@changing
-        val scan = describe(row).takeIf { it.stage == Stage.Ready }?.scan ?: return@changing
-        instead(scan.recipe)?.let { request(row, it) }
+    suspend fun redevelop(original: File, instead: (QueueFrame) -> String?) = changing {
+        dao.findFile(original.name)?.let { row -> instead(describe(row))?.let { request(row, it) } }
         Unit
     }
 

@@ -1,8 +1,9 @@
-//! Writes pixels straight into an `android.graphics.Bitmap`.
+//! Works on the pixels of an `android.graphics.Bitmap` where they are.
 
 use std::ffi::{c_int, c_void};
 use std::{ptr, slice};
 
+use clicada_engine::jpeg::{self, Picture};
 use clicada_engine::neutral::Band;
 use jni_sys::{JNIEnv, jobject};
 
@@ -37,34 +38,32 @@ unsafe extern "C" {
 pub struct Bitmap<'a> {
     java: &'a Java,
     object: jobject,
+    width: usize,
+    height: usize,
     stride: usize,
     /// Bytes from the first pixel to the end of the last.
     length: usize,
 }
 
 impl<'a> Bitmap<'a> {
-    /// Fails unless the bitmap has this size, which isn't empty, and four bytes per pixel.
+    /// Fails unless the bitmap has pixels, and four bytes for each.
     ///
     /// # Safety
     ///
     /// `object` must be null or a reference to a bitmap, valid for as long as the result. Nothing
     /// else may use the bitmap meanwhile.
-    pub unsafe fn new(
-        java: &'a Java,
-        object: jobject,
-        (width, height): (usize, usize),
-    ) -> Result<Self, Failure> {
-        const UNFIT: Failure = Failure::Misused(c"The bitmap doesn't fit the scan.");
+    pub unsafe fn new(java: &'a Java, object: jobject) -> Result<Self, Failure> {
+        const UNFIT: Failure = Failure::Misused(c"The bitmap isn't one of ARGB_8888 pixels.");
         if object.is_null() {
             return Err(UNFIT);
         }
         let mut info = Info::default();
         // SAFETY: the environment and the object are valid, and `info` has the layout of bitmap.h.
         let result = unsafe { AndroidBitmap_getInfo(java.env, object, &mut info) };
-        let size = (info.width as usize, info.height as usize);
-        if result != 0 || info.format != RGBA_8888 || size != (width, height) {
+        if result != 0 || info.format != RGBA_8888 {
             return Err(UNFIT);
         }
+        let (width, height) = (info.width as usize, info.height as usize);
         let stride = info.stride as usize;
         // No slice may be longer than `isize::MAX`.
         let length = width
@@ -73,7 +72,25 @@ impl<'a> Bitmap<'a> {
             .and_then(|row| stride.checked_mul(height.checked_sub(1)?)?.checked_add(row))
             .filter(|&length| isize::try_from(length).is_ok());
         let Some(length) = length else { return Err(UNFIT) };
-        Ok(Self { java, object, stride, length })
+        Ok(Self { java, object, width, height, stride, length })
+    }
+
+    /// Fails unless the bitmap has this size.
+    pub fn sized(self, width: usize, height: usize) -> Result<Self, Failure> {
+        if (self.width, self.height) != (width, height) {
+            return Err(Failure::Misused(c"The bitmap doesn't fit the scan."));
+        }
+        Ok(self)
+    }
+
+    /// The pixels as a JPEG. The bitmap is only locked until that is done.
+    pub fn encode(&mut self, quality: u32, threads: usize) -> Result<Vec<u8>, Failure> {
+        let Self { java, width, height, stride, .. } = *self;
+        let mut locked = Locked::new(self)?;
+        let picture = Picture { bytes: locked.pixels(), width, height, stride };
+        let jpeg = jpeg::encode(picture, quality, threads);
+        drop(locked);
+        if java.has_thrown() { Err(Failure::Thrown) } else { Ok(jpeg?) }
     }
 
     /// [Places](Self::place) one band after the other, and reports after each how many of the `total`

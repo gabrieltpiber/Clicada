@@ -16,9 +16,10 @@ class NegativesTest {
     @get:Rule val folder = TemporaryFolder()
 
     private var verdict: (File) -> Unit = {}
+    private var longSide = 4080
     private var syncDirectory: (File) -> Unit = {}
     private val notes by lazy { RecipeNotes(folder.root) { syncDirectory(it) } }
-    private val negatives by lazy { Negatives(folder.root, { verdict(it) }, notes) }
+    private val negatives by lazy { Negatives(folder.root, { verdict(it); longSide }, notes) }
     private val dng = ByteArray(5000) { (it * 7).toByte() }
     private val silver = Recipe(Look.Silver)
 
@@ -64,6 +65,17 @@ class NegativesTest {
         assertEquals(silver.format(), notes.find(saved))
     }
 
+    /** It would only fail otherwise. What the user asks for later is another matter. */
+    @Test fun anImportThatIsTooSmallForGrainGoesWithout() {
+        val clouds = Recipe.starting(Look.Silver)
+        for ((pixels, recipe) in listOf(999 to silver, 1000 to clouds, 4080 to clouds)) {
+            longSide = pixels
+            val import = negatives.admit(dng.inputStream(), clouds)
+            assertEquals("At $pixels", recipe, import.recipe)
+            assertEquals("At $pixels", recipe.format(), notes.find(import.file))
+        }
+    }
+
     /** It can be imported again, which is better than finding it with another look one day. */
     @Test fun refusesAnImportWhoseRecipeCannotBeNoted() {
         val full = IOException("No space left")
@@ -100,7 +112,7 @@ class NegativesTest {
 
     @Test fun anImportNeedsRoomToDevelopButAPhotoThatWasTakenIsKept() {
         val asked = mutableListOf<Long>()
-        val full = Negatives(folder.root, {}, notes) { asked += it; false }
+        val full = Negatives(folder.root, { longSide }, notes) { asked += it; false }
 
         val refusal = assertThrows(IllegalArgumentException::class.java) { full.admit(dng.inputStream(), silver) }
 
@@ -185,7 +197,7 @@ class NegativesTest {
 
     private fun capture() = negatives.capture(dng.size.toLong(), silver) { it.write(dng) }
 
-    private fun admit(source: InputStream = dng.inputStream()) = negatives.admit(source, silver)
+    private fun admit(source: InputStream = dng.inputStream()) = negatives.admit(source, silver).file
 
     private fun noteOf(original: File) = "${original.nameWithoutExtension}.recipe"
 

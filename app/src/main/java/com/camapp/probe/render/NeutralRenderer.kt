@@ -45,10 +45,12 @@ internal object NeutralRenderer {
 
     /**
      * Refuses whatever a neutral [render] would, without developing a single row. Film can still
-     * refuse the file, as it also depends on the camera's ColorMatrix.
+     * refuse the file, as it also depends on the camera's ColorMatrix, and grain a photo shorter than [MIN_GRAIN_SIDE].
+     * Returns the long side of the scan without a kit, in pixels.
      */
-    fun check(file: File) {
-        file.openToRead().use { it.measure(Look.Neutral, Adjustments(), kit = null, grain = false) }
+    fun check(file: File): Int {
+        val size = file.openToRead().use { it.measure(Look.Neutral, Adjustments(), kit = null, grain = false) }
+        return maxOf(size.high, size.low)
     }
 
     /** Renders [Look.Neutral]. Calls [checkActive] before placing each band. It can throw to abandon the render. */
@@ -203,7 +205,7 @@ internal object NeutralRenderer {
     private val Long.low get() = toInt()
 
     // engine/android/src/lib.rs implements these. It relies on the file staying open and on nobody
-    // else using the bitmap until they return. The numbers from stops to lift are those of [Adjustments], and
+    // else using or recycling the bitmap until they return. The numbers from stops to lift are those of [Adjustments], and
     // those from body to focalMm come from a [CameraKit], or are 0 without one.
 
     /** The engine's own [MAX_THREADS]. */
@@ -233,6 +235,14 @@ internal object NeutralRenderer {
      * IllegalStateException if it knows no such look.
      */
     external fun balance(look: Int): Int
+
+    /**
+     * The pixels of an ARGB_8888 [bitmap] as a JPEG that ignores their alpha. Unlike that of [Bitmap.compress], it has
+     * the colour of every pixel, and not only an average of each 2 x 2 (4:4:4 and not 4:2:0). The dye of the grain
+     * needs that. [quality] goes from 1 to 100, or this fails with an IllegalArgumentException. The number of
+     * [threads], from 1 to [MAX_THREADS], changes no byte.
+     */
+    external fun encodeJpeg(bitmap: Bitmap, quality: Int, threads: Int): ByteArray
 
     /**
      * The size of the upright scan, with the width in the high half and the height in the low one.

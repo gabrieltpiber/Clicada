@@ -273,55 +273,95 @@ internal class GrainInspectorTest : QueuedDarkroom() {
         onMain {
             model.inspect(InspectionMode.Grain)
             assertFalse(model.comparing)
-            assertNull(inspector.view)
+            // Neutral is there to find the way by, until the film is.
+            assertSame(model.frame?.shown?.preview, inspector.view?.overview)
+            assertEquals(Outcome.Waiting, inspector.view?.outcome)
         }
         val field = awaitField()
         assertEquals(Recipe(Look.Daylight).grainy, field.recipe)
         assertEquals(listOf(Part(field.recipe, field.region)), parts)
+        assertEquals(Recipe(), onMain { (model.frame?.scan as Scan.Ready).recipe })
     }
 
-    /** The render of the whole frame never ends by itself here. */
-    @Test fun aCloserLookStopsTheGrainOfTheWholeFrame() {
+    /** The render of the whole frame never ends by itself here, so parts only come if it makes way for them. */
+    @Test fun aCloserLookHoldsUpTheGrainOfTheWholeFrameUntilTheUserIsBack() {
         val smooth = openLargePhoto()
         stuck = File(originals, "CAM_1_1.dng")
-        val recipes = mapOf(
-            InspectionMode.Grain to Recipe(Look.Daylight).grainy,
-            InspectionMode.Detail to Recipe(Look.Daylight),
-        )
-        for ((mode, recipe) in recipes) {
-            val before = renders.get()
-            onMain { model.setGrain(true) }
-            await { renders.get().takeIf { it > before } }
+        val grainy = Recipe(Look.Daylight).grainy
+        onMain { model.setGrain(true) }
+        for ((index, mode) in listOf(InspectionMode.Grain, InspectionMode.Detail).withIndex()) {
+            await { paces.getOrNull(1 + index) }.onProgress(1, 4)
+            await { (model.frame?.scan as? Scan.Developing)?.progress }
             onMain {
                 model.inspect(mode)
-                assertSame(smooth, model.frame?.scan)
-                assertEquals(smooth.recipe, model.frame?.recipe)
                 assertEquals(Outcome.Waiting, inspector.view?.outcome)
+                assertSame(smooth.preview, inspector.view?.overview)
             }
-            assertEquals(recipe, awaitField().recipe)
+            assertEquals(grainy, awaitField().recipe)
+            // Each step goes before the whole frame too.
+            val next = onMain {
+                inspector.step(Direction.Right)
+                inspector.view!!.loupe.region
+            }
+            assertEquals(next, awaitField().region)
+            onMain {
+                assertEquals(grainy, model.frame?.recipe)
+                assertSame(smooth, model.frame?.shown)
+                assertNull((model.frame?.scan as Scan.Developing).progress)
+            }
+            assertEquals(2 + index, paces.size)
             onMain { model.inspect(InspectionMode.Frame) }
         }
-        assertSame(smooth, onMain { model.frame?.scan })
+        await { paces.getOrNull(3) }
+        stuck = null
+        assertEquals(grainy, await { model.frame?.scan as? Scan.Ready }.recipe)
+        assertEquals(4, paces.size)
+        await { frame(1)?.takeIf { it.recipe == grainy.format() && it.scan?.recipe == it.recipe } }
     }
 
-    @Test fun aCloserLookKeepsTheLookWhoseGrainItStops() {
+    /** Neither a pause nor another look lets the whole frame go first. */
+    @Test fun theWholeFrameWaitsForAsLongAsTheMicroscopeIsOpen() {
         openLargePhoto()
+        show()
+        val silver = Recipe(Look.Silver).grainy
         stuck = File(originals, "CAM_1_1.dng")
-        val silver = Recipe(Look.Silver)
         onMain {
-            model.choose(Look.Silver)
             model.setGrain(true)
-        }
-        await { paces.getOrNull(1) }
-        onMain {
             model.inspect(InspectionMode.Grain)
-            // There is no smooth scan in this look yet, so that comes first.
-            assertEquals(silver, model.frame?.recipe)
-            assertTrue(model.frame?.scan is Scan.Developing)
         }
+        awaitField()
+        val before = paces.size
+        onMain {
+            model.setVisible(false)
+            model.setVisible(true)
+            model.choose(Look.Silver)
+            assertEquals(silver, model.frame?.recipe)
+        }
+        assertEquals(silver, awaitField().recipe)
+        SystemClock.sleep(300) // Long enough to start, if it was going to.
+        assertEquals(before, paces.size)
+        assertEquals(silver, onMain { model.frame?.recipe })
         stuck = null
-        assertEquals(silver.grainy, awaitField().recipe)
-        assertEquals(silver, onMain { (model.frame?.scan as Scan.Ready).recipe })
+        onMain { model.inspect(InspectionMode.Frame) }
+        assertEquals(silver, await { model.frame?.scan as? Scan.Ready }.recipe)
+    }
+
+    /** What the photo starts with is what it keeps. */
+    @Test fun aCloserLookAtANewPhotoLeavesItAsShot() {
+        scanSize = Size(2000, 1500)
+        model = darkroom(developPart = ::renderPart)
+        val taken = Recipe.starting()
+        capture("CAM_1_1.dng", taken)
+        val scan = openPhoto(awaitStage(1, Stage.Waiting))
+        assertEquals(taken, scan.recipe)
+        for (mode in listOf(InspectionMode.Grain, InspectionMode.Detail)) {
+            onMain { model.inspect(mode) }
+            assertEquals(taken, awaitField().recipe)
+        }
+        onMain { model.inspect(InspectionMode.Frame) }
+        assertSame(scan, onMain { model.frame?.scan })
+        assertEquals("As shot", printStatus(scan.recipe, await { model.originalRecipe }))
+        assertEquals(1, renders.get())
     }
 
     /** Neutral is all there is to look at, as the film was only ever asked for with grain. */
@@ -352,13 +392,18 @@ internal class GrainInspectorTest : QueuedDarkroom() {
         onMain {
             model.inspect(InspectionMode.Grain)
             assertFalse(model.comparing)
-            assertEquals(Recipe(), model.frame?.recipe)
+            assertEquals(Recipe().grainy, model.frame?.recipe)
             assertTrue(model.frame?.scan is Scan.Developing)
-            assertNull(model.frame?.finished)
+            // It stays on screen, to find the way by.
+            assertEquals(Recipe(Look.Neutral), model.frame?.shown?.recipe)
         }
+        val before = begun.size
         held = false
         assertEquals(Recipe().grainy, awaitField().recipe)
-        assertEquals(Recipe(), begun.last())
+        assertEquals(before, begun.size)
+        onMain { model.inspect(InspectionMode.Frame) }
+        await { begun.getOrNull(before) }
+        assertEquals(Recipe().grainy, begun.last())
     }
 
     @Test fun leavingTheAppStopsAPartUntilItIsBack() {
