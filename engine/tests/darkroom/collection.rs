@@ -9,10 +9,10 @@
 
 use std::{array, result};
 
-use camapp_engine::dng::Area;
-use camapp_engine::film::{Cut, Develop, Film, Latent, Look, Print};
-use camapp_engine::grain::Developer;
-use camapp_engine::stock::N500T;
+use clicada_engine::dng::Area;
+use clicada_engine::film::{Cut, Develop, Film, Latent, Look, Print};
+use clicada_engine::grain::Developer;
+use clicada_engine::stock::N500T;
 
 use crate::film::*;
 use crate::light::*;
