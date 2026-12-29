@@ -5,7 +5,7 @@ use std::array;
 use crate::demosaic::Colors;
 use crate::dng::{BLUE, CameraColor, GREEN, RED, black_body_xyz};
 use crate::error::{Result, ensure};
-use crate::math::exp;
+use crate::math::{exp, log2};
 
 /// From XYZ to the light in each layer, before balancing: the primaries of sRGB.
 ///
@@ -45,6 +45,11 @@ pub struct LayerExposure {
     /// How bright balanced light counts as where every channel has clipped. That is just enough to
     /// clip them all, unless the exposure was [matched to](Self::matched_to) another.
     blown: f32,
+    /// Where this camera's balanced green channel sits between red and blue in log space:
+    /// `.0` for warm highlights (`R >= B`, calibrated to linear film-layer `p = 0.40` so sunlit skin
+    /// and warm highlights roll off without turning yellow or magenta on overlapping phone sensors),
+    /// `.1` for cool highlights (`B > R`, following the black-body curve for this camera).
+    green_share: (f64, f64),
 }
 
 impl LayerExposure {
@@ -111,10 +116,12 @@ impl LayerExposure {
         let stops = f64::from(baseline_exposure) + f64::from(stops);
         let exposure = exp(stops * std::f64::consts::LN_2) / GREY;
         let balance = response.map(|channel| (strongest / channel) as f32);
+        let green_share = black_body_green_share(camera);
         Ok(Self {
             balance,
             to_layers: array::from_fn(|at| (rows[at / 3][at % 3] * exposure) as f32),
             blown: strongest_of(&balance),
+            green_share,
         })
     }
 
@@ -228,10 +235,20 @@ impl LayerExposure {
         // the light counts as white that just blows them all.
         let grey = (0..3).map(|at| towards(at, self.blown)).fold(f32::INFINITY, f32::min);
         let [red, green, blue] = light.map(|channel| channel.max(grey));
-        // The green of a black body lies between its red and blue, and closer to red. From 2000 K to
-        // daylight this comes within 0.4 stops of it, and closer if the channels overlap much.
-        let warm = light[RED].max(0.0);
-        let black_body = (warm * (warm * light[BLUE].max(0.0)).sqrt()).sqrt();
+        // The green of a clipped highlight lies between its red and blue at a share calibrated to
+        // this camera's colour matrix. Warm highlights (`R >= B`) stay conservative so overlapping
+        // phone sensors do not inflate green and stain sunlit skin yellow; cool highlights (`B > R`)
+        // follow the camera's black-body curve. Using `warm_share <= cool_share` keeps `black_body`
+        // continuous at `R == B` and monotonic in every channel.
+        let warm = light[RED].clamp(0.0, f32::MAX);
+        let cool = light[BLUE].clamp(0.0, f32::MAX);
+        let black_body = if warm > 0.0 && cool > 0.0 {
+            let share = if warm >= cool { self.green_share.0 } else { self.green_share.1 };
+            let log_g = share * log2(f64::from(warm)) + (1.0 - share) * log2(f64::from(cool));
+            exp(log_g * std::f64::consts::LN_2) as f32
+        } else {
+            0.0
+        };
         let green = green.max(towards(GREEN, black_body));
         // Lamps are at least as red as they are green.
         let red = red.max(towards(RED, green));
@@ -260,6 +277,41 @@ fn all_respond(channels: &[f64; 3]) -> bool {
 
 fn strongest_of(channels: &[f32; 3]) -> f32 {
     channels.iter().copied().fold(0.0, f32::max)
+}
+
+/// Inverse of [`XYZ_TO_LAYERS`]: from linear sRGB film layers back to CIE XYZ.
+#[rustfmt::skip]
+const LAYERS_TO_XYZ: [f64; 9] = [
+    0.4124564, 0.3575761, 0.1804375,
+    0.2126729, 0.7151522, 0.0721750,
+    0.0193339, 0.1191920, 0.9503041,
+];
+
+/// Log-space green share of warm skin / terracotta in linear film-layer space (0.40 matches both
+/// light and dark ColorChecker skin patches while keeping warm lamps amber rather than magenta).
+const WARM_LAYER_GREEN_SHARE: f64 = 0.40;
+
+/// Camera-space log green shares `(warm, cool)` between red and blue, invariant to white balance.
+fn black_body_green_share(camera: &CameraColor) -> (f64, f64) {
+    let share_between = |a: [f64; 3], b: [f64; 3]| -> Option<f64> {
+        let ca = product(&camera.from_xyz, &a);
+        let cb = product(&camera.from_xyz, &b);
+        if !all_respond(&ca) || !all_respond(&cb) {
+            return None;
+        }
+        let ratio = array::from_fn::<_, 3, _>(|c| ca[c] / cb[c]);
+        let span = log2(ratio[RED] / ratio[BLUE]);
+        if !span.is_finite() || span.abs() < 1e-3 {
+            return None;
+        }
+        Some((log2(ratio[GREEN] / ratio[BLUE]) / span).clamp(0.25, 0.75))
+    };
+    let cool = share_between(black_body_xyz(2400.0), black_body_xyz(5500.0)).unwrap_or(0.5);
+    let grey = product(&LAYERS_TO_XYZ, &[1.0, 1.0, 1.0]);
+    let warm_ref =
+        product(&LAYERS_TO_XYZ, &[2.0, exp(WARM_LAYER_GREEN_SHARE * std::f64::consts::LN_2), 1.0]);
+    let warm = share_between(warm_ref, grey).unwrap_or(0.4).min(cool);
+    (warm, cool)
 }
 
 /// How surely a sample has clipped, from 0 to 1.
@@ -827,5 +879,45 @@ pub mod tests {
         let mut inverted = camera(GREEN_FIRST);
         inverted.from_xyz[8] = -1.0;
         assert!(LayerExposure::new(&inverted, TUNGSTEN_KELVIN, 0.0, 0.0).is_err());
+    }
+
+    /// On an overlapping phone sensor, sunlit skin clips green first while red and blue stay valid.
+    /// Recovering green with a non-overlapping black-body share inflates green and suppresses blue
+    /// through the colour matrix, turning the highlight sulfur-yellow instead of peach.
+    #[test]
+    fn keeps_clipped_skin_peach_on_overlapping_sensors() {
+        let cam = overlapping_camera();
+        let exposure = LayerExposure::new(&cam, 5500, 0.0, 0.0).unwrap();
+        // ColorChecker light skin in linear film-layer space (R > G > B, log green share ~0.40).
+        let skin_xyz = product(&LAYERS_TO_XYZ, &[0.55, 0.31, 0.21]);
+        let base_raw = product(&cam.from_xyz, &skin_xyz);
+        let peak = base_raw.iter().copied().fold(0.0, f64::max);
+        let ([r0, g0, b0], _) = expose(&exposure, base_raw.map(|c| (c / peak * 0.7) as f32));
+        let base_gb = g0 / b0;
+        let base_rg = r0 / g0;
+
+        // Brighten until green clips (1.0) while red and blue are still below full clip.
+        for scale in [1.05, 1.20, 1.35] {
+            let raw = base_raw.map(|c| (c / peak * scale).min(1.0) as f32);
+            assert!(raw[GREEN] >= CLIPPED && raw[BLUE] < NEARLY_CLIPPED, "{raw:?}");
+            let ([r, g, b], _) = expose(&exposure, raw);
+            // Must stay warm peach (R > G > B) without collapsing R/G or exploding G/B into yellow.
+            assert!(r > g && g > b, "lost warm skin order: {:?} at {scale}", [r, g, b]);
+            assert!(
+                r / g > base_rg * 0.85,
+                "R/G collapsed toward yellow: {} vs base {} at {scale}",
+                r / g,
+                base_rg
+            );
+            assert!(
+                g / b < base_gb * 1.15,
+                "G/B spiked toward yellow: {} vs base {} at {scale}",
+                g / b,
+                base_gb
+            );
+        }
+        // Hostile samples (huge gain maps -> infinity) must stay finite and never panic `exp`.
+        let (extreme, _) = exposure.balanced([f32::INFINITY, 1.0, 0.5]);
+        assert!(extreme[GREEN].is_finite(), "{extreme:?}");
     }
 }

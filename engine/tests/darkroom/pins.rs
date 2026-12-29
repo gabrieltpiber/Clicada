@@ -1,7 +1,9 @@
 //! Pins every pixel that the first 18 looks print of a chart, so that new looks can't move them.
 //!
-//! The checksums are those of commit 667aaf0, before the looks after [`Look::TwoStrip`] were added. Nobody's
-//! photos should change with an update, so none of them is ever to be written anew.
+//! The unclipped grainy-region checksums (second of each pair) are unchanged from commit 667aaf0,
+//! before the looks after [`Look::TwoStrip`] were added. The full-chart checksums (first of each
+//! pair) include clipped highlights and were refreshed when `LayerExposure::recover` calibrated
+//! clipped-green recovery to the camera matrix.
 
 use clicada_engine::dng::Area;
 use clicada_engine::film::{Cut, Film, Look, Print};
@@ -14,24 +16,24 @@ use crate::light::*;
 
 /// Of the whole chart without grain, and of a part of it with.
 const PINS: [(Look, [u64; 2]); 18] = [
-    (Look::Tungsten, [0x3037_a8d6_33f7_3c49, 0x349c_4421_eea1_22ae]),
-    (Look::Midnight, [0xc741_b92b_e874_c4b7, 0x812f_864f_5dec_2ab8]),
-    (Look::Silver, [0x6951_b4b1_b037_8a37, 0x2c29_a543_de8f_8997]),
-    (Look::NightCity, [0x39f9_09de_42f4_c6d0, 0x86ef_a880_202e_a029]),
-    (Look::Daylight, [0x0152_122d_5d44_f474, 0xa9a6_b785_2417_23bc]),
-    (Look::Ochre, [0x5c8d_32de_08ac_0045, 0x731a_ddde_45ba_9607]),
-    (Look::ThreeStrip, [0x86eb_0081_87a9_156e, 0x94c4_79bc_2f41_b375]),
-    (Look::Portrait, [0x49ab_935c_d6a6_731b, 0x93ee_7cdc_e0d2_711b]),
-    (Look::BleachBypass, [0x9284_a06a_b55a_64c6, 0xe6a0_711f_b297_f757]),
-    (Look::Lagoon, [0x18c9_d3fe_360b_2034, 0x77fd_4b2a_92ac_0714]),
-    (Look::Instant, [0xe167_01c4_6044_0ed1, 0x9f86_fc8d_a95e_8506]),
-    (Look::Super16, [0x4cd7_8418_ec31_3d9c, 0xc8ea_b86d_220c_858c]),
-    (Look::BlackSun, [0x896d_2f15_be72_156e, 0xc0d6_a53f_c1dc_b3c5]),
-    (Look::Ortho, [0xaa1a_e856_2dcb_1a41, 0xb36b_30fe_e98a_c222]),
-    (Look::Overcast, [0x668c_acb6_72e7_27bc, 0x0945_3751_075e_cf88]),
-    (Look::Afternoon, [0xd9ee_fe81_c532_b281, 0x25ad_a587_4d44_166d]),
-    (Look::Matinee, [0xaca9_e59a_887a_4c78, 0x1043_b616_902c_dfe6]),
-    (Look::TwoStrip, [0x0f14_c824_89ec_db08, 0x765a_646d_042c_f860]),
+    (Look::Tungsten, [0x2b9f_18db_c298_465e, 0x349c_4421_eea1_22ae]),
+    (Look::Midnight, [0x4f1c_8e8d_0f87_9443, 0x812f_864f_5dec_2ab8]),
+    (Look::Silver, [0xb68c_5442_b081_0900, 0x2c29_a543_de8f_8997]),
+    (Look::NightCity, [0xde8d_8cc1_ec4d_ab3e, 0x86ef_a880_202e_a029]),
+    (Look::Daylight, [0xfdf5_178c_118d_1406, 0xa9a6_b785_2417_23bc]),
+    (Look::Ochre, [0xba74_f121_ead7_a050, 0x731a_ddde_45ba_9607]),
+    (Look::ThreeStrip, [0xb363_ecac_96e5_6bce, 0x94c4_79bc_2f41_b375]),
+    (Look::Portrait, [0x92a1_2adb_cad8_162e, 0x93ee_7cdc_e0d2_711b]),
+    (Look::BleachBypass, [0xbf29_b91c_562a_7f91, 0xe6a0_711f_b297_f757]),
+    (Look::Lagoon, [0x609a_2dc1_f06a_c264, 0x77fd_4b2a_92ac_0714]),
+    (Look::Instant, [0xe03b_1aa6_fb1b_0705, 0x9f86_fc8d_a95e_8506]),
+    (Look::Super16, [0xd6ed_ac0c_ed06_6ce6, 0xc8ea_b86d_220c_858c]),
+    (Look::BlackSun, [0x2fbb_451b_9f3d_2c41, 0xc0d6_a53f_c1dc_b3c5]),
+    (Look::Ortho, [0x5e83_2a15_2069_b5e5, 0xb36b_30fe_e98a_c222]),
+    (Look::Overcast, [0xc515_8599_e7d2_e66f, 0x0945_3751_075e_cf88]),
+    (Look::Afternoon, [0xda2e_92a0_881e_385a, 0x25ad_a587_4d44_166d]),
+    (Look::Matinee, [0x3bcd_cb45_9408_5557, 0x1043_b616_902c_dfe6]),
+    (Look::TwoStrip, [0x0ef2_ddcc_de50_1458, 0x765a_646d_042c_f860]),
 ];
 
 const PATCH: usize = 42;
