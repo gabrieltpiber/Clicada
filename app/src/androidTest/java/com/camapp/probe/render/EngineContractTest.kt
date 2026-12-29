@@ -34,7 +34,9 @@ class EngineContractTest {
 
     @Test fun bothKnowTheSameLooksAndTheirBalance() {
         for (look in Look.entries) assertEquals("$look", look.kelvin ?: 0, NeutralRenderer.balance(look.id))
-        val next = Look.entries.maxOf { it.id } + 1
+        // Without a gap, or the engine could have a look there that the app doesn't know.
+        assertEquals(Look.entries.indices.toList(), Look.entries.map { it.id }.sorted())
+        val next = Look.entries.size
         for (id in listOf(next, -1, Int.MIN_VALUE, Int.MAX_VALUE)) {
             val refusal = assertThrows("$id", IllegalStateException::class.java) { NeutralRenderer.balance(id) }
             assertEquals("The engine doesn't know this look.", refusal.message)

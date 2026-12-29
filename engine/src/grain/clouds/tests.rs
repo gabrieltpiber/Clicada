@@ -2,7 +2,7 @@ use std::convert::Infallible;
 use std::time::Instant;
 
 use super::*;
-use crate::grain::{CLEAR, HALF_FRAME_COARSENESS, MEDIUM_COARSENESS, SUPER16_COARSENESS};
+use crate::grain::{CLEAR, COARSEST, HALF_FRAME_COARSENESS, MEDIUM_COARSENESS, SUPER16_COARSENESS};
 use crate::stock::N500T;
 
 const SEED: u64 = 0xfeed_beef_0123_4567;
@@ -62,6 +62,8 @@ fn any_part_has_the_grain_of_the_whole() {
         (1.0, 4064, 3044),
         (SUPER16_COARSENESS, 4064, 300),
         (SUPER16_COARSENESS, 90, 8000),
+        (COARSEST, 4064, 300),
+        (COARSEST, 90, 8192),
         (HALF_FRAME_COARSENESS, 1500, 2000),
         (MEDIUM_COARSENESS, 1530, 1530),
         (1.0, 1000, 40),
@@ -91,7 +93,7 @@ fn any_part_has_the_grain_of_the_whole() {
 #[test]
 fn has_all_its_memory_from_the_start() {
     let every_count = (1..=32).map(|samples| (36.0 / f64::from(samples), 1000));
-    let formats = [1.0, HALF_FRAME_COARSENESS, MEDIUM_COARSENESS, SUPER16_COARSENESS];
+    let formats = [1.0, HALF_FRAME_COARSENESS, MEDIUM_COARSENESS, SUPER16_COARSENESS, COARSEST];
     let sizes = formats.into_iter().flat_map(|by| [1000, 4080, 8192].map(|side| (by, side)));
     let mut seen = [false; 33];
     for (by, side) in every_count.chain(sizes) {
@@ -211,7 +213,7 @@ fn the_shader_can_be_set_by_these_numbers_and_no_others() {
 #[test]
 fn programs_are_for_the_grids_of_the_tables() {
     use super::tables::*;
-    for by in [1.0, MEDIUM_COARSENESS, HALF_FRAME_COARSENESS, SUPER16_COARSENESS] {
+    for by in [1.0, MEDIUM_COARSENESS, HALF_FRAME_COARSENESS, SUPER16_COARSENESS, COARSEST] {
         let clouds = Clouds::new(&N500T, by, SEED, 4064, 3044).unwrap();
         let words = clouds.tables();
         for (at, program) in clouds.programs().into_iter().enumerate() {
@@ -326,7 +328,7 @@ const CHART: [(f64, [f64; 3]); 7] = [
 fn has_the_tone_of_the_stock_and_the_granularity_of_the_chart() {
     let area = Region { x: 300, y: 300, width: 500, height: 500 };
     let mut misses = Vec::new();
-    for by in [1.0, SUPER16_COARSENESS] {
+    for by in [1.0, SUPER16_COARSENESS, COARSEST] {
         let clouds = Clouds::new(&N500T, by, SEED, 4064, 3044).unwrap();
         for (stops, chart) in CHART {
             // Where the chart is read off, up to a quarter step of the levels.

@@ -40,6 +40,12 @@ class GpuGrainTest {
         for (look in Look.entries.filter { it.film }) assertSamePixels(file, look, Region(1950, 200, 150, 75))
     }
 
+    /** Expired on Super 16, whose crystals reach the furthest. */
+    @Test fun developsTheSamePixelsWithTheCoarsestGrain() {
+        val kit = CameraKit(FilmBody.Super16)
+        assertSamePixels(photo(orientation = 1), Look.Expired, Region(1950, 200, 150, 75), "on Super 16", kit = kit)
+    }
+
     @Test fun developsTheSamePixelsInEveryOrientation() {
         for (orientation in 1..8) {
             val file = photo(orientation)
@@ -152,9 +158,10 @@ class GpuGrainTest {
         region: Region,
         what: String = "",
         adjustments: Adjustments = Adjustments(),
+        kit: CameraKit? = null,
     ) {
-        val processor = render(file, look, region, gpu = false, adjustments)
-        val gpu = render(file, look, region, gpu = true, adjustments)
+        val processor = render(file, look, region, gpu = false, adjustments, kit)
+        val gpu = render(file, look, region, gpu = true, adjustments, kit)
         assertTrue("$look differs in $region $what", gpu.bitmap.sameAs(processor.bitmap))
         // Or it would have been the same crystals twice.
         assertFalse("Not from the processor in $region $what", processor.onGpu)
@@ -169,12 +176,13 @@ class GpuGrainTest {
         region: Region,
         gpu: Boolean,
         adjustments: Adjustments = Adjustments(),
+        kit: CameraKit? = null,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): Developed {
         var onGpu: Boolean? = null
         val bitmap = NeutralRenderer.renderRegion(
             file, look, grain = true, adjustments, region,
-            backend = if (gpu) null else GrainBackend.Processor, onProgress = onProgress,
+            backend = if (gpu) null else GrainBackend.Processor, kit = kit, onProgress = onProgress,
             onDeveloped = { onGpu = it != GrainBackend.Processor },
         )
         return Developed(bitmap, checkNotNull(onGpu))

@@ -173,7 +173,8 @@ class RecipeTest {
         val negative = Negative(File("CAM_1_1.dng"), modified = 1, size = 1)
         val names = listOf("Neutral", "Tungsten", "Midnight", "Silver", "Cyberpunk", "Daylight", "Ochre",
             "Three-Strip", "Portrait", "Bleach Bypass", "Lagoon", "Instant", "Super 16", "Black Sun",
-            "Ortho", "Overcast", "Afternoon", "Matinee", "Two-Strip")
+            "Ortho", "Overcast", "Afternoon", "Matinee", "Two-Strip", "Cross Process", "Chrome", "Redscale",
+            "Pastel", "Velvet", "Expired")
         assertEquals(names.map { "CAM_1_1_$it.jpg" }, Look.entries.map { jpegName(negative, Recipe(it)) })
         assertEquals(
             "CAM_1_1_Cyberpunk_Grain_Adjusted.jpg",

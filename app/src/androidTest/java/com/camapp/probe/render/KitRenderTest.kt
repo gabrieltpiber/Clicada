@@ -102,15 +102,16 @@ class KitRenderTest {
     /**
      * Each format has crystals of its own size, which the GPU gets to know apart from the look's. Where it isn't used,
      * such as on the emulator, both renders come from the processor. Rust tests compare more of every format.
+     * Expired on Super 16 has the coarsest grain that there is.
      */
     @Test fun growsTheSameCrystalsOnTheGpuAndInAPart() {
         val file = write(ChartDng.encode(orientation = 1, across = 13, down = 21))
         val usable = NeutralRenderer.grainsOnGpu()
-        val sizes = mapOf(
-            CameraKit(FilmBody.HalfFrame) to (1040 to 1008),
-            CameraKit(FilmBody.MediumFormat, aspect = Aspect.Square) to (1008 to 1008),
-        )
-        for ((kit, size) in sizes) {
+        for ((look, kit, size) in listOf(
+            Triple(Look.Daylight, CameraKit(FilmBody.HalfFrame), 1040 to 1008),
+            Triple(Look.Daylight, CameraKit(FilmBody.MediumFormat, aspect = Aspect.Square), 1008 to 1008),
+            Triple(Look.Expired, CameraKit(FilmBody.Super16), 1040 to 1008),
+        )) {
             val body = kit.body
             // Around the middle of the chart, where all patches meet. A whole scan would take far too long.
             val around = Region(size.first / 2 - 20, size.second / 2 - 18, width = 40, height = 36)
@@ -118,7 +119,7 @@ class KitRenderTest {
             fun render(region: Region, grain: Boolean, gpu: Boolean): Bitmap {
                 var onGpu: Boolean? = null
                 val part = NeutralRenderer.renderRegion(
-                    file, Look.Daylight, grain, region = region,
+                    file, look, grain, region = region,
                     backend = if (gpu) null else GrainBackend.Processor, kit = kit,
                     onDeveloped = { onGpu = it != GrainBackend.Processor },
                 )

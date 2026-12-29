@@ -103,14 +103,19 @@ fn develops_the_film_regions_of_every_lens_like_the_whole_scan() {
 #[test]
 fn develops_the_grain_of_every_format_like_the_whole_scan() {
     let print = Print::new(&N500T).unwrap();
-    for (orientation, body, aspect, size) in [
+    for (look, orientation, body, aspect, size) in [
         (6, Body::Super16, Aspect::Wide, (640, 1050)),
         (1, Body::MediumFormat, Aspect::Square, (1040, 1020)),
         (3, Body::HalfFrame, Aspect::Full, (780, 1040)),
-    ] {
+    ]
+    .into_iter()
+    // The coarsest grain there is on a small gauge.
+    .flat_map(|(orientation, body, aspect, size)| {
+        [Look::Daylight, Look::Expired].map(|look| (look, orientation, body, aspect, size))
+    }) {
         let file = turned_negative(size, orientation);
         let kit = kit(body, Optic::PlasticGlass, 35, aspect);
-        let mut film = film(&file, Look::Daylight, kit);
+        let mut film = film(&file, look, kit);
         let grain = film.grain(&N500T, 2026).unwrap();
         let mut developer = Developer::new(&grain, 3).unwrap();
         let (width, height) = film.size(film.frame());
@@ -119,7 +124,7 @@ fn develops_the_grain_of_every_format_like_the_whole_scan() {
         let inside = Area { left: width - 71, top: height / 3 + 9, width: 33, height: 41 };
         let inside = film_region(&mut film, inside, &mut developer, &print);
         let expected = Area { left: 19, top: 9, width: 33, height: 41 };
-        assert!(inside.pixels == cropped(&around, expected), "{body:?}");
+        assert!(inside.pixels == cropped(&around, expected), "{look:?} on {body:?}");
     }
 }
 
@@ -152,6 +157,38 @@ fn has_the_grain_of_its_format() {
     let plain = graininess(Look::Super16, None);
     assert_eq!(on(Look::Super16, Body::Super16), plain);
     assert!(on(Look::Super16, Body::FullFrame) < plain * 0.6);
+}
+
+/// What an emulsion has grown is not a matter of its gauge, so every body adds to it. The most that any look
+/// and any body come to is still grain and no blur, with crystals as with clouds.
+#[test]
+fn grows_the_grain_of_expired_on_every_format() {
+    let on = |look, body| graininess(look, kit(body, Optic::Standard, 35, Aspect::Full));
+    for body in Body::ALL {
+        let ratio = on(Look::Expired, body) / on(Look::Daylight, body);
+        // Its print has another contrast, so this is only about how much more it is.
+        assert!((1.15..2.2).contains(&ratio), "{ratio} times as grainy on {body:?}");
+    }
+    let [small, half, full, medium] = Body::ALL.map(|body| on(Look::Expired, body));
+    let found = format!("{small} {half} {full} {medium}");
+    assert!(small > half * 1.2 && half > full * 1.2 && full > medium * 1.1, "{found}");
+    assert_eq!(full, graininess(Look::Expired, None));
+}
+
+/// The aspect cuts the picture and not the film: what is left of it has the very same crystals wherever the
+/// long side stays, and grain as coarse anywhere else.
+#[test]
+fn grain_does_not_depend_on_how_the_frame_is_cut() {
+    for (look, body) in [(Look::Expired, Body::Super16), (Look::Daylight, Body::FullFrame)] {
+        let on = |aspect| graininess(look, kit(body, Optic::Standard, 35, aspect));
+        let full = on(Aspect::Full);
+        // The photo is square.
+        assert_eq!(on(Aspect::Square), full, "{look:?}");
+        for aspect in [Aspect::ThreeTwo, Aspect::FourFive, Aspect::Wide] {
+            let share = on(aspect) / full;
+            assert!((0.9..1.1).contains(&share), "{share} of the grain in {aspect:?} on {look:?}");
+        }
+    }
 }
 
 /// The brightness of a grey card with one lamp, by the place of a pixel. All on the neutral scan or in

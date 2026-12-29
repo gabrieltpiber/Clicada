@@ -5,6 +5,9 @@ mod cases;
 mod clouds;
 mod collection;
 mod color;
+/// Of the engine, which only has it for its own tests.
+#[path = "../../src/film/contract.rs"]
+mod contract;
 mod developing;
 mod file;
 mod film;
@@ -12,12 +15,15 @@ mod golden;
 mod kits;
 mod light;
 mod looks;
+
+mod pins;
 mod reading;
 mod refusals;
 mod regions;
 
 use clicada_engine::Result;
 use clicada_engine::dng::Source;
+use clicada_engine::film::Look;
 use clicada_engine::neutral::{Band, Neutral, Pixel};
 
 /// A finished picture, row by row.

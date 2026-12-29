@@ -67,6 +67,8 @@ fn keeps_the_brightness_of_a_grey_card() {
         (Look::Daylight, kit(Body::Super16)),
         (Look::Daylight, kit(Body::HalfFrame)),
         (Look::NightCity, kit(Body::MediumFormat)),
+        (Look::Expired, None),
+        (Look::Expired, kit(Body::Super16)),
     ] {
         let mut film = Film::open_with_kit(&file[..], 0.0, look, 0, 1.0, 0.0, kit).unwrap();
         let area = Area { left: 1700, top: 1300, width: 200, height: 200 };
@@ -92,15 +94,19 @@ fn keeps_the_brightness_of_a_grey_card() {
 #[test]
 fn develops_every_format_like_the_whole_scan() {
     let print = Print::new(&N500T).unwrap();
-    for (orientation, body, aspect, size) in [
+    for (look, orientation, body, aspect, size) in [
         (6, Body::Super16, Aspect::Wide, (640, 1050)),
         (1, Body::MediumFormat, Aspect::Square, (1040, 1020)),
         (3, Body::HalfFrame, Aspect::Full, (780, 1040)),
-    ] {
+    ]
+    .into_iter()
+    // The coarsest grain there is on a small gauge.
+    .flat_map(|(orientation, body, aspect, size)| {
+        [Look::Daylight, Look::Expired].map(|look| (look, orientation, body, aspect, size))
+    }) {
         let file = turned_negative(size, orientation);
         let kit = Some(Kit::new(body, Optic::PlasticGlass, 35, aspect).unwrap());
-        let mut film =
-            Film::open_with_kit(&file[..], 0.0, Look::Daylight, 0, 1.0, 0.0, kit).unwrap();
+        let mut film = Film::open_with_kit(&file[..], 0.0, look, 0, 1.0, 0.0, kit).unwrap();
         let (width, height) = film.size(film.frame());
         let around = Area { left: width - 90, top: height / 3, width: 90, height: 80 };
         // Turned, it can be as wide as it is high.
@@ -110,7 +116,7 @@ fn develops_every_format_like_the_whole_scan() {
         let inside = Area { left: width - 71, top: height / 3 + 9, width: 33, height: 41 };
         let inside = film_region(&mut film, inside, &mut developer, &print);
         let expected = Area { left: 19, top: 9, width: 33, height: 41 };
-        assert!(inside.pixels == cropped(&around, expected), "{body:?}");
+        assert!(inside.pixels == cropped(&around, expected), "{look:?} on {body:?}");
     }
 }
 

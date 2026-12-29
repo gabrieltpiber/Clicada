@@ -8,6 +8,7 @@
 use super::halation::{BASE, Halo, IRRADIATION, MIST};
 use super::print::{Finish, Grade, Paper};
 use crate::grain::SUPER16_COARSENESS;
+use crate::kit::Body;
 
 /// How a photo should look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +58,19 @@ pub enum Look {
     /// Two strips of film, one for red and orange and one that green and blue share: warm faces stand
     /// out from leaves and skies that lie close together, between green and blue.
     TwoStrip,
+    /// Slide film in the wrong bath: shadows turn teal and highlights yellow, colours are loud, and grey is
+    /// no longer grey.
+    CrossProcess,
+    /// The contrast of a slide: dense blacks, glowing colours, and little latitude for a wrong exposure.
+    Chrome,
+    /// Film loaded backwards, so that light reaches the red layer first: a world from ember to amber.
+    Redscale,
+    /// Coral, sage and powder blue under ivory light, over blacks that stay firm.
+    Pastel,
+    /// Lamplit cloth: emerald shadows, wine reds and amber light.
+    Velvet,
+    /// Forgotten for years: plum shadows without a true black, sallow highlights, and grown grain.
+    Expired,
 }
 
 /// What sets a look apart from the others.
@@ -69,13 +83,29 @@ pub struct Treatment {
     pub filter: [f32; 9],
     /// The glows around light.
     pub halos: &'static [Halo],
-    /// How many times as [coarse](crate::stock::Stock::coarser) as the stock's the grain is.
+    /// How many times as coarse the grain is because the frame is smaller than one of 35 mm film. The body of
+    /// a kit takes the place of this.
+    pub gauge: f64,
+    /// How many times as [coarse](crate::stock::Stock::coarser) as the stock's the grain of the emulsion
+    /// itself is, on film of any gauge.
     pub coarseness: f64,
     /// How the negative is printed.
     pub finish: Finish,
 }
 
 impl Treatment {
+    /// How many times as coarse as the stock's the grain is on the film that `body` takes, or on that of the
+    /// look itself.
+    ///
+    /// A gauge replaces a gauge, so Super 16 in a Super 16 camera is no coarser than either. What an emulsion
+    /// has grown stays on every gauge. At most that is Expired in a Super 16 camera, 4.3 times: crystals up to
+    /// 43 µm wide on either side, and two samples of clouds in a pixel of a 12 MP photo. A test below holds
+    /// every look on every body to what a [`Stock`](crate::stock::Stock) allows, and the kernels are tested at
+    /// both ends of that.
+    pub fn coarseness_on(&self, body: Option<Body>) -> f64 {
+        body.map_or(self.gauge, Body::coarseness) * self.coarseness
+    }
+
     /// The least light in a layer that glows. Anything darker counts as this much.
     ///
     /// Noise glows as it is, so that it still evens out to nothing. Two kinds of filter can leave a
@@ -93,7 +123,7 @@ impl Treatment {
 
 impl Look {
     /// The app knows looks by their places in this, so new ones go at the end and none ever moves.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 24] = [
         Self::Tungsten,
         Self::Midnight,
         Self::Silver,
@@ -112,6 +142,12 @@ impl Look {
         Self::Afternoon,
         Self::Matinee,
         Self::TwoStrip,
+        Self::CrossProcess,
+        Self::Chrome,
+        Self::Redscale,
+        Self::Pastel,
+        Self::Velvet,
+        Self::Expired,
     ];
 
     /// The colour temperature of the light that its film is balanced for on its own.
@@ -144,6 +180,12 @@ impl Look {
             Self::Afternoon => &AFTERNOON,
             Self::Matinee => &MATINEE,
             Self::TwoStrip => &TWO_STRIP,
+            Self::CrossProcess => &CROSS_PROCESS,
+            Self::Chrome => &CHROME,
+            Self::Redscale => &REDSCALE,
+            Self::Pastel => &PASTEL,
+            Self::Velvet => &VELVET,
+            Self::Expired => &EXPIRED,
         }
     }
 }
@@ -158,6 +200,7 @@ static TUNGSTEN: Treatment = Treatment {
     ],
     // Red lies next to the base, where the light comes back from.
     halos: &[Halo { share: 0.02, layers: [1.0, 0.25, 0.05], shape: BASE }],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Plain,
 };
@@ -174,6 +217,7 @@ static MIDNIGHT: Treatment = Treatment {
     ],
     // As if the film were coated the other way round, with blue next to the base.
     halos: &[Halo { share: 0.02, layers: [0.05, 0.25, 1.0], shape: BASE }],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Plain,
 };
@@ -197,6 +241,7 @@ static SILVER: Treatment = Treatment {
         0.58, 0.33, 0.09,
     ],
     halos: &[Halo { share: 0.02, layers: [1.0, 1.0, 1.0], shape: BASE }],
+    gauge: 1.0,
     coarseness: 1.0,
     // The deeper black adds contrast all the way up. The softer bend keeps it from closing up the
     // shadows.
@@ -218,6 +263,7 @@ static NIGHT_CITY: Treatment = Treatment {
         Halo { share: 0.025, layers: [1.0, 0.28, 0.04], shape: BASE },
         Halo { share: 0.1, layers: [1.0, 0.6, 0.25], shape: MIST },
     ],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 0.7,
@@ -252,6 +298,7 @@ static DAYLIGHT: Treatment = Treatment {
         // Paler than the ring, as light that has not crossed all layers is less red.
         Halo { share: 0.04, layers: [1.0, 0.72, 0.45], shape: IRRADIATION },
     ],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 1.0,
@@ -282,6 +329,7 @@ static OCHRE: Treatment = Treatment {
         0.0,  0.04, 0.73,
     ],
     halos: &[Halo { share: 0.015, layers: [1.0, 0.45, 0.1], shape: BASE }],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 1.2,
@@ -312,6 +360,7 @@ static THREE_STRIP: Treatment = Treatment {
         -0.02, -0.06,  1.08,
     ],
     halos: &[Halo { share: 0.012, layers: [1.0, 0.6, 0.4], shape: BASE }],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 0.5,
@@ -337,6 +386,7 @@ static PORTRAIT: Treatment = Treatment {
         0.02, 0.06, 0.86,
     ],
     halos: &[Halo { share: 0.015, layers: [1.0, 0.55, 0.3], shape: BASE }],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         // Far up the curve of the stock, where it is softer, and on the softest of the white papers.
@@ -363,6 +413,7 @@ static BLEACH_BYPASS: Treatment = Treatment {
         0.0, 0.0, 1.0,
     ],
     halos: &[Halo { share: 0.02, layers: [1.0, 0.7, 0.5], shape: BASE }],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 0.3,
@@ -388,6 +439,7 @@ static LAGOON: Treatment = Treatment {
         0.0,  0.08, 0.88,
     ],
     halos: &[Halo { share: 0.02, layers: [1.0, 0.5, 0.2], shape: BASE }],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 0.8,
@@ -421,6 +473,7 @@ static INSTANT: Treatment = Treatment {
         Halo { share: 0.01, layers: [1.0, 0.5, 0.25], shape: BASE },
         Halo { share: 0.08, layers: [1.0, 0.8, 0.6], shape: MIST },
     ],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 1.0,
@@ -452,7 +505,8 @@ static SUPER_16: Treatment = Treatment {
     halos: &[Halo { share: 0.025, layers: [1.0, 0.35, 0.08], shape: BASE }],
     // Only the grain is that of the short frame. The glow and the sharpness are still those of the
     // long one.
-    coarseness: SUPER16_COARSENESS,
+    gauge: SUPER16_COARSENESS,
+    coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 0.6,
         // Green gives up most of its colour, and red keeps its own.
@@ -482,6 +536,7 @@ static BLACK_SUN: Treatment = Treatment {
     ],
     // Film without a backing to stop halation.
     halos: &[Halo { share: 0.05, layers: [1.0, 1.0, 1.0], shape: BASE }],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::BlackAndWhite(Paper { black: 3.2, bend: 1.48, base: 0.0 }),
 };
@@ -502,6 +557,7 @@ static ORTHO: Treatment = Treatment {
         0.12, 0.5, 0.38,
     ],
     halos: &[Halo { share: 0.03, layers: [1.0, 1.0, 1.0], shape: BASE }],
+    gauge: 1.0,
     coarseness: 1.0,
     // A little softer in the dark than Silver, as that is where reds and deep skin end up.
     finish: Finish::BlackAndWhite(Paper { black: 2.7, bend: 1.62, base: 0.0 }),
@@ -518,6 +574,7 @@ static OVERCAST: Treatment = Treatment {
         0.0,  0.12, 0.86,
     ],
     halos: &[Halo { share: 0.012, layers: [1.0, 0.5, 0.25], shape: BASE }],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         // Little enough for shadows to stay down.
@@ -552,6 +609,7 @@ static AFTERNOON: Treatment = Treatment {
         // Stronger and warmer than in Daylight, so bright edges glow amber.
         Halo { share: 0.055, layers: [1.0, 0.7, 0.25], shape: IRRADIATION },
     ],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 0.55,
@@ -584,6 +642,7 @@ static MATINEE: Treatment = Treatment {
         // Nearly white, like the light of a projector on its screen.
         Halo { share: 0.045, layers: [1.0, 0.88, 0.65], shape: IRRADIATION },
     ],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 1.0,
@@ -618,6 +677,7 @@ static TWO_STRIP: Treatment = Treatment {
         Halo { share: 0.02, layers: [1.0, 0.45, 0.35], shape: BASE },
         Halo { share: 0.03, layers: [1.0, 0.65, 0.55], shape: IRRADIATION },
     ],
+    gauge: 1.0,
     coarseness: 1.0,
     finish: Finish::Graded(Grade {
         extra_stops: 0.6,
@@ -635,9 +695,184 @@ static TWO_STRIP: Treatment = Treatment {
     }),
 };
 
+#[rustfmt::skip]
+static CROSS_PROCESS: Treatment = Treatment {
+    kelvin: 5500,
+    filter: [
+         1.16, -0.1,  0.0,
+        -0.05,  1.3, -0.05,
+         0.0,   0.0,  0.76,
+    ],
+    halos: &[Halo { share: 0.018, layers: [1.0, 0.5, 0.2], shape: BASE }],
+    gauge: 1.0,
+    coarseness: 1.0,
+    finish: Finish::Graded(Grade {
+        extra_stops: 0.3,
+        separation: [
+             1.26, -0.16, -0.1,
+            -0.12,  1.18, -0.06,
+            -0.04, -0.1,   1.14,
+        ],
+        // Red is steep over a dense black, green steep over a pale one, and blue flat. So shadows go teal
+        // and highlights yellow, and grey may turn on its way from one to the other.
+        papers: [
+            Paper { black: 3.1, bend: 3.1, base: 0.0 },
+            Paper { black: 2.05, bend: 2.75, base: 0.0 },
+            Paper { black: 2.0, bend: 1.6, base: 0.1 },
+        ],
+    }),
+};
+
+#[rustfmt::skip]
+static CHROME: Treatment = Treatment {
+    kelvin: 5500,
+    // Slides are exposed for their highlights. The filter hardly unmixes, and red alone is pushed in the
+    // print: unmixing twice turns the noise of a dusk sky to colour.
+    filter: [
+         0.87,  0.0,   0.0,
+        -0.025, 0.92, -0.025,
+         0.0,   0.0,   0.87,
+    ],
+    halos: &[Halo { share: 0.01, layers: [1.0, 0.75, 0.55], shape: BASE }],
+    gauge: 1.0,
+    coarseness: 1.0,
+    finish: Finish::Graded(Grade {
+        extra_stops: 0.15,
+        separation: [
+             1.28, -0.2,  -0.08,
+            -0.03,  1.05, -0.02,
+             0.0,   0.03,  0.97,
+        ],
+        // A steep curve with almost no toe, down to the densest black of all.
+        papers: [Paper { black: 3.5, bend: 2.2, base: 0.0 }; 3],
+    }),
+};
+
+#[rustfmt::skip]
+static REDSCALE: Treatment = Treatment {
+    kelvin: 5500,
+    // Light comes through the base and its orange mask, so red meets its layer first and little is left for
+    // blue. The layers for red and green also see some blue on their own, before any yellow filter, which
+    // keeps skies and blue paint from printing as one flat black.
+    filter: [
+        0.84,  0.1,  0.18,
+        0.035, 0.29, 0.045,
+        0.0,   0.03, 0.035,
+    ],
+    halos: &[Halo { share: 0.02, layers: [1.0, 0.3, 0.05], shape: BASE }],
+    gauge: 1.0,
+    coarseness: 1.0,
+    finish: Finish::Graded(Grade {
+        extra_stops: 0.0,
+        separation: [
+            1.0, 0.0, 0.0,
+            0.0, 1.0, 0.0,
+            0.0, 0.0, 1.0,
+        ],
+        papers: [Paper { black: 2.4, bend: 1.75, base: 0.0 }; 3],
+    }),
+};
+
+#[rustfmt::skip]
+static PASTEL: Treatment = Treatment {
+    kelvin: 5500,
+    // Nearly a stop more light than grey needs. The layers share red and green light, which pales strong
+    // colours.
+    filter: [
+        1.65, 0.3,  -0.1,
+        0.48, 1.36,  0.0,
+        0.31, 0.36,  1.03,
+    ],
+    halos: &[
+        Halo { share: 0.01, layers: [1.0, 0.7, 0.45], shape: BASE },
+        Halo { share: 0.05, layers: [1.0, 0.85, 0.65], shape: IRRADIATION },
+    ],
+    gauge: 1.0,
+    coarseness: 1.0,
+    finish: Finish::Graded(Grade {
+        extra_stops: 1.7,
+        // Sets warm against cool: red falls where green and blue rise.
+        separation: [
+             1.32, -0.18, -0.14,
+            -0.48,  1.33,  0.15,
+            -0.46,  0.25,  1.21,
+        ],
+        // The black is deep and neutral, so pale colours stand on firm shadows. The paper is ivory.
+        papers: [
+            Paper { black: 2.4, bend: 2.42, base: 0.004 },
+            Paper { black: 2.42, bend: 2.42, base: 0.03 },
+            Paper { black: 2.45, bend: 2.22, base: 0.07 },
+        ],
+    }),
+};
+
+#[rustfmt::skip]
+static VELVET: Treatment = Treatment {
+    kelvin: 5000,
+    filter: [
+        1.0,  0.0,  0.0,
+        0.05, 0.8,  0.0,
+        0.0,  0.08, 0.43,
+    ],
+    halos: &[
+        Halo { share: 0.018, layers: [1.0, 0.42, 0.12], shape: BASE },
+        Halo { share: 0.055, layers: [1.0, 0.62, 0.22], shape: IRRADIATION },
+    ],
+    gauge: 1.0,
+    coarseness: 1.0,
+    finish: Finish::Graded(Grade {
+        extra_stops: 0.7,
+        // Green holds back red, which makes reds wine and not orange.
+        separation: [
+             1.24, -0.15, -0.09,
+            -0.13,  1.15, -0.02,
+             0.02,  0.14,  0.84,
+        ],
+        // Green has by far the palest black, so the dark is emerald. Blue bends the least and its paper is
+        // amber, so light parts turn warm.
+        papers: [
+            Paper { black: 2.95, bend: 2.35, base: 0.0 },
+            Paper { black: 2.15, bend: 2.65, base: 0.01 },
+            Paper { black: 2.5, bend: 1.8, base: 0.09 },
+        ],
+    }),
+};
+
+#[rustfmt::skip]
+static EXPIRED: Treatment = Treatment {
+    kelvin: 5500,
+    // The blue layer has lost the most speed.
+    filter: [
+        1.24, 0.06, 0.0,
+        0.04, 1.18, 0.0,
+        0.0,  0.08, 0.74,
+    ],
+    halos: &[Halo { share: 0.02, layers: [1.0, 0.5, 0.25], shape: BASE }],
+    gauge: 1.0,
+    // Fog develops in clumps.
+    coarseness: 1.5,
+    finish: Finish::Graded(Grade {
+        extra_stops: 0.4,
+        separation: [
+            1.0,  0.0,  0.0,
+            0.0,  1.0,  0.0,
+            0.02, 0.08, 0.9,
+        ],
+        // The layers aged apart. Fog has left red and blue a paler black than green, so shadows are plum.
+        // Blue has lost contrast too, so highlights are a sallow yellow-green.
+        papers: [
+            Paper { black: 1.49, bend: 2.85, base: 0.01 },
+            Paper { black: 2.0, bend: 2.42, base: 0.0 },
+            Paper { black: 1.61, bend: 1.75, base: 0.1 },
+        ],
+    }),
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grain::{COARSEST, MEDIUM_COARSENESS};
+    use crate::stock::N500T;
 
     /// LookTest.kt has the same table for the other side.
     #[test]
@@ -661,7 +896,36 @@ mod tests {
             (Look::Afternoon, 5500),
             (Look::Matinee, 5500),
             (Look::TwoStrip, 5500),
+            (Look::CrossProcess, 5500),
+            (Look::Chrome, 5500),
+            (Look::Redscale, 5500),
+            (Look::Pastel, 5500),
+            (Look::Velvet, 5000),
+            (Look::Expired, 5500),
         ];
         assert_eq!(Look::ALL.map(|look| (look, look.kelvin())), known);
+    }
+
+    #[test]
+    fn has_grain_that_the_kernels_can_develop_on_every_body() {
+        let on = |look: Look, body| look.treatment().coarseness_on(body);
+        let bodies = || Body::ALL.into_iter().map(Some).chain([None]);
+        let all = Look::ALL.into_iter().flat_map(|look| bodies().map(move |body| on(look, body)));
+        let (least, most) = all.fold((f64::MAX, 0.0), |(least, most), by| {
+            // Panics if it is out of range.
+            N500T.coarser(by);
+            (by.min(least), by.max(most))
+        });
+        assert_eq!((least, most), (MEDIUM_COARSENESS, COARSEST));
+
+        // The one look with a gauge of its own never has it twice, and is on others what they are.
+        for body in Body::ALL {
+            assert_eq!(on(Look::Super16, Some(body)), body.coarseness());
+            assert_eq!(on(Look::Expired, Some(body)), 1.5 * body.coarseness());
+        }
+        assert_eq!(
+            [Look::Super16, Look::Expired].map(|look| on(look, None)),
+            [SUPER16_COARSENESS, 1.5]
+        );
     }
 }

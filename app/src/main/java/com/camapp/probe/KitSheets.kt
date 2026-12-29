@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -344,33 +346,69 @@ internal fun FilmChooserSheet(
     val shown = reference.takeIf { requireReferenceConfirm }
     BackHandler(enabled = shown != null) { reference = null }
     KitSheetFrame("Film", if (shown == null) subtitle else "Reference print", onClose, modifier) { wide, height ->
+        val shelf = FilmShelf(wide, height, LocalDensity.current.fontScale)
+        // Out here, so that the way back from a reference print leads to the same place on the shelf.
+        // Turned over, the shelf has other rows, so it starts from the loaded film again.
+        val place = rememberSaveable(shelf.columns, saver = shelf.placeSaver) { LazyGridState(shelf.firstShown(selected)) }
         if (shown == null) {
-            FilmGrid(selected, wide, height) { if (requireReferenceConfirm) reference = it else onChoose(it) }
+            FilmGrid(selected, shelf, place) { if (requireReferenceConfirm) reference = it else onChoose(it) }
         } else {
             ReferencePrint(shown, loaded = shown == selected, wide, back = { reference = null }) { onChoose(shown) }
         }
     }
 }
 
-@Composable
-private fun FilmGrid(selected: Look, wide: Boolean, height: Dp, choose: (Look) -> Unit) {
-    val columns = if (wide) 7 else 3
+/** How the cartons of [pickerLooks] stand in a sheet of this [height]. */
+internal class FilmShelf(wide: Boolean, height: Dp, fontScale: Float) {
+    /** Either way, they leave no row unfinished. */
+    val columns = if (wide) 6 else 3
     val rows = (pickerLooks.size + columns - 1) / columns
-    val gap = 3.dp
-    // They all fit without scrolling, unless that leaves too little for the lettering.
-    val share = maxOf((height - gap * rows) / rows, 104.dp * LocalDensity.current.fontScale.coerceAtLeast(1f))
-    LazyVerticalGrid(
-        GridCells.Fixed(columns),
-        Modifier.fillMaxSize().background(Color(0xFF151515)).selectableGroup(),
-        contentPadding = PaddingValues(start = gap, end = gap, bottom = gap),
-        verticalArrangement = Arrangement.spacedBy(gap),
-        horizontalArrangement = Arrangement.spacedBy(gap),
-    ) {
-        items(pickerLooks) { look -> FilmOption(look, look == selected, Modifier.height(share)) { choose(look) } }
+
+    /** The height of a carton. They all fit without scrolling, unless that leaves too little for the lettering. */
+    val share = maxOf((height - GAP * rows) / rows, 104.dp * fontScale.coerceAtLeast(1f))
+
+    /** How many whole rows are in sight. There is no gap above the first, and none is needed under the last. */
+    val rowsInSight = ((height + GAP) / (share + GAP)).toInt().coerceIn(1, rows)
+
+    /**
+     * The first carton to show, so that [selected] is in sight without scrolling. The rows from there on always fill
+     * the sheet.
+     */
+    fun firstShown(selected: Look): Int {
+        val row = pickerLooks.indexOf(selected).coerceAtLeast(0) / columns
+        return (row - rowsInSight + 1).coerceIn(0, rows - rowsInSight) * columns
+    }
+
+    /**
+     * Keeps a place on this shelf, also while the activity is made anew. One from a shelf with other [columns] is
+     * dropped, as the same carton stands in another row there.
+     */
+    val placeSaver = Saver<LazyGridState, List<Int>>(
+        save = { listOf(columns, it.firstVisibleItemIndex, it.firstVisibleItemScrollOffset) },
+        restore = { (savedColumns, first, offset) ->
+            if (savedColumns == columns) LazyGridState(first, offset) else null
+        },
+    )
+
+    companion object {
+        /** Between the cartons, and around them. */
+        val GAP = 3.dp
     }
 }
 
-private val shelf = Brush.verticalGradient(listOf(Color(0xFF292A2A), Color(0xFF1A1A1A)))
+@Composable
+private fun FilmGrid(selected: Look, shelf: FilmShelf, place: LazyGridState, choose: (Look) -> Unit) = LazyVerticalGrid(
+    GridCells.Fixed(shelf.columns),
+    Modifier.fillMaxSize().background(Color(0xFF151515)).selectableGroup(),
+    place,
+    contentPadding = PaddingValues(start = FilmShelf.GAP, end = FilmShelf.GAP, bottom = FilmShelf.GAP),
+    verticalArrangement = Arrangement.spacedBy(FilmShelf.GAP),
+    horizontalArrangement = Arrangement.spacedBy(FilmShelf.GAP),
+) {
+    items(pickerLooks) { look -> FilmOption(look, look == selected, Modifier.height(shelf.share)) { choose(look) } }
+}
+
+private val cartonBack = Brush.verticalGradient(listOf(Color(0xFF292A2A), Color(0xFF1A1A1A)))
 
 @Composable
 private fun FilmOption(look: Look, chosen: Boolean, modifier: Modifier, choose: () -> Unit) {
@@ -378,7 +416,7 @@ private fun FilmOption(look: Look, chosen: Boolean, modifier: Modifier, choose: 
     Column(
         modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(shelf)
+            .background(cartonBack)
             .selectable(chosen, role = Role.RadioButton) {
                 view.thud()
                 choose()

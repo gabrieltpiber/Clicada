@@ -33,7 +33,13 @@ internal enum class Look(
     Overcast(15, kelvin = 5500),
     Afternoon(16, kelvin = 5500),
     Matinee(17, kelvin = 5500),
-    TwoStrip(18, kelvin = 5500, "Two-Strip");
+    TwoStrip(18, kelvin = 5500, "Two-Strip"),
+    CrossProcess(19, kelvin = 5500, "Cross Process"),
+    Chrome(20, kelvin = 5500),
+    Redscale(21, kelvin = 5500),
+    Pastel(22, kelvin = 5500),
+    Velvet(23, kelvin = 5000),
+    Expired(24, kelvin = 5500);
 
     /** What people get to read, also in the file names of JPEGs. */
     val label: String = label ?: name

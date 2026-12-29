@@ -284,6 +284,7 @@ fn srgb(linear: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::film::contract::{self, Grey};
     use crate::film::{CLEAR, Look};
     use crate::stock::N500T;
 
@@ -362,11 +363,14 @@ mod tests {
         stops.map(move |stops| (stops, print(&paper, [stops + extra; 3])))
     }
 
-    /// Looks can tint the dark and the light, but have to leave what lies between alone.
+    /// Looks can tint the dark and the light, but have to leave what lies between alone, unless they promise
+    /// to cross there.
     #[test]
     fn prints_grey_as_grey_in_every_look() {
+        const NEUTRAL: u8 = 8;
         for look in Look::ALL {
             let mut last = [0; 3];
+            let mut widest = 0;
             for (stops, print) in ramp(look, 0.0) {
                 assert!(print.iter().zip(last).all(|(code, last)| *code >= last), "{print:?}");
                 last = print;
@@ -374,8 +378,14 @@ mod tests {
                     assert_eq!(print, [118; 3], "{look:?}");
                 }
                 if stops.abs() < 0.5 {
-                    let spread = print.iter().max().unwrap() - print.iter().min().unwrap();
-                    assert!(spread <= 8, "{print:?} at {stops} in {look:?}");
+                    widest = widest.max(print.iter().max().unwrap() - print.iter().min().unwrap());
+                }
+            }
+            match contract::of(look).grey {
+                Grey::Neutral => assert!(widest <= NEUTRAL, "{widest} apart in {look:?}"),
+                Grey::Crossed(spread) => {
+                    assert!(*spread.start() > NEUTRAL, "{look:?} doesn't have to cross");
+                    assert!(spread.contains(&widest), "{widest} apart in {look:?}");
                 }
             }
         }
@@ -439,6 +449,7 @@ mod tests {
                 Finish::BlackAndWhite(paper) => [*paper; 3],
             };
             let white = papers.map(|paper| (srgb(paper.white()) * 255.0).round() as u8);
+            let mut dimmest = 0;
             for prints in steps.windows(2) {
                 let (darker, lighter) = (&prints[0], &prints[1]);
                 assert_eq!(darker[0], lighter[0], "the black moved in {look:?}");
@@ -451,11 +462,12 @@ mod tests {
                     assert!(lighter[channel] > darker[channel] + 15, "grey in {look:?}");
                     // A white lamp stays as white as its paper, however dark the scan.
                     let (darker, lighter) = above(15);
-                    let least = white[channel].saturating_sub(30);
-                    assert!(darker[channel] > least, "{darker:?} in {look:?}");
                     assert!((darker[channel]..=white[channel]).contains(&lighter[channel]));
+                    dimmest = dimmest.max(white[channel] - darker[channel]);
                 }
             }
+            let dimmed = contract::of(look).dimmed;
+            assert!(dimmed.contains(&dimmest), "{dimmest} under the paper in {look:?}");
         }
     }
 

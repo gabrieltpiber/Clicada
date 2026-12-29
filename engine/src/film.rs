@@ -14,12 +14,14 @@
 //!
 //! A look balances and filters the light in [`exposure`], says how light glows in [`spread`] and how
 //! coarse the [grain](Film::grain) is, and brings its own papers to the [`Print`]. Everything else is
-//! the same for all of them. A [`Kit`] crops the photo to its format, whose grain replaces the look's.
+//! the same for all of them. A [`Kit`] crops the photo, and its film takes the place of the look's.
 //!
 //! Only a window of rows is held at a time. Every pixel depends on the photo and the settings
 //! alone, never on how the frame was divided to get there.
 
 mod average;
+#[cfg(test)]
+mod contract;
 mod exposure;
 mod grain;
 mod halation;
@@ -222,7 +224,8 @@ impl<S: Source> Film<S> {
 
     /// [Opens](Self::open_adjusted) a photo as a `kit` would have taken it. That crops it, so the scan is
     /// only as large as what the kit sees, and every distance on the film counts from that. The grain is
-    /// that of the kit's format, whatever the look. The lens draws the same at any `glow`.
+    /// that of the look's emulsion on the kit's format, whatever format the look has of its own. The lens draws
+    /// the same at any `glow`.
     ///
     /// Without a kit it is the whole photo, with the grain of the look.
     pub fn open_with_kit(
@@ -273,7 +276,7 @@ impl<S: Source> Film<S> {
             optics = optics.behind(lens.veils);
             falloff = lens.falloff;
         }
-        let coarseness = kit.map_or(look.coarseness, |kit| kit.body.coarseness());
+        let coarseness = look.coarseness_on(kit.map(|kit| kit.body));
         Ok(Self { dng, exposure, optics, look, falloff, coarseness, lift })
     }
 

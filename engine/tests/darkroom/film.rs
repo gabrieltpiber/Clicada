@@ -27,7 +27,7 @@ pub const DAYLIGHT_5000: (f64, [f64; 2]) = (5000.0, [0.3451, 0.3516]);
 pub const LED_4000: (f64, [f64; 2]) = (4000.0, [0.3805, 0.3768]);
 
 /// Every look in the order of [`Look::ALL`], and the light it is made for.
-pub const LOOKS: [(Look, (f64, [f64; 2])); 18] = [
+pub const LOOKS: [(Look, (f64, [f64; 2])); 24] = [
     (Look::Tungsten, TUNGSTEN_LIGHT),
     (Look::Midnight, TUNGSTEN_LIGHT),
     (Look::Silver, TUNGSTEN_LIGHT),
@@ -46,6 +46,12 @@ pub const LOOKS: [(Look, (f64, [f64; 2])); 18] = [
     (Look::Afternoon, DAYLIGHT_5500),
     (Look::Matinee, DAYLIGHT_5500),
     (Look::TwoStrip, DAYLIGHT_5500),
+    (Look::CrossProcess, DAYLIGHT_5500),
+    (Look::Chrome, DAYLIGHT_5500),
+    (Look::Redscale, DAYLIGHT_5500),
+    (Look::Pastel, DAYLIGHT_5500),
+    (Look::Velvet, DAYLIGHT_5000),
+    (Look::Expired, DAYLIGHT_5500),
 ];
 
 /// The balance, glow and lift of a look as it is.

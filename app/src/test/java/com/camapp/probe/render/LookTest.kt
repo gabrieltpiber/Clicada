@@ -29,6 +29,12 @@ class LookTest {
             listOf(16, "Afternoon", "Afternoon", 5500),
             listOf(17, "Matinee", "Matinee", 5500),
             listOf(18, "TwoStrip", "Two-Strip", 5500),
+            listOf(19, "CrossProcess", "Cross Process", 5500),
+            listOf(20, "Chrome", "Chrome", 5500),
+            listOf(21, "Redscale", "Redscale", 5500),
+            listOf(22, "Pastel", "Pastel", 5500),
+            listOf(23, "Velvet", "Velvet", 5000),
+            listOf(24, "Expired", "Expired", 5500),
         )
         assertEquals(known, Look.entries.sortedBy { it.id }.map { listOf(it.id, it.name, it.label, it.kelvin) })
     }

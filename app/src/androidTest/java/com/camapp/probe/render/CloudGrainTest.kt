@@ -63,6 +63,16 @@ class CloudGrainTest {
         }
     }
 
+    /** Expired on Super 16, whose clouds reach the furthest. */
+    @Test fun developsTheSamePixelsWithTheCoarsestGrain() {
+        val file = photo()
+        val kit = CameraKit(FilmBody.Super16)
+        val region = Region(1950, 60, 150, 140)
+        assertSamePixels(file, Look.Expired, region, kit)
+        val usual = render(file, Look.Expired, region, GrainBackend.Processor)
+        assertFalse("The body is lost", usual.sameAs(render(file, Look.Expired, region, GrainBackend.Processor, kit)))
+    }
+
     @Test fun differsFromCrystalsAndFromNoGrain() {
         val file = photo()
         val region = Region(1000, 60, 100, 100)
