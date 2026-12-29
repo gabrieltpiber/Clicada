@@ -24,7 +24,7 @@ No accounts, no cloud uploads, no telemetry, and no internet permission — ever
 - **Offline and private by construction.** Asks only for `CAMERA`, declares no `INTERNET` permission, and opts out of Android cloud backup and device transfer (`allowBackup="false"`). Private DNG originals live in app-private `no_backup/` storage until you explicitly export them.
 - **Real film physics in pure Rust.** Emulsion curves, optical halation and highlight irradiation, lens optics, and three-layer colour dye grain live in `#![forbid(unsafe_code)]` Rust (`engine/`), accelerated deterministically on-device by Vulkan and OpenGL ES compute shaders.
 - **Pixel-honest scans and previews.** Full-size exports use a pure-Rust **4:4:4 Q95 JPEG** encoder with an embedded sRGB ICC profile so colour dye grain is never smeared by Android's 4:2:0 encoder. Darkroom previews render up to 4096 px and switch to crisp nearest-neighbor (`1:1+`) with deep zoom and a fullscreen viewer.
-- **17 original film looks + Neutral.** From halated night stocks (`Tungsten`, `Cyberpunk`, `Midnight`) to daylight, monochrome, and cinema palettes (`Daylight`, `Overcast`, `Afternoon`, `Matinee`, `Two-Strip`, `Three-Strip`, `Ortho`, `Silver`, and more). Every recipe describes a mood — never a trademarked film name.
+- **23 original film looks + Neutral.** From halated night stocks (`Tungsten`, `Cyberpunk`, `Midnight`) to daylight, monochrome, and cinema palettes (`Daylight`, `Overcast`, `Afternoon`, `Matinee`, `Two-Strip`, `Three-Strip`, `Ortho`, `Silver`, and more) and bolder experiments (`Cross Process`, `Chrome`, `Redscale`, `Pastel`, `Velvet`, `Expired`). Every recipe describes a mood — never a trademarked film name.
 - **Orthogonal format, crop, and optics.** Four film gauges (`Super 16`, `Half Frame`, `35 mm`, `Medium Format`) control grain coarseness independently from frame crop (`Full`, `3:2`, `4:5`, `1:1`, `16:9`), paired with four lens optics and `35 / 50 / 70 mm` framing.
 - **Durable darkroom queue.** Shots are written and `fsync`ed before acknowledging the shutter. The queue survives crashes, process death, and database corruption, and pauses automatically under thermal or memory pressure.
 - **Open source.** Source code is MIT licensed, with zero subscriptions or lock-in.
@@ -53,6 +53,12 @@ Every film starts from the same simulated emulsion and differs in spectral respo
 | **Afternoon** | 5500 K | Amber highlights over deep blacks |
 | **Matinee** | 5500 K | Soft cinema greens, open shadows, gentle highlights |
 | **Two-Strip** | 5500 K | Two colour records: warm faces against jade and turquoise |
+| **Cross Process** | 5500 K | Teal shadows, yellow highlights, and loud colour |
+| **Chrome** | 5500 K | Slide-like contrast and pure colour with little latitude |
+| **Redscale** | 5500 K | Every colour from ember to amber, without any blue |
+| **Pastel** | 5500 K | Airy coral, mint, and powder blue over firm shadows |
+| **Velvet** | 5000 K | Deep reds and amber light over green shadows |
+| **Expired** | 5500 K | Plum shadows, sallow light, and grain swollen with age |
 
 > **Note:** Every recipe is an original design and does not reproduce a trademarked commercial stock. Legacy photos previously saved in **Black Sun** remain intact and exportable, though new photos use **Ortho**.
 

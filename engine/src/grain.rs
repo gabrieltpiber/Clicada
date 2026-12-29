@@ -23,6 +23,8 @@ use crate::error::Result;
 use crate::stock::{self, CrystalClass, SLABS, Stock};
 use crate::workers::share_until;
 use block::Block;
+#[cfg(test)]
+pub(crate) use film::COARSEST;
 pub(crate) use film::FILM_LENGTH;
 use film::{CELL, SAMPLES, Scale};
 pub use film::{HALF_FRAME_COARSENESS, MEDIUM_COARSENESS, Region, SUPER16_COARSENESS};
@@ -81,8 +83,8 @@ pub struct Grain {
 }
 
 /// The tables for the stock and the long side of the frame. They take longer to work out than the
-/// grain of a small region. For a photo of 12 MP they hold 3 MB, or 6 MB with the grain of Super 16,
-/// so two of them are enough to go back and forth between a fine and a coarse look.
+/// grain of a small region. For a photo of 12 MP they hold 3 MB, or 6 MB with the grain of Super 16
+/// and 9 MB at the coarsest, so two of them are enough to go back and forth between a fine and a coarse look.
 static TABLES: Cache<(Stock, u32), [LayerTables; 3], 2> = Cache::new();
 
 struct LayerTables {
@@ -398,18 +400,23 @@ mod tests {
         assert_matches_reference(&N500T, 1953, 8192, region);
     }
 
-    /// The clouds of Super 16 are almost three times as wide. They take up to four words of samples in
-    /// a row, and reach past a corner from much further away.
+    /// The clouds of Super 16 are almost three times as wide, and those of an old film on it more than four
+    /// times. They take up to five words of samples in a row, and reach past a corner from much further away.
     #[test]
     fn matches_the_reference_on_a_coarser_stock() {
-        let coarse = N500T.coarser(SUPER16_COARSENESS);
-        for (width, height, region) in [
-            (4000, 3000, Region { x: 1957, y: 811, width: 70, height: 69 }),
-            (4080, 3060, Region { x: 4071, y: 3049, width: 9, height: 11 }),
-            (1953, 8192, Region { x: 0, y: 4000, width: 20, height: 66 }),
-        ] {
-            assert_matches_reference(&coarse, width, height, region);
+        for by in [SUPER16_COARSENESS, COARSEST] {
+            let coarse = N500T.coarser(by);
+            for (width, height, region) in [
+                (4000, 3000, Region { x: 1957, y: 811, width: 70, height: 69 }),
+                (4080, 3060, Region { x: 4071, y: 3049, width: 9, height: 11 }),
+                (1953, 8192, Region { x: 0, y: 4000, width: 20, height: 66 }),
+            ] {
+                assert_matches_reference(&coarse, width, height, region);
+            }
         }
+        let largest = Grain::new(&N500T.coarser(COARSEST), 1, MAX_SIDE, 100).unwrap();
+        let classes = largest.layers.iter().flat_map(|layer| &layer.classes);
+        assert_eq!(classes.map(|class| class.stamps.parts).max(), Some(5));
     }
 
     /// Medium format has the most crystals in a cell, and half a frame lies between the others.

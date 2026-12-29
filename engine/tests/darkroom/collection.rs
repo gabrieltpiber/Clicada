@@ -14,6 +14,7 @@ use clicada_engine::film::{Cut, Develop, Film, Latent, Look, Print};
 use clicada_engine::grain::Developer;
 use clicada_engine::stock::N500T;
 
+use crate::contract::{self, Contract, Halo, NEGATIVE};
 use crate::film::*;
 use crate::light::*;
 
@@ -105,6 +106,67 @@ impl Lab {
 #[test]
 fn keeps_every_look_in_its_place() {
     assert_eq!(LOOKS.map(|(look, _)| look), Look::ALL);
+}
+
+/// A card under its own light, through the filter and all that follows. Prints of a grey negative can't tell
+/// what the filter does.
+#[test]
+fn prints_a_grey_card_with_the_cast_of_the_look() {
+    for (look, light) in LOOKS {
+        let file = negative((40, 30), light).encode(grey(light, |_, _| 0.18));
+        let scan = print(Film::open_with_look(&file[..], 0.0, look).unwrap());
+        let [red, green, blue, _] = scan.pixels[15 * 40 + 20];
+        let card = [red, green, blue];
+        let promised = contract::of(look).card;
+        let kept = promised.iter().zip(card).all(|(promised, code)| promised.contains(&code));
+        assert!(kept, "a grey card is {card:?} in {look:?}");
+    }
+}
+
+/// What the looks up to [`Look::TwoStrip`] have promised since they were released: a grey card within two codes
+/// of these, a black below these, and the colour of the glow. It says so again on purpose, as a contract that
+/// is only held against itself could be relaxed along with its look.
+#[rustfmt::skip]
+const FIRST_LOOKS: [(Look, [u8; 3], [u8; 3], Halo); 18] = [
+    (Look::Tungsten, [118, 118, 118], [20, 20, 20], Halo::Red),
+    (Look::Midnight, [83, 110, 141], [20, 20, 20], Halo::Blue),
+    (Look::Silver, [118, 118, 118], [20, 20, 20], Halo::White(10)),
+    (Look::NightCity, [118, 118, 118], [18, 23, 40], Halo::Amber),
+    (Look::Daylight, [122, 118, 112], [13, 13, 15], Halo::Soft),
+    (Look::Ochre, [126, 118, 100], [22, 22, 18], Halo::Warm),
+    (Look::ThreeStrip, [118, 118, 117], [10, 10, 10], Halo::Warm),
+    (Look::Portrait, [121, 118, 114], [26, 26, 26], Halo::Warm),
+    (Look::BleachBypass, [118, 118, 118], [10, 10, 10], Halo::Warm),
+    (Look::Lagoon, [121, 117, 116], [14, 30, 32], Halo::Warm),
+    (Look::Instant, [119, 118, 114], [42, 45, 47], Halo::Warm),
+    (Look::Super16, [118, 118, 115], [22, 25, 25], Halo::Warm),
+    (Look::BlackSun, [118, 118, 118], [10, 10, 10], Halo::White(20)),
+    (Look::Ortho, [118, 118, 118], [20, 20, 20], Halo::White(6)),
+    (Look::Overcast, [118, 118, 116], [10, 10, 10], Halo::Warm),
+    (Look::Afternoon, [127, 118, 108], [9, 9, 9], Halo::Warm),
+    (Look::Matinee, [117, 119, 115], [20, 29, 21], Halo::Warm),
+    (Look::TwoStrip, [117, 118, 117], [10, 10, 10], Halo::Warm),
+];
+
+/// None of the first looks gets a new exemption because a later one needs it.
+#[test]
+fn holds_the_first_looks_to_all_that_a_negative_does() {
+    assert_eq!(FIRST_LOOKS.map(|(look, ..)| look), Look::ALL[..18]);
+    for (look, card, black, halo) in FIRST_LOOKS {
+        let promised = Contract {
+            card: card.map(|code| code - 2..=code + 2),
+            black: black.map(|limit| 0..=limit - 1),
+            halo,
+            // The paper of Instant is cream.
+            lamp: if look == Look::Instant {
+                [231..=255, 231..=255, 231..=255]
+            } else {
+                NEGATIVE.lamp
+            },
+            ..NEGATIVE
+        };
+        assert_eq!(contract::of(look), promised, "{look:?}");
+    }
 }
 
 /// Sand turns golden and sunlit stone warm, while cool colours are muted.
@@ -442,6 +504,129 @@ fn prints_two_strip_with_warm_faces_against_blue_green_foliage() {
     assert!(card.chroma() < 2.0, "a grey card is {card:?}");
 }
 
+/// Shadows one way, highlights the other and colours louder than either strip film or slide: all that one bath
+/// does to a film meant for another.
+#[test]
+fn prints_cross_process_with_teal_shadows_under_yellow_highlights() {
+    let surfaces = [RED, GREEN, FOLIAGE, SKY, grey_at(-2.0), grey_at(0.0), grey_at(1.5)];
+    let codes = photograph(Look::CrossProcess, surfaces);
+    let print = codes.map(Lab::of);
+    let plain = measure(Look::Daylight, surfaces);
+    for (loud, plain) in print.iter().zip(&plain).take(3) {
+        assert!(loud.chroma() > 1.35 * plain.chroma(), "{loud:?} after {plain:?}");
+    }
+    assert!((170.0..215.0).contains(&print[3].hue()), "the sky is {:?}", codes[3]);
+    let [_, _, _, _, [red, green, blue], card, light] = codes;
+    assert!(green > red + 20 && blue > red + 20, "a shadow is {red} {green} {blue}");
+    assert!(light[0].min(light[1]) > light[2] + 50, "a highlight is {light:?}");
+    // Even a card turns, which no other look allows itself.
+    assert!((15.0..32.0).contains(&print[5].chroma()), "a grey card is {card:?}");
+    assert!((100.0..140.0).contains(&print[5].hue()), "a grey card is {card:?}");
+}
+
+/// Harder than Three-Strip from end to end, over a denser black, and grey stays clean.
+#[test]
+fn prints_chrome_with_the_contrast_of_a_slide() {
+    let surfaces =
+        [RED, BLUE, SKY, grey_at(-2.0), grey_at(0.0), grey_at(2.0), NO_LIGHT, grey_at(-1.0)];
+    let slide = measure(Look::Chrome, surfaces);
+    let contrast = |print: &[Lab; 8]| print[5].lightness - print[3].lightness;
+    for other in [Look::Daylight, Look::ThreeStrip, Look::BleachBypass] {
+        let usual = measure(other, surfaces);
+        let (hard, soft) = (contrast(&slide), contrast(&usual));
+        assert!(hard > soft + 10.0, "a contrast of {hard} after {soft} in {other:?}");
+        assert!(slide[6].lightness < usual[6].lightness - 0.5, "{:?} in {other:?}", usual[6]);
+        for (deep, usual) in slide.iter().zip(&usual).take(3) {
+            assert!(deep.chroma() > 1.15 * usual.chroma(), "{deep:?} after {usual:?} in {other:?}");
+        }
+    }
+    assert!(slide[4].chroma() < 3.0, "a grey card is {:?}", slide[4]);
+    // Dense, but a shadow a stop down is no hole.
+    assert!(slide[7].lightness > slide[6].lightness + 10.0, "{slide:?}");
+}
+
+/// Whatever its colour, everything lies between ember and amber. More light moves it from one to the other.
+#[test]
+fn prints_redscale_from_ember_to_amber() {
+    let surfaces = [SKY, FOLIAGE, SAND, RED, BLUE, SKIN[0], SKIN[1], SKIN[2]];
+    let codes = photograph(Look::Redscale, surfaces);
+    for (print, [red, green, blue]) in codes.map(Lab::of).into_iter().zip(codes) {
+        assert!(red > green + 40 && green > blue, "{red} {green} {blue}");
+        assert!((30.0..75.0).contains(&print.hue()), "{print:?} at {}", print.hue());
+    }
+    let greys = [-2.0, -1.0, 0.0, 1.0, 2.0].map(grey_at);
+    let ramp = measure(Look::Redscale, greys);
+    assert!(ramp.windows(2).all(|pair| pair[1].hue() > pair[0].hue() + 4.0), "{ramp:?}");
+    assert!(ramp[2].chroma() > 40.0, "a grey card is {:?}", ramp[2]);
+    // Blue paint is dark and red, and not a hole in the picture.
+    let [paint, black] = measure(Look::Redscale, [BLUE, NO_LIGHT]);
+    assert!(paint.lightness > black.lightness + 12.0, "{paint:?} on {black:?}");
+}
+
+/// Pale colours are all that Instant has too. Here they stand on a firm black and are clearly brighter.
+#[test]
+fn prints_pastel_in_coral_sage_and_powder_blue() {
+    let surfaces = [RED, FOLIAGE, SKY, BLUE, NO_LIGHT, grey_at(-2.0), grey_at(2.0)];
+    let print @ [coral, sage, powder, blue, black, shadow, light] = measure(Look::Pastel, surfaces);
+    let plain = measure(Look::Daylight, surfaces);
+    for (pale, plain) in print.iter().zip(&plain).take(4) {
+        assert!(pale.chroma() < 0.95 * plain.chroma(), "{pale:?} after {plain:?}");
+        assert!(pale.lightness > plain.lightness + 10.0, "{pale:?} after {plain:?}");
+    }
+    // Still colours, each with a place of its own.
+    assert!((25.0..42.0).contains(&coral.hue()) && coral.chroma() > 40.0, "{coral:?}");
+    assert!((110.0..145.0).contains(&sage.hue()) && sage.chroma() > 18.0, "{sage:?}");
+    assert!((215.0..245.0).contains(&powder.hue()) && powder.chroma() > 16.0, "{powder:?}");
+    assert!((240.0..275.0).contains(&blue.hue()), "{blue:?} at {}", blue.hue());
+    let [faded] = measure(Look::Instant, [NO_LIGHT]);
+    assert!(black.lightness < faded.lightness - 8.0 && black.chroma() < 2.0, "{black:?}");
+    assert!(shadow.lightness > plain[5].lightness + 8.0, "{shadow:?} is closed");
+    assert!((4.0..14.0).contains(&light.b) && light.a.abs() < 4.0, "{light:?} isn't ivory");
+}
+
+/// Green in the dark where Lagoon is cyan, and wine where Super 16 is brick.
+#[test]
+fn prints_velvet_with_emerald_shadows_and_wine_reds() {
+    let surfaces = [grey_at(-3.0), grey_at(2.0), RED, FOLIAGE, SKIN[1], SKY];
+    let print @ [shadow, light, wine, leaves, skin, sky] = measure(Look::Velvet, surfaces);
+    let plain = measure(Look::Daylight, surfaces);
+    assert!((140.0..175.0).contains(&shadow.hue()), "{shadow:?} at {}", shadow.hue());
+    let [cyan] = measure(Look::Lagoon, surfaces[..1].try_into().unwrap());
+    assert!(cyan.hue() > shadow.hue() + 40.0, "{shadow:?} is as cyan as {cyan:?}");
+    // Dark as well, unlike the open greens of Matinee.
+    let [open] = measure(Look::Matinee, surfaces[..1].try_into().unwrap());
+    assert!(shadow.lightness < open.lightness - 3.0, "{shadow:?} after {open:?}");
+    assert!((65.0..95.0).contains(&light.hue()) && light.chroma() > 18.0, "{light:?} isn't amber");
+
+    assert!(wine.chroma() > 1.2 * plain[2].chroma(), "{wine:?} after {:?}", plain[2]);
+    let [brick] = measure(Look::Super16, [RED]);
+    assert!((20.0..40.0).contains(&wine.hue()), "{wine:?} at {}", wine.hue());
+    assert!(brick.hue() > wine.hue(), "{wine:?} is as much of a brick as {brick:?}");
+    assert!(leaves.lightness < plain[3].lightness - 1.0, "{leaves:?} after {:?}", plain[3]);
+    assert!((40.0..70.0).contains(&skin.hue()), "{skin:?} at {}", skin.hue());
+    assert!(sky.hue() < plain[5].hue() - 30.0, "{print:?} after {plain:?}");
+}
+
+/// Fading alone would leave the black grey, as in Instant. Here every layer has aged in its own way.
+#[test]
+fn prints_expired_with_plum_shadows_and_sallow_highlights() {
+    let surfaces = [NO_LIGHT, grey_at(-2.0), grey_at(1.5), RED, BLUE, SKY, GREEN];
+    let codes = photograph(Look::Expired, surfaces);
+    let print @ [black, shadow, light, ..] = codes.map(Lab::of);
+    let plain = measure(Look::Daylight, surfaces);
+    let [[red, green, blue], ..] = codes;
+    assert!(red > blue && blue > green + 10, "the black is {red} {green} {blue}");
+    for plum in [black, shadow] {
+        assert!((315.0..350.0).contains(&plum.hue()) && plum.chroma() > 8.0, "{plum:?}");
+    }
+    assert!(black.lightness > plain[0].lightness + 6.0, "{black:?} after {:?}", plain[0]);
+    // Yellow with a touch of green, where the paper of Pastel and Afternoon only gets warmer.
+    assert!((97.0..115.0).contains(&light.hue()) && light.chroma() > 18.0, "{light:?}");
+    for (faded, plain) in print.iter().zip(&plain).skip(3) {
+        assert!(faded.chroma() < 0.95 * plain.chroma(), "{faded:?} after {plain:?}");
+    }
+}
+
 /// Develops with real crystals and keeps the light that gets through the green layer.
 struct Negative<'a, 'g> {
     developer: &'a mut Developer<'g>,
@@ -521,4 +706,16 @@ fn develops_super_16_with_coarser_crystals_than_the_long_frame() {
     assert!((1.8..2.9).contains(&ratio), "{ratio} times the grain");
     let (alike, plain) = (coarse.alike, fine.alike);
     assert!(alike > plain + 0.05, "neighbours share {alike} after {plain}");
+}
+
+/// Its grain has grown on a frame of the usual size, so it lies between that of a fresh film and that of a
+/// small gauge. As much dye is on the film as ever.
+#[test]
+fn develops_expired_with_grown_crystals() {
+    let [grown, fresh, small] = [Look::Expired, Look::Daylight, Look::Super16].map(grain);
+    let (density, plain) = (grown.density, fresh.density);
+    assert!((density / plain - 1.0).abs() < 0.02, "{density} stops held instead of {plain}");
+    let ratio = grown.deviation / fresh.deviation;
+    assert!((1.25..1.7).contains(&ratio), "{ratio} times the grain");
+    assert!(small.deviation > 1.3 * grown.deviation, "as coarse as Super 16");
 }

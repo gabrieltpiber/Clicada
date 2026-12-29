@@ -469,7 +469,9 @@ mod tests {
     /// With the shaders that the app has, as their compiler decides what depends on a constant and how.
     #[test]
     fn leaves_nothing_to_set_in_the_shaders_of_any_format() {
-        for by in [1.0, SUPER16_COARSENESS, HALF_FRAME_COARSENESS, MEDIUM_COARSENESS] {
+        // The last ones are of a film whose grain has grown, on a body for each gauge.
+        let gauges = [1.0, SUPER16_COARSENESS, HALF_FRAME_COARSENESS, MEDIUM_COARSENESS];
+        for by in gauges.into_iter().chain(gauges.map(|by| 1.5 * by)) {
             for side in [1000, 4064, 8192] {
                 let clouds = Clouds::new(&N500T, by, 1, side, side).unwrap();
                 for program in clouds.programs() {

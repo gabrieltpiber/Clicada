@@ -29,6 +29,12 @@ internal val Look.summary: String
         Look.Afternoon -> "Amber highlights, deep blacks"
         Look.Matinee -> "Soft cinema greens, gentle highlights"
         Look.TwoStrip -> "Warm faces against jade and turquoise"
+        Look.CrossProcess -> "Teal shadows, yellow highlights, loud colour"
+        Look.Chrome -> "Slide-like contrast, pure colour, no room for error"
+        Look.Redscale -> "Embers in the shadows, amber in the light"
+        Look.Pastel -> "Airy coral, mint and powder blue"
+        Look.Velvet -> "Deep reds and amber over green shadows"
+        Look.Expired -> "Plum shadows, sallow light, swollen grain"
     }
 
 /** The light that a look is at its best in, short enough for its carton. */
@@ -53,6 +59,12 @@ internal val Look.cue: String
         Look.Afternoon -> "Golden hour"
         Look.Matinee -> "Leafy shade"
         Look.TwoStrip -> "Sunlit faces"
+        Look.CrossProcess -> "Midday sun"
+        Look.Chrome -> "Even sun"
+        Look.Redscale -> "Open sun"
+        Look.Pastel -> "Pale walls"
+        Look.Velvet -> "Dim interiors"
+        Look.Expired -> "Hazy days"
     }
 
 /** The same as its [cue], with room for a few more words. */
@@ -77,6 +89,12 @@ internal val Look.light: String
         Look.Afternoon -> "Golden hour, long shadows"
         Look.Matinee -> "Leafy shade, hazy sun"
         Look.TwoStrip -> "Sunlit faces, trees and skies"
+        Look.CrossProcess -> "Midday sun, bold colours"
+        Look.Chrome -> "Even sun, metered with care"
+        Look.Redscale -> "Open sun, strong shapes"
+        Look.Pastel -> "Pale walls, soft sun"
+        Look.Velvet -> "Dim interiors, late afternoons"
+        Look.Expired -> "Hazy sun, forgotten places"
     }
 
 /** What a carton says about the colours in it. */

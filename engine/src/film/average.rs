@@ -74,7 +74,7 @@ pub fn transmittance(emulsion: &Emulsion, stops: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grain::{MEDIUM_COARSENESS, SUPER16_COARSENESS};
+    use crate::grain::{COARSEST, MEDIUM_COARSENESS, SUPER16_COARSENESS};
     use crate::stock::N500T;
 
     /// Density over the film base, read off the chart of Kodak's 5219 by the grain kernel's fit.
@@ -97,7 +97,7 @@ mod tests {
     /// coarser grain that a look asks for.
     #[test]
     fn darkens_alike_however_coarse_the_grain() {
-        for by in [MEDIUM_COARSENESS, 1.0, 1.7, SUPER16_COARSENESS] {
+        for by in [MEDIUM_COARSENESS, 1.0, 1.7, SUPER16_COARSENESS, COARSEST] {
             let coarse = N500T.coarser(by);
             for (layer, coarser) in N500T.layers.iter().zip(&coarse.layers) {
                 for stops in -16..16 {

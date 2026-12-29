@@ -108,6 +108,39 @@ private val cartons: Map<Look, Carton> = Look.entries.associateWith {
             mark(0xFFE4572E, disc(34, 67, 25)),
             mark(0xFF17908A, disc(62, 67, 25)),
             mark(0xFF3A1A12, "M48 46.3a25 25 0 0 1 0 41.4 25 25 0 0 1 0-41.4z"))
+        // Two baths that cross.
+        Look.CrossProcess -> carton(0xFFE6DE2C, 0xFF0C2B30,
+            mark(0xFFE3266A, "M96 36v22L30 100H0V97z"),
+            mark(0xFF0A8E92, "M0 36v22l66 42h30V97z"),
+            mark(0xFF0C2B30, "M48 66.6 65.3 77.6 48 88.6 30.7 77.6z"))
+        // A slide in its mount.
+        Look.Chrome -> carton(0xFF2B3139, 0xFFFFFFFF,
+            mark(0xFFF2F1EC, "M37 40h44a4 4 0 0 1 4 4v49a4 4 0 0 1-4 4H37a4 4 0 0 1-4-4V44a4 4 0 0 1 4-4z"),
+            mark(0xFF0B45D6, "M42 51h34v35H42z"),
+            mark(0xFFFFD21A, disc(67, 61, 5)),
+            mark(0xFFE30F1C, "M42 86V75l11-10 9 9 6-5 8 8v9z"))
+        // Embers, brighter towards the heart of the fire.
+        Look.Redscale -> carton(0xFF2B0905, 0xFFFFC487,
+            mark(0xFF7C180B, disc(48, 102, 62)),
+            mark(0xFFC23A10, disc(48, 102, 46)),
+            mark(0xFFF07C1C, disc(48, 102, 30)),
+            mark(0xFFFFC65C, disc(48, 102, 15)))
+        // A front with three arches.
+        Look.Pastel -> carton(0xFFBBDCE8, 0xFF27405C,
+            mark(0xFFF2A69C, "M8 48h80v52H8z"),
+            mark(0xFFFCF2DE, "M4 41h88v8H4z"),
+            mark(0xFFFCF2DE, "M15 100V67a9 9 0 0 1 18 0v33zM63 100V67a9 9 0 0 1 18 0v33z"),
+            mark(0xFF86CDB8, "M38 100V65a10 10 0 0 1 20 0v35z"))
+        // A lamp beside a heavy curtain.
+        Look.Velvet -> carton(0xFF0F3A2D, 0xFFF6D79A,
+            mark(0xFFF0A238, disc(19, 57, 11)),
+            mark(0xFFB5122B, "M42 36h54v64H34q12-30 8-64z"),
+            mark(0xFF6B0A1D, "M54 36h7q3 34-4 64h-9q9-32 6-64zM73 36h6q4 34 0 64h-9q6-32 3-64zM90 36h6v64h-6q3-32 0-64z"))
+        // A stain and specks on faded paper.
+        Look.Expired -> carton(0xFFD9CC96, 0xFF3D2145,
+            mark(0xFF8A5779, "M0 74q24-18 48-5t48-11v42H0z"),
+            mark(0xFFA9812F, disc(62, 59, 18), stroke = 4f),
+            mark(0xFF3D2145, disc(22, 52, 4) + disc(33, 61, 2) + disc(82, 82, 5) + disc(71, 90, 2) + disc(14, 65, 2)))
     }
 }
 
@@ -258,6 +291,27 @@ private val characters: Map<Look, Character> = Look.entries.associateWith {
             blend = listOf(listOf(1.1f, -.3f, .2f), listOf(-.1f, .95f, .15f), listOf(-.2f, .7f, .5f)),
             curves = listOf(listOf(0f, .2f, .53f, .83f, 1f)),
         )
+        Look.CrossProcess -> Character(1.4f, listOf(1.04f, 1.03f, .88f), curves = listOf(
+            listOf(.01f, .13f, .53f, .93f, 1f), listOf(.09f, .24f, .54f, .83f, .97f), listOf(.1f, .26f, .41f, .54f, .64f),
+        ))
+        Look.Chrome -> Character(1.38f, curves = listOf(
+            listOf(0f, .09f, .47f, .86f, 1f), listOf(0f, .09f, .46f, .84f, 1f), listOf(0f, .1f, .47f, .84f, 1f),
+        ))
+        Look.Redscale -> Character(
+            blend = listOf(listOf(.6f, .3f, .1f), listOf(.05f, .75f, .2f), listOf(.05f, .55f, .4f)),
+            curves = listOf(
+                listOf(.05f, .29f, .55f, .77f, .89f), listOf(.05f, .08f, .23f, .47f, .72f), listOf(.05f, .055f, .07f, .19f, .42f),
+            ),
+        )
+        Look.Pastel -> Character(.74f, listOf(1f, 1.02f, 1.02f), curves = listOf(
+            listOf(.05f, .39f, .67f, .82f, .9f), listOf(.05f, .4f, .66f, .81f, .89f), listOf(.05f, .4f, .62f, .76f, .84f),
+        ))
+        Look.Velvet -> Character(1.25f, listOf(1.09f, .98f, .84f), curves = listOf(
+            listOf(.015f, .15f, .5f, .83f, .96f), listOf(.08f, .18f, .43f, .71f, .86f), listOf(.04f, .16f, .38f, .58f, .7f),
+        ))
+        Look.Expired -> Character(.78f, listOf(1.02f, 1.01f, .95f), curves = listOf(
+            listOf(.2f, .33f, .54f, .75f, .88f), listOf(.1f, .27f, .53f, .75f, .87f), listOf(.17f, .31f, .46f, .57f, .65f),
+        ))
     }
 }
 

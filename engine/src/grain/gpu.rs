@@ -343,7 +343,7 @@ fn pack_codes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grain::{Layer, MEDIUM_COARSENESS, SAMPLES, SUPER16_COARSENESS};
+    use crate::grain::{COARSEST, Layer, MEDIUM_COARSENESS, SAMPLES, SUPER16_COARSENESS};
     use crate::stock::N500T;
 
     const FRAME: [u32; 2] = [4064, 3044];
@@ -351,7 +351,7 @@ mod tests {
 
     #[test]
     fn has_room_for_the_frames_it_promises() {
-        let formats = [SUPER16_COARSENESS, MEDIUM_COARSENESS].map(|by| N500T.coarser(by));
+        let formats = [COARSEST, SUPER16_COARSENESS, MEDIUM_COARSENESS].map(|by| N500T.coarser(by));
         for stock in [N500T].into_iter().chain(formats) {
             for (width, height) in
                 [(1000, 600), (3000, 2000), (4064, 3044), (3044, 4064), (8192, 8192)]
@@ -453,7 +453,7 @@ mod tests {
     /// The clouds of the smallest frame, a small one, about the smallest that gets grain, the usual one
     /// and the largest.
     fn for_all_stamps(mut check: impl FnMut(&Stamps)) {
-        for stock in [N500T, N500T.coarser(SUPER16_COARSENESS)] {
+        for stock in [1.0, SUPER16_COARSENESS, COARSEST].map(|by| N500T.coarser(by)) {
             for [width, height] in [[1, 1], [64, 48], [1008, 756], FRAME, [8192, 8192]] {
                 let grain = Grain::new(&stock, 1, width, height).unwrap();
                 for class in grain.layers.iter().flat_map(|layer| &layer.classes) {
@@ -463,9 +463,12 @@ mod tests {
         }
     }
 
+    /// The most parts of a stamp, which the coarsest grain has in the largest frame.
+    const PARTS: usize = 5;
+
     /// The rows of a stamp with all of its parts.
-    fn stamp_rows(stamps: &Stamps, [x, y]: [i32; 2]) -> Vec<[u64; 4]> {
-        let mut rows = vec![[0; 4]; (stamps.reach() + stamps.before) as usize];
+    fn stamp_rows(stamps: &Stamps, [x, y]: [i32; 2]) -> Vec<[u64; PARTS]> {
+        let mut rows = vec![[0; PARTS]; (stamps.reach() + stamps.before) as usize];
         for part in 0..stamps.parts {
             for (row, &bits) in rows.iter_mut().zip(stamps.rows(x as u32, y as u32, part)) {
                 row[part] = bits;
@@ -503,7 +506,7 @@ mod tests {
                 // The rows next to the stamp must stay empty too.
                 for row in -1..=size {
                     let distance = ((row - before) * 32 - y).abs();
-                    let mut bits = [0u64; 4];
+                    let mut bits = [0u64; PARTS];
                     if let Some([from, to]) = covered(&packed, furthest, x, distance) {
                         assert!(from + before >= 0 && to + before < size, "outside the stamp");
                         for column in (from + before) as usize..=(to + before) as usize {
@@ -649,7 +652,9 @@ mod tests {
                 let mut expected = vec![0; (blocks[0] * blocks[1]) as usize];
                 for (row, column) in (0..16).flat_map(|row| (0..16).map(move |at| (row, at))) {
                     let [right, down] = [column - (x >> 5) + before, row - (y >> 5) + before];
-                    if !(0..256).contains(&right) || !(0..rows.len() as i32).contains(&down) {
+                    if !(0..64 * PARTS as i32).contains(&right)
+                        || !(0..rows.len() as i32).contains(&down)
+                    {
                         continue;
                     }
                     let bit = rows[down as usize][right as usize / 64] >> (right % 64) & 1;

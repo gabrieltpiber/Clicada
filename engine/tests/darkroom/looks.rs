@@ -1,6 +1,7 @@
 //! Develops the same negatives in every look.
 
 use std::array;
+use std::ops::RangeInclusive;
 
 use clicada_engine::dng::Area;
 use clicada_engine::film::{Average, Cut, Film, Look, Print};
@@ -9,6 +10,7 @@ use clicada_engine::neutral::Pixel;
 use clicada_engine::stock::N500T;
 
 use crate::Scan;
+use crate::contract::{self, Halo, Latitude};
 use crate::film::*;
 use crate::light::*;
 
@@ -145,60 +147,38 @@ fn glows_around_a_lamp_in_the_colour_of_the_look() {
         let scan = picture(&file, look);
         // In the lamp, in the middle of its ring, and past the end of it.
         let [core, ring, night] = [700, 715, 800].map(|x| scan.pixels[200 * 1500 + x]);
-        // No lamp can be whiter than the paper, and that of Instant is cream.
-        let white = if look == Look::Instant { 230 } else { 240 };
-        assert!(core.iter().all(|&code| code > white), "{core:?} in {look:?}");
-        // The black of the papers: a dark indigo in Night City, and a pale grey in Instant.
-        let limits = match look {
-            Look::NightCity => [18, 23, 40],
-            Look::Daylight => [13, 13, 15],
-            Look::Tungsten | Look::Midnight | Look::Silver | Look::Ortho => [20; 3],
-            Look::Ochre => [22, 22, 18],
-            Look::ThreeStrip | Look::BleachBypass | Look::BlackSun => [10; 3],
-            Look::Portrait => [26; 3],
-            Look::Lagoon => [14, 30, 32],
-            Look::Instant => [42, 45, 47],
-            Look::Super16 => [22, 25, 25],
-            Look::Overcast | Look::TwoStrip => [10; 3],
-            Look::Afternoon => [9; 3],
-            Look::Matinee => [20, 29, 21],
-        };
-        let dark = night.iter().zip(limits).all(|(&code, limit)| code < limit);
-        assert!(dark, "{night:?} in {look:?}");
+        let contract = contract::of(look);
+        assert!(within(&contract.lamp, core), "{core:?} in {look:?}");
+        assert!(within(&contract.black, night), "{night:?} in {look:?}");
         let [red, green, blue] = [0, 1, 2].map(|channel| i32::from(ring[channel]));
-        let glows = match look {
-            Look::Tungsten => red > 2 * green && red > 2 * blue,
-            Look::Midnight => blue > 2 * green && blue > 2 * red,
-            Look::Silver => is_grey(ring) && ring[0] > night[0] + 10,
-            // Weaker by lamplight, as this film is made for the day.
-            Look::Ortho => is_grey(ring) && ring[0] > night[0] + 6,
-            // Amber: far more green than in the red ring of Tungsten.
-            Look::NightCity => red > green + 40 && green > i32::from(night[1]) + 25 && green > blue,
-            // Warm, and weaker than at night.
-            Look::Daylight => {
-                (20..40).contains(&(red - i32::from(night[0]))) && red > green && green > blue
-            }
-            // White, and stronger than in Silver.
-            Look::BlackSun => is_grey(ring) && ring[0] > night[0] + 20,
-            // The most in red and the least in blue, on top of whatever tint the dark has.
-            Look::Ochre
-            | Look::ThreeStrip
-            | Look::Portrait
-            | Look::BleachBypass
-            | Look::Lagoon
-            | Look::Instant
-            | Look::Super16
-            | Look::Overcast
-            | Look::Afternoon
-            | Look::Matinee
-            | Look::TwoStrip => {
-                let [red, green, blue] =
-                    [0, 1, 2].map(|channel| i32::from(ring[channel]) - i32::from(night[channel]));
-                red > green && green >= blue && red > 5
+        let over = [0, 1, 2].map(|channel| i32::from(ring[channel]) - i32::from(night[channel]));
+        let warm = over[0] > over[1] && over[1] >= over[2] && over[0] > 5;
+        let glows = match contract.halo {
+            Halo::Red => red > 2 * green && red > 2 * blue,
+            Halo::Blue => blue > 2 * green && blue > 2 * red,
+            Halo::White(least) => is_grey(ring) && ring[0] > night[0] + least,
+            Halo::Amber => red > green + 40 && over[1] > 25 && green > blue,
+            Halo::Soft => (20..40).contains(&over[0]) && red > green && green > blue,
+            Halo::Warm => warm,
+            Halo::OnNegative(stops) => {
+                let layers = codes(Film::open_with_look(&file[..], 0.0, look).unwrap());
+                let at = |x: usize| {
+                    layers.each_ref().map(|layer| f64::from(layer[200 * 1500 + x]) / 2048.0 - 16.0)
+                };
+                let (ring, night) = (at(715), at(800));
+                let light: [f64; 3] = array::from_fn(|at| ring[at].exp2() - night[at].exp2());
+                assert!(light[0] > light[1] && light[1] > light[2], "{light:?} in {look:?}");
+                // It would not have to look here if the print showed it, in whatever colour.
+                over.iter().all(|codes| *codes <= 5) && stops.contains(&(ring[0] - night[0]))
             }
         };
         assert!(glows, "{ring:?} in {look:?}");
     }
+}
+
+/// Whether every channel is what a look promises.
+fn within(promised: &[RangeInclusive<u8>; 3], [red, green, blue, _]: Pixel) -> bool {
+    promised.iter().zip([red, green, blue]).all(|(promised, code)| promised.contains(&code))
 }
 
 /// Whether each channel is at least so much brighter than the one after it.
@@ -300,14 +280,26 @@ fn keeps_shadows_and_highlights_apart_in_the_new_looks() {
         assert!(rises, "{look:?} gets darker as light gets stronger");
 
         let at = |stops: i32| row[((stops + 9) * STOP as i32) as usize];
+        let contract = contract::of(look);
+        let detail_from = match contract.latitude {
+            Latitude::Negative => [-4; 3],
+            Latitude::Narrow { detail_from, .. } => {
+                let narrow = detail_from.iter().any(|from| *from > -4);
+                assert!(narrow, "{look:?} has all the latitude of a negative");
+                detail_from
+            }
+        };
         for stops in -4..2 {
             let (here, next) = (at(stops), at(stops + 1));
-            let apart = (0..3).all(|channel| next[channel] >= here[channel] + 5);
-            assert!(apart, "{here:?} and {next:?} at {stops} in {look:?}");
+            for (channel, from) in detail_from.into_iter().enumerate() {
+                // A channel with less latitude has to need that.
+                let apart = next[channel] >= here[channel].saturating_add(5);
+                assert_eq!(apart, stops >= from, "{here:?} and {next:?} at {stops} in {look:?}");
+            }
         }
-        // A blown window stays short of white, and never turns cold.
+        // A blown window stays short of white, unless it is meant to be yellow, and never turns cold.
         let ([_, green, blue, _], blown) = (row[0], row[WIDTH - 1]);
-        assert!(blown[..3].iter().all(|code| (195..250).contains(code)), "{blown:?} in {look:?}");
+        assert!(within(&contract.blown, blown), "{blown:?} in {look:?}");
         assert!(blown[0] >= blown[2], "{blown:?} in {look:?}");
         if matches!(look, Look::NightCity | Look::Daylight) {
             // The toe of the night is lifted, but not to a fog. That of the day is clean.

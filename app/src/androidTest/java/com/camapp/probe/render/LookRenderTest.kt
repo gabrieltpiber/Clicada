@@ -25,6 +25,7 @@ class LookRenderTest {
 
     private val films = Look.entries - Look.Neutral
     private val blackAndWhite = listOf(Look.Silver, Look.BlackSun, Look.Ortho)
+    private val forTheDay = films.filter { checkNotNull(it.kelvin) >= 5000 } - blackAndWhite
 
     /** Film is developed the way the sensor lay, so turning the phone moves pixels and changes none. */
     @Test fun standsEveryFilmUpright() {
@@ -85,13 +86,13 @@ class LookRenderTest {
     /**
      * Most looks for the day share a balance, so only their colours, tones and grain can tell whether the
      * engine mixed up their ids. Together with the tests of black and white, it lets no two trade places.
+     * These are the looks up to Two-Strip. Some of the later ones go further, and are up next.
      */
     @Test fun givesEveryLookForTheDayItsOwnCharacter() {
         val file = write(chart(orientation = 1))
         val sliver = write(sliver())
-        val looks = films.filter { checkNotNull(it.kelvin) >= 5000 } - blackAndWhite
-        fun assertMost(what: String, look: Look, measure: (Look) -> Int) =
-            assertRises("$look has the most $what", listOf((looks - look).maxOf(measure), measure(look)))
+        val looks = forTheDay.filter { it.id <= Look.TwoStrip.id }
+        fun assertMost(what: String, look: Look, measure: (Look) -> Int) = assertMost(what, look, looks, measure)
 
         val greys = looks.associateWith { greyPatch(file, it) }
         assertMost("warmth in grey", Look.Ochre) { warmth(greys.getValue(it)) }
@@ -124,6 +125,76 @@ class LookRenderTest {
 
         val grain = looks.associateWith { roughness(NeutralRenderer.render(sliver, it, grain = true)) }
         assertMost("grain", Look.Super16) { grain.getValue(it) }
+    }
+
+    /** What each of the looks after Two-Strip has more of than any other for the day, those before it included. */
+    @Test fun givesEveryLaterLookForTheDayItsOwnCharacter() {
+        val file = write(chart(orientation = 1))
+        fun assertMost(what: String, look: Look, measure: (Look) -> Int) = assertMost(what, look, forTheDay, measure)
+        fun greys(stops: Float) = forTheDay.associateWith { greyPatch(file, it, Adjustments(stops = stops)) }
+        val (deepest, shadows, greys) = listOf(-3f, -2f, 0f).map(::greys)
+        val highlights = greys(2f)
+        val reds = forTheDay.associateWith { redPatch(file, it) }
+        fun assertAtLeast(what: String, least: Int, value: Int) = assertTrue("$what is $value", value >= least)
+
+        assertMost("cyan in its shadows", Look.CrossProcess) {
+            val shadow = shadows.getValue(it)
+            minOf(Color.green(shadow), Color.blue(shadow)) - Color.red(shadow)
+        }
+        val yellow = highlights.getValue(Look.CrossProcess)
+        assertAtLeast("Yellow in Cross Process", 50, minOf(Color.red(yellow), Color.green(yellow)) - Color.blue(yellow))
+
+        assertMost("black in its shadows", Look.Chrome) { -brightness(shadows.getValue(it)) }
+        assertMost("colour", Look.Chrome) { colour(reds.getValue(it)) }
+
+        assertMost("warmth in grey", Look.Redscale) { warmth(greys.getValue(it)) }
+        assertAtLeast("The warmth of blue on Redscale", 80, warmth(bluePatch(file, Look.Redscale)))
+
+        assertMost("light in grey", Look.Pastel) { brightness(greys.getValue(it)) }
+        val pale = listOf(Look.Pastel, Look.Daylight)
+        assertRises("Colour of green in $pale", pale.map { colour(greenPatch(file, it)) })
+
+        assertMost("green in its shadows", Look.Velvet) {
+            val shadow = deepest.getValue(it)
+            Color.green(shadow) - maxOf(Color.red(shadow), Color.blue(shadow))
+        }
+        val amber = listOf(Look.Ochre, Look.Afternoon, Look.Velvet)
+        assertRises("Warm highlights of $amber", amber.map { warmth(highlights.getValue(it)) })
+        val rich = listOf(Look.Daylight, Look.Velvet)
+        assertRises("Colour of red in $rich", rich.map { colour(reds.getValue(it)) })
+
+        assertMost("plum in its shadows", Look.Expired) {
+            val shadow = deepest.getValue(it)
+            minOf(Color.red(shadow), Color.blue(shadow)) - Color.green(shadow)
+        }
+        val faded = listOf(Look.Daylight, Look.Expired)
+        assertRises("Shadows of $faded", faded.map { brightness(deepest.getValue(it)) })
+    }
+
+    /** Its crystals have grown with age, and a body with a smaller frame shows them larger still. */
+    @Test fun growsTheGrainOfExpiredWithTheBody() {
+        val sliver = write(sliver())
+        fun develop(body: FilmBody?) =
+            NeutralRenderer.render(sliver, Look.Expired, grain = true, kit = body?.let { CameraKit(it) })
+        val bodies = listOf(FilmBody.FullFrame, FilmBody.HalfFrame, FilmBody.Super16)
+        assertRises("Grain on $bodies", bodies.map { roughness(develop(it)) })
+        assertTrue("35 mm is what it comes on", develop(FilmBody.FullFrame).sameAs(develop(null)))
+
+        // Next to a film with crystals of the usual size, on the same body. The two print blue about as bright.
+        // In red and grey, the harder print of Daylight shows its grain almost as much.
+        val whole = write(ChartDng.encode(orientation = 1, across = LONG))
+        val blue = Region(
+            left = ChartDng.CROP_WIDTH * LONG / 8,
+            top = ChartDng.CROP_HEIGHT * 3 / 4,
+            width = ChartDng.CROP_WIDTH * LONG / 4,
+            height = 4,
+        )
+        val (usual, grown) = listOf(Look.Daylight, Look.Expired).map {
+            val kit = CameraKit(FilmBody.FullFrame)
+            deviation(NeutralRenderer.renderRegion(whole, it, grain = true, region = blue, kit = kit).pixels())
+        }
+        // It is 1.15 times as rough, and would only be 0.83 times with crystals of the same size.
+        assertTrue("Grain of $grown after $usual on Daylight", grown > usual * 1.05)
     }
 
     /** Only the greys that red and blue turn into can tell these films apart. */
@@ -173,13 +244,17 @@ class LookRenderTest {
 
     /**
      * The higher the balance of a film, the warmer the same light looks on it. Exposed less, as film
-     * limits how pure bright light can be, which would hide some of that.
+     * limits how pure bright light can be, which would hide some of that. Redscale has next to nothing but red
+     * down there and barely shows it in a grey card, so it is exposed more.
      */
     @Test fun balancesTheFilmForTheLightAskedFor() {
         val file = write(chart(orientation = 1))
-        for (look in films - blackAndWhite) assertRises("$look by kelvin", listOf(3200, 4500, 7500).map {
-            warmth(greyPatch(file, look, Adjustments(stops = -2f, kelvin = it)))
-        })
+        fun warmths(look: Look, stops: Float, vararg kelvin: Int) =
+            kelvin.map { warmth(greyPatch(file, look, Adjustments(stops = stops, kelvin = it))) }
+        for (look in films - blackAndWhite - Look.Redscale) {
+            assertRises("$look by kelvin", warmths(look, stops = -2f, 3200, 4500, 7500))
+        }
+        assertRises("Redscale by kelvin", warmths(Look.Redscale, stops = 1f, 3200, 4500, 7500))
     }
 
     /**
@@ -222,7 +297,8 @@ class LookRenderTest {
 
     /**
      * Black film shows nothing of the lamp but its glow. A whole night takes a while on every film, so
-     * all but one develop only the pixel that counts.
+     * all but one develop only the pixel that counts. A faint glow drowns in the black of Chrome, as on any
+     * slide, so its lamp has to be brighter.
      */
     @Test fun glowsAroundLampsAsStronglyAsAskedFor() {
         val file = write(ChartDng.encodeLamp(LAMP, across = NIGHT, down = NIGHT))
@@ -232,9 +308,10 @@ class LookRenderTest {
             width = 1,
             height = 1,
         )
-        fun glowing(look: Look, glow: Float) =
-            NeutralRenderer.renderRegion(file, look, adjustments = Adjustments(glow = glow), region = beside)
-                .getPixel(0, 0)
+        fun glowing(look: Look, glow: Float): Int {
+            val adjustments = Adjustments(stops = if (look == Look.Chrome) 3f else 0f, glow = glow)
+            return NeutralRenderer.renderRegion(file, look, adjustments = adjustments, region = beside).getPixel(0, 0)
+        }
         for (look in films) assertRises("$look by glow", listOf(0f, 1f, 2f).map { brightness(glowing(look, it)) })
 
         val whole = NeutralRenderer.render(file, Look.NightCity, adjustments = Adjustments(glow = 2f))
@@ -433,6 +510,9 @@ class LookRenderTest {
         assertEquals(last, checks)
     }
 
+    private fun assertMost(what: String, look: Look, looks: List<Look>, measure: (Look) -> Int) =
+        assertRises("$look has the most $what", listOf((looks - look).maxOf(measure), measure(look)))
+
     /** By more than rounding could explain. */
     private fun assertRises(what: String, values: List<Int>) =
         assertTrue("$what: $values", values.zipWithNext().all { (value, next) -> next >= value + 3 })
@@ -485,9 +565,14 @@ class LookRenderTest {
     private fun roughness(scan: Bitmap): Int {
         val patch = IntArray(scan.width / 4 * scan.height)
         scan.getPixels(patch, 0, scan.width / 4, scan.width / 8, 0, scan.width / 4, scan.height)
-        val tones = patch.map(::brightness)
+        return deviation(patch).roundToInt()
+    }
+
+    /** How far the brightness of [pixels] strays from its average. */
+    private fun deviation(pixels: IntArray): Double {
+        val tones = pixels.map(::brightness)
         val average = tones.average()
-        return sqrt(tones.map { (it - average) * (it - average) }.average()).roundToInt()
+        return sqrt(tones.map { (it - average) * (it - average) }.average())
     }
 
     private fun brightness(pixel: Int) = Color.red(pixel) + Color.green(pixel) + Color.blue(pixel)

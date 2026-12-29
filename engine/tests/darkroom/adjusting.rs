@@ -3,6 +3,7 @@
 use clicada_engine::film::{AS_SHOT, Film, Look};
 
 use crate::Scan;
+use crate::contract::{self, Balance, Halo, Latitude, Purity};
 use crate::file::*;
 use crate::film::*;
 use crate::light::*;
@@ -84,19 +85,31 @@ fn balances_tinted_light_only_as_shot() {
     }
 }
 
-/// Grey as shot is what grey is in the light of the look: tinted by its filter and by nothing else.
+/// Grey as shot is what grey is in the light of the look: tinted by its filter and by nothing else. Only if
+/// that makes it so pure that film can't record it, the limit on purity adds to the tint of a bright one.
 #[test]
 fn keeps_the_filter_of_a_look_as_shot() {
-    let card = |light| negative((40, 30), light).encode(grey(light, |_, _| 0.18));
     for (look, own_light) in LOOKS {
-        let expected = over_green(stops(&card(own_light), look));
-        for light in TINTED {
-            let file = card(light);
-            let film = adjusted(&file, 0.0, look, (AS_SHOT, 1.0, 0.0));
-            let layers = over_green(even_stops(codes(film)));
-            let same = layers.iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.05);
-            assert!(same, "{layers:?} instead of {expected:?} in {look:?}");
+        // How far the layers of tinted cards of this strength lie from those of an untinted one.
+        let furthest = |strength: f64| {
+            let card = |light| negative((40, 30), light).encode(grey(light, |_, _| strength));
+            let expected = over_green(stops(&card(own_light), look));
+            let off = TINTED.map(|light| {
+                let file = card(light);
+                let film = adjusted(&file, 0.0, look, (AS_SHOT, 1.0, 0.0));
+                let [red, blue] = over_green(even_stops(codes(film)));
+                (red - expected[0]).abs().max((blue - expected[1]).abs())
+            });
+            off[0].max(off[1])
+        };
+        let off = furthest(0.18);
+        match contract::of(look).purity {
+            Purity::Free => assert!(off < 0.05, "{off} stops off in {look:?}"),
+            Purity::Limited(stops) => assert!(stops.contains(&off), "{off} stops off in {look:?}"),
         }
+        // A stop under the card, no filter makes light that the limit reaches.
+        let off = furthest(0.09);
+        assert!(off < 0.01, "{off} stops off a stop under grey in {look:?}");
     }
 }
 
@@ -154,19 +167,36 @@ fn keeps_a_blown_window_white_in_any_balance() {
 /// Much further down, blue is as good as white and cannot get ahead of red any more.
 #[test]
 fn turns_a_photo_warmer_with_the_balance() {
+    // A stop under the card, as the limit on purity would blur what follows in Redscale.
+    let file = negative((40, 30), LED_4000).encode(grey(LED_4000, |_, _| 0.09));
     for look in Look::ALL {
-        let mut last: Option<i32> = None;
-        for kelvin in [2700, 3200, 4000, 5500, 7500] {
-            let [red, green, blue] = card(LED_4000, 0.0, look, (kelvin, 1.0, 0.0));
-            if look.is_black_and_white() {
-                assert!(red == green && green == blue, "{red} {green} {blue} at {kelvin} K");
-                continue;
-            }
-            let warmth = i32::from(red) - i32::from(blue);
-            let warmer = last.is_none_or(|last| warmth > last + 10);
-            assert!(warmer, "{warmth} after {last:?} at {kelvin} K in {look:?}");
-            last = Some(warmth);
+        let kelvins = [2700, 3200, 4000, 5500, 7500];
+        let cards = kelvins.map(|kelvin| card(LED_4000, 0.0, look, (kelvin, 1.0, 0.0)));
+        if look.is_black_and_white() {
+            assert!(cards.iter().all(|[red, green, blue]| red == green && green == blue));
+            continue;
         }
+        let warmth = cards.map(|[red, _, blue]| i32::from(red) - i32::from(blue));
+        let least = match contract::of(look).balance {
+            Balance::OnPrint => 11,
+            Balance::OnNegative(gain) => {
+                let warmer = warmth[4] - warmth[0];
+                assert!(gain.contains(&warmer), "{warmth:?} in {look:?}");
+                let clear = warmth.windows(2).all(|pair| pair[1] > pair[0] + 10);
+                assert!(!clear, "{warmth:?} shows clearly in {look:?}");
+                0
+            }
+        };
+        let warmer = warmth.windows(2).all(|pair| pair[1] >= pair[0] + least);
+        assert!(warmer, "{warmth:?} in {look:?}");
+        // Whatever the print makes of it, red gains on blue in the negative.
+        let warmth = kelvins.map(|kelvin| {
+            let film = adjusted(&file, 0.0, look, (kelvin, 1.0, 0.0));
+            let [red, _, blue] = even_stops(codes(film));
+            red - blue
+        });
+        let warmer = warmth.windows(2).all(|pair| pair[1] > pair[0] + 0.2);
+        assert!(warmer, "{warmth:?} on the negative in {look:?}");
     }
 }
 
@@ -184,11 +214,28 @@ fn glows_as_strongly_as_it_is_told() {
         assert!((712..900).all(|x| at(&none, x) == night), "a glow is left in {look:?}");
         let brightest = |scan: &Scan, x: usize| *at(scan, x)[..3].iter().max().unwrap();
         let ring = [&none, &once, &twice].map(|scan| brightest(scan, 715));
-        assert!(ring.windows(2).all(|ring| ring[1] > ring[0] + 4), "{ring:?} in {look:?}");
-        // No lamp can be whiter than the paper, and that of Instant is cream.
-        let white = if look == Look::Instant { 225 } else { 235 };
+        let grows = ring.windows(2).all(|ring| ring[1] > ring[0] + 4);
+        let contract = contract::of(look);
+        if let Halo::OnNegative(_) = contract.halo {
+            // Next to nothing at its usual strength, and at twice that no more than a dark stain.
+            let swallowed = ring[1] <= ring[0] + 4 && ring[2] <= ring[0] + 12;
+            assert!(swallowed, "{ring:?} shows in the print of {look:?}");
+            let layers =
+                [0.0, 1.0, 2.0].map(|glow| codes(adjusted(&file, 0.0, look, (0, glow, 0.0))));
+            for layer in 0..3 {
+                let ring = layers.each_ref().map(|layers| layers[layer][200 * 1500 + 715]);
+                let grows = ring.windows(2).all(|ring| ring[1] > ring[0] + 1024);
+                assert!(grows, "{ring:?} in codes of 1/2048 stop in {look:?}");
+            }
+        } else {
+            assert!(grows, "{ring:?} in {look:?}");
+        }
         for scan in [&none, &once, &twice] {
-            assert!(at(scan, 700).iter().all(|&code| code > white), "the lamp faded in {look:?}");
+            // What glows is missing here, so a little less will do.
+            let core = at(scan, 700);
+            let bright =
+                contract.lamp.iter().zip(core).all(|(lamp, code)| code >= lamp.start() - 5);
+            assert!(bright, "the lamp faded to {core:?} in {look:?}");
         }
         // Past the end of the ring there is mist, but only in Night City and Instant.
         let veil = at(&twice, 752);
@@ -220,8 +267,12 @@ fn lifts_the_scan_and_not_the_negative() {
 
         let lifts = [-2.0, -1.0, 0.0, 1.0, 2.0];
         let cards = lifts.map(|lift| card(light, 0.0, look, (0, 1.0, lift)));
-        let brighter = |pair: &[[u8; 3]]| (0..3).all(|at| pair[1][at] >= pair[0][at] + 10);
-        assert!(cards.windows(2).all(brighter), "{cards:?} in {look:?}");
+        let gained = contract::of(look).lift;
+        for pair in cards.windows(2) {
+            let mut channels = gained.iter().zip(pair[0].into_iter().zip(pair[1]));
+            let brighter = channels.all(|(gained, (dark, light))| gained.contains(&(light - dark)));
+            assert!(brighter, "{cards:?} in {look:?}");
+        }
         let blacks = lifts.map(|lift| middle(&print(adjusted(&black, 0.0, look, (0, 1.0, lift)))));
         assert!(blacks.iter().all(|black| *black == blacks[0]), "{blacks:?} in {look:?}");
         if look.is_black_and_white() {
@@ -238,7 +289,12 @@ fn makes_up_for_less_light_with_a_brighter_scan() {
         let green = |stops, lift| i32::from(card(light, stops, look, (0, 1.0, lift))[1]);
         let (usual, under, made_up) = (green(0.0, 0.0), green(-1.0, 0.0), green(-1.0, 1.0));
         assert!(under < usual - 25, "{under} instead of {usual} in {look:?}");
-        assert!((made_up - usual).abs() < 25, "{made_up} instead of {usual} in {look:?}");
+        assert!(made_up > under + 10, "{made_up} after {under} in {look:?}");
+        let short = match contract::of(look).latitude {
+            Latitude::Negative => -24..=24,
+            Latitude::Narrow { short, .. } => short,
+        };
+        assert!(short.contains(&(usual - made_up)), "{made_up} instead of {usual} in {look:?}");
     }
 }
 

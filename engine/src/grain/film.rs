@@ -22,6 +22,10 @@ pub const HALF_FRAME_COARSENESS: f64 = FILM_LENGTH as f64 / 24_000.0;
 /// [count](super::tables::Counts::new), and three times as long as 35 mm film. This is about as fine as
 /// they go, and still clearly finer than there.
 pub const MEDIUM_COARSENESS: f64 = 0.8;
+/// The most that a look and a camera body come to: an emulsion whose grain has grown by half, on Super 16. A
+/// test in `film/look.rs` makes sure of that.
+#[cfg(test)]
+pub const COARSEST: f64 = 1.5 * SUPER16_COARSENESS;
 /// Film units in a micrometre.
 pub const UNITS_PER_UM: f64 = 2048.0;
 /// Side of a crystal cell in micrometres.

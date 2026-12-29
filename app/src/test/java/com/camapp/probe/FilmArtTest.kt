@@ -28,7 +28,7 @@ class FilmArtTest {
     }
 
     @Test fun cartonsAreNumberedInTheOrderOfThePicker() {
-        assertEquals((1..18).toList(), pickerLooks.map { it.cartonNumber })
+        assertEquals((1..24).toList(), pickerLooks.map { it.cartonNumber })
         assertNull(Look.BlackSun.cartonNumber)
     }
 
@@ -73,6 +73,36 @@ class FilmArtTest {
         val (red, green, blue) = film.of(Color(0xFF808080)).parts()
         assertEquals(red, green, 1e-6f)
         assertEquals(green, blue, 1e-6f)
+    }
+
+    /** Each by what sets it apart in the engine too. */
+    @Test fun theLaterFilmsHaveACharacterOfTheirOwn() {
+        val (light, grey, dark) = listOf(0xFFE8E8E8, 0xFF808080, 0xFF1C1C1C).map { Color(it) }
+        val (red, sky) = listOf(0xFFC8322B, 0xFF2F5FC0).map { Color(it) }
+        fun seen(look: Look, color: Color) = look.character.of(color)
+        fun spread(color: Color) = color.parts().let { it.max() - it.min() }
+        fun sum(color: Color) = color.parts().sum()
+
+        // Teal where it is dark, and yellow where it is bright.
+        seen(Look.CrossProcess, dark).let { assertTrue(minOf(it.green, it.blue) > it.red + .06f) }
+        seen(Look.CrossProcess, light).let { assertTrue(minOf(it.red, it.green) > it.blue + .25f) }
+        // Contrast and colour, with greys that stay grey.
+        assertTrue(sum(seen(Look.Chrome, dark)) < .5f * sum(seen(Look.Daylight, dark)))
+        assertTrue(spread(seen(Look.Chrome, red)) > spread(seen(Look.Daylight, red)) + .2f)
+        for (tone in listOf(light, grey, dark)) assertTrue(spread(seen(Look.Chrome, tone)) < .02f)
+        // Nothing is blue any more, not even the sky.
+        for (color in listOf(light, grey, dark, red, sky, skin)) {
+            seen(Look.Redscale, color).let { assertTrue(it.red > it.green && it.green > it.blue) }
+        }
+        // Paler and brighter.
+        assertTrue(spread(seen(Look.Pastel, red)) < .7f * spread(seen(Look.Daylight, red)))
+        assertTrue(sum(seen(Look.Pastel, grey)) > sum(seen(Look.Daylight, grey)) + .15f)
+        // Green in the dark, and amber above it.
+        seen(Look.Velvet, dark).let { assertTrue(it.green > maxOf(it.red, it.blue) + .03f) }
+        seen(Look.Velvet, light).let { assertTrue(it.red > it.green + .1f && it.green > it.blue + .1f) }
+        // Plum in the dark, and sallow above it.
+        seen(Look.Expired, dark).let { assertTrue(minOf(it.red, it.blue) > it.green + .04f) }
+        seen(Look.Expired, light).let { assertTrue(minOf(it.red, it.green) > it.blue + .15f) }
     }
 
     @Test fun lensesDarkenTheCornersAndLeaveTheMiddle() {

@@ -425,7 +425,7 @@ impl Blur {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grain::{HALF_FRAME_COARSENESS, MEDIUM_COARSENESS, SUPER16_COARSENESS};
+    use crate::kit::Body;
     use crate::stock::N500T;
 
     #[test]
@@ -463,7 +463,8 @@ mod tests {
     /// Whatever a DNG and a kit can come to, from the smallest photo with grain to the largest.
     #[test]
     fn has_room_for_every_format() {
-        for by in [1.0, MEDIUM_COARSENESS, HALF_FRAME_COARSENESS, SUPER16_COARSENESS] {
+        // A film as it is, and one whose grain has grown.
+        for by in Body::ALL.iter().flat_map(|body| [1.0, 1.5].map(|by| by * body.coarseness())) {
             for pixels in [1000, 1530, 2040, 3060, 4080, 5500, 8192] {
                 let tables = Tables::new(&N500T, pixels, by).unwrap();
                 let pitch = 36_000.0 / f64::from(pixels) / by / f64::from(tables.samples());
