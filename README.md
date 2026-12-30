@@ -122,6 +122,8 @@ cargo clippy --all-targets -- -D warnings
 
 `assembleDebug` and `assembleRelease` compile the SPIR-V compute shaders, build the native Rust libraries (`arm64-v8a` and `x86_64`) via `cargo-ndk`, and verify **16 KB ELF page alignment** for every `.so`.
 
+By default, `assembleRelease` produces an unsigned APK. To sign a release build with your own keystore (kept outside the repo), set `CLICADA_KEYSTORE_PATH`, `CLICADA_KEYSTORE_PASSWORD`, `CLICADA_KEY_ALIAS`, and optionally `CLICADA_KEY_PASSWORD` — or place `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` in an untracked `keystore.properties` at the repository root.
+
 ### Install on a device
 
 ```sh

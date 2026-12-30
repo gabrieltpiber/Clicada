@@ -1,5 +1,6 @@
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Properties
 
 plugins {
     id("com.android.application") version "8.13.2"
@@ -23,13 +24,59 @@ android {
         // more, and the app would install where it can't run.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
+    // Opt-in release signing via CLICADA_KEYSTORE_* env vars or an untracked root keystore.properties.
+    // Leaving all signing inputs unset keeps public `assembleRelease` builds unsigned.
+    val releaseSigning = run {
+        val propsFile = rootProject.file("keystore.properties")
+        val props = Properties().apply {
+            if (propsFile.isFile) propsFile.inputStream().use(::load)
+        }
+        fun setting(envName: String, propName: String): String? =
+            System.getenv(envName)?.trim()?.takeIf(String::isNotEmpty)
+                ?: props.getProperty(propName)?.trim()?.takeIf(String::isNotEmpty)
+
+        val storePath = setting("CLICADA_KEYSTORE_PATH", "storeFile")
+        val storePass = setting("CLICADA_KEYSTORE_PASSWORD", "storePassword")
+        val alias = setting("CLICADA_KEY_ALIAS", "keyAlias")
+        val explicitKeyPass = setting("CLICADA_KEY_PASSWORD", "keyPassword")
+        val anyConfigured = propsFile.exists() ||
+            listOf(storePath, storePass, alias, explicitKeyPass).any { it != null }
+        if (!anyConfigured) {
+            null
+        } else {
+            val missing = buildList {
+                if (storePath == null) add("CLICADA_KEYSTORE_PATH / storeFile")
+                if (storePass == null) add("CLICADA_KEYSTORE_PASSWORD / storePassword")
+                if (alias == null) add("CLICADA_KEY_ALIAS / keyAlias")
+            }
+            if (missing.isNotEmpty()) {
+                throw GradleException("Incomplete release signing config; missing: ${missing.joinToString(", ")}")
+            }
+            val file = rootProject.file(checkNotNull(storePath))
+            if (!file.isFile) {
+                throw GradleException("Release keystore not found: ${file.path}")
+            }
+            signingConfigs.create("release") {
+                storeFile = file
+                storePassword = checkNotNull(storePass)
+                keyAlias = checkNotNull(alias)
+                keyPassword = explicitKeyPass ?: checkNotNull(storePass)
+                enableV3Signing = true
+            }
+        }
+    }
     buildTypes {
-        // Left unsigned: whoever publishes it brings the key.
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (releaseSigning != null) signingConfig = releaseSigning
         }
+    }
+    // Omit Google Play's encrypted dependency-tree block from offline open-source release binaries.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
     // Android maps the engine straight from the APK, which takes libraries that are stored uncompressed and on 16 KB
     // boundaries. BuildEngine checks the other half, their own segments.
